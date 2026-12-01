@@ -6,10 +6,11 @@
  */
 // Ref: docs/adr/0021-undo-is-session-scoped-and-content-versioned.md
 
-import { readFile } from "node:fs/promises";
-
+import { readFile, writeFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 
+import { createLifecycleHooks, type ToolContext } from "../../src/lifecycle-hooks/index.js";
+import { clearUndo } from "../../src/edit-undo.js";
 import { loadHashStore, shutdownHashStore, type HashStore } from "../../src/hash-store.js";
 import { resolveTarget } from "../../src/fs-write.js";
 import {
@@ -24,7 +25,7 @@ const ORIGINAL = "first line\nsecond line\nthird line\n";
 const AFTER_A = "first line\nsecond line edited\nthird line\n";
 const AFTER_B = "first line\nsecond line edited\nthird line edited\n";
 
-type Ctx = unknown;
+type Ctx = ToolContext;
 type Tool = {
   execute: (
     id: string,
@@ -116,10 +117,17 @@ describe("undo_last_edit — session scope (#365)", () => {
       expect(aUndo.isError).toBe(true);
       expect(getText(aUndo)).toMatch(/E_UNDO_STALE/);
       expect(await readFile(path, "utf-8")).toBe(AFTER_B);
+      const target = await resolveTarget(path);
+      const store = await loadHashStore();
+      expect(undoRowCount(store, target, "scope-peer-A"), "a conflict keeps the entry").toBe(1);
 
       const bUndo = await undoPath(undoTool, sessionB, "scope_peer.txt");
       expect(bUndo.isError).toBeFalsy();
       expect(await readFile(path, "utf-8")).toBe(AFTER_A);
+
+      const aRetry = await undoPath(undoTool, sessionA, "scope_peer.txt");
+      expect(aRetry.isError).toBeFalsy();
+      expect(await readFile(path, "utf-8")).toBe(ORIGINAL);
     });
   });
 
@@ -181,6 +189,52 @@ describe("undo_last_edit — session scope (#365)", () => {
       expect(undo.isError).toBeFalsy();
       expect(await readFile(path, "utf-8")).toBe(ORIGINAL);
       expect(undoRowCount(store, target, null)).toBe(1);
+    });
+  });
+
+  it("keeps the entry when a peer writes byte-identical bytes", async () => {
+    await withTempFile("scope_identical.txt", ORIGINAL, async ({ cwd, path }) => {
+      const { readTool, editTool, undoTool } = setupIntegrationTest(cwd);
+      const sessionA = ctxFor(cwd, "scope-identical-A");
+
+      const rows = await serve(readTool, sessionA, "scope_identical.txt");
+      await editLine(editTool, sessionA, "scope_identical.txt", rows[1]!, "second line edited");
+
+      await writeFile(path, AFTER_A, "utf-8");
+
+      const undo = await undoPath(undoTool, sessionA, "scope_identical.txt");
+      expect(undo.isError).toBeFalsy();
+      expect(await readFile(path, "utf-8")).toBe(ORIGINAL);
+    });
+  });
+
+  it("scopes a write hook's undo clear to the writing session", async () => {
+    await withTempFile("scope_write.txt", ORIGINAL, async ({ cwd, path }) => {
+      const { readTool, editTool } = setupIntegrationTest(cwd);
+      const sessionA = ctxFor(cwd, "scope-write-A");
+      const sessionB = ctxFor(cwd, "scope-write-B");
+
+      const rows = await serve(readTool, sessionA, "scope_write.txt");
+      await editLine(editTool, sessionA, "scope_write.txt", rows[1]!, "second line edited");
+      const target = await resolveTarget(path);
+      const store = await loadHashStore();
+
+      const hooks = createLifecycleHooks({
+        clearUndo,
+        loadFileKindAndText: async () => ({ kind: "binary", description: "bin" }),
+      });
+      const writeEvent = {
+        toolName: "write",
+        isError: false,
+        input: { path: "scope_write.txt" },
+        content: [],
+      };
+
+      await hooks.onWrite(writeEvent, sessionB);
+      expect(undoRowCount(store, target, "scope-write-A"), "a peer write keeps it").toBe(1);
+
+      await hooks.onWrite(writeEvent, sessionA);
+      expect(undoRowCount(store, target, "scope-write-A"), "own write clears it").toBe(0);
     });
   });
 });

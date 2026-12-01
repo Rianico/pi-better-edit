@@ -627,7 +627,6 @@ export function regEditUndo(pi: ExtensionAPI): void {
             });
 
             if (currentBytes === undefined) {
-              await clearUndo(mutationTargetPath, sessionKey);
               return {
                 content: [
                   {
@@ -647,7 +646,6 @@ export function regEditUndo(pi: ExtensionAPI): void {
                 ),
               )
             ) {
-              await clearUndo(mutationTargetPath, sessionKey);
               return {
                 content: [
                   {

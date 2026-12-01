@@ -259,7 +259,9 @@ describe("ordinary undo restores at the effective EOL (ADR-0019 §4)", () => {
         ctx,
       );
       expect(result.isError).toBe(true);
-      expect(getText(result)).toContain("Cannot undo on sample.txt: file modified after edit");
+      expect(getText(result)).toContain(
+        "Cannot undo on sample.txt: the file changed since your last edit",
+      );
       await expectBytes(path, "a\nX\nc");
     });
   });
