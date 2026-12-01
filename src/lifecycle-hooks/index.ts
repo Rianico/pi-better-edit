@@ -498,7 +498,11 @@ export function createLifecycleHooks(overrides: Partial<LifecycleDeps> = {}): {
     const writtenPath = rawInput?.file ?? rawInput?.path;
     if (typeof writtenPath === "string") {
       try {
-        await deps.clearUndo(await deps.resolveTarget(deps.toCwd(writtenPath, ctx.cwd)));
+        const sessionKey = deps.sessionKeyFor(ctx);
+        await deps.clearUndo(
+          await deps.resolveTarget(deps.toCwd(writtenPath, ctx.cwd)),
+          sessionKey,
+        );
       } catch (error) {
         reportDiagnostic("lifecycle-hooks", "Failed to clear undo after write:", error);
       }

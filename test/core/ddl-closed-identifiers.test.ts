@@ -24,7 +24,7 @@ describe("closed DDL identifier map", () => {
     try {
       ensureFileUndoSchema(db);
       expect(columnNames(db, "file_undo")).toEqual(
-        expect.arrayContaining(["snapshot_hash", "transaction_id", "raw_pre"]),
+        expect.arrayContaining(["snapshot_hash", "transaction_id", "raw_pre", "session_id"]),
       );
       expect(columnNames(db, "cut_intent")).toContain("direction");
       expect(() => ensureFileUndoSchema(db)).not.toThrow();

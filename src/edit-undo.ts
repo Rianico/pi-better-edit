@@ -85,24 +85,29 @@ export interface UndoEntry {
 export async function saveUndo(
   path: string,
   entry: UndoEntry,
+  sessionKey?: string,
 ): Promise<{ persisted: boolean; restore: () => Promise<void> }> {
   let previous: UndoRecord | undefined;
   try {
-    previous = await readUndo(path);
-    await writeUndo(path, {
-      content: entry.content,
-      bom: entry.bom,
-      ending: entry.originalEnding,
-      effectiveEnding: entry.effectiveEnding ?? entry.originalEnding,
-      preImageMixed: entry.preImageMixed === true ? 1 : 0,
-      hashes: entry.hashes,
-      resultContent: entry.resultContent,
-      snapshotHash: entry.snapshotHash ?? snapshotHashFor(entry.content),
-      transactionId: entry.transactionId ?? null,
-      rawPre: entry.rawPre ?? null,
-      // Ref: docs/.archive_adrs/0031-file-scoped-anchors-residual-and-generation-discipline.md
-      anchorGeneration: entry.anchorGeneration ?? ANCHOR_GENERATION,
-    });
+    previous = await readUndo(path, sessionKey);
+    await writeUndo(
+      path,
+      {
+        content: entry.content,
+        bom: entry.bom,
+        ending: entry.originalEnding,
+        effectiveEnding: entry.effectiveEnding ?? entry.originalEnding,
+        preImageMixed: entry.preImageMixed === true ? 1 : 0,
+        hashes: entry.hashes,
+        resultContent: entry.resultContent,
+        snapshotHash: entry.snapshotHash ?? snapshotHashFor(entry.content),
+        transactionId: entry.transactionId ?? null,
+        rawPre: entry.rawPre ?? null,
+        // Ref: docs/.archive_adrs/0031-file-scoped-anchors-residual-and-generation-discipline.md
+        anchorGeneration: entry.anchorGeneration ?? ANCHOR_GENERATION,
+      },
+      sessionKey,
+    );
   } catch (error) {
     reportDiagnostic("edit-undo", "Failed to persist undo entry:", error);
     return { persisted: false, restore: async () => undefined };
@@ -125,13 +130,13 @@ function knownEnding(value: string | null | undefined): LineEnding | undefined {
   return value === "\r\n" || value === "\n" || value === "\r" ? value : undefined;
 }
 
-export async function getUndo(path: string): Promise<UndoEntry | undefined> {
+export async function getUndo(path: string, sessionKey?: string): Promise<UndoEntry | undefined> {
   try {
-    const record = await readUndo(path);
+    const record = await readUndo(path, sessionKey);
     if (!record) return undefined;
     const originalEnding = knownEnding(record.ending);
     if (originalEnding === undefined) {
-      await removeUndo(path);
+      await removeUndo(path, sessionKey);
       return undefined;
     }
     return {
@@ -152,9 +157,9 @@ export async function getUndo(path: string): Promise<UndoEntry | undefined> {
   }
 }
 
-export async function clearUndo(path: string): Promise<void> {
+export async function clearUndo(path: string, sessionKey?: string): Promise<void> {
   try {
-    await removeUndo(path);
+    await removeUndo(path, sessionKey);
   } catch (error) {
     reportDiagnostic("edit-undo", "Failed to clear undo entry:", error);
   }

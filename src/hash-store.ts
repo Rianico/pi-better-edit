@@ -162,6 +162,7 @@ const MIGRATION_COLUMNS = {
     raw_pre: "TEXT",
     effective_ending: "TEXT",
     pre_image_mixed: "INTEGER",
+    session_id: "TEXT",
   },
   // Ref: docs/spec/content-addressed-line-identity-mvcc.md (#344): nullable, so a legacy row reads as no raw evidence and fails closed.
   line_lineage: { raw_hash: "TEXT" },
@@ -521,6 +522,7 @@ export function ensureFileUndoSchema(db: DatabaseSync): void {
   addColumnIfMissing(db, "file_undo", "raw_pre");
   addColumnIfMissing(db, "file_undo", "effective_ending");
   addColumnIfMissing(db, "file_undo", "pre_image_mixed");
+  addColumnIfMissing(db, "file_undo", "session_id");
   renameGenerationColumn(db, "file_undo");
   db.exec("CREATE INDEX IF NOT EXISTS idx_file_undo_transaction_id ON file_undo (transaction_id)");
   db.exec(CUT_INTENT_DDL);
