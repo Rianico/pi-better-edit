@@ -336,6 +336,10 @@ _Avoid_: single-root config, shared config directory
 The event-driven background SQLite maintenance runner invoked on `session_start` and `session_shutdown`, applying hard 7-day lease TTL deletion and conditional autocommit `VACUUM` ([ADR-0005](docs/adr/0005-store-janitor-two-root-lifecycle.md)).
 _Avoid_: store worker, background daemon
 
+**session**:
+The conversation identity pi supplies as `ctx.sessionManager.getSessionId()`, the key that scopes served leases, served meta, and undo entries. `reload` and `resume` keep it; `fork` changes it, so a fork resolves none of its parent's session-keyed rows ([ADR-0020](docs/adr/0020-session-scoped-store-attachment-and-detachment.md), [ADR-0021](docs/adr/0021-undo-is-session-scoped-and-content-versioned.md)).
+_Avoid_: conversation, chat, owner (a store owner is a handle-attachment token, not a session)
+
 **store attachment**:
 One session's idempotent ownership token on the store handle: acquired on `session_start` without opening the database, held until detachment, and counted so the last owner out is the only one that may close. Two in-process sessions are two owners ([ADR-0020](docs/adr/0020-session-scoped-store-attachment-and-detachment.md)).
 _Avoid_: store refcount, handle lease
@@ -368,3 +372,15 @@ Ordinary `undo_last_edit` restores the pre-edit content re-encoded with the `eff
 
 **byte-exact revert**:
 The correlated foreign-cut transaction's revert and next-run repair write the raw pre-image bytes, never a re-serialization. Distinct from `normalized undo`: the durability oracle classifies members by exact bytes, so a mixed-ending member cannot read as "other" and leak the intent. _Avoid_: exact undo, raw undo.
+
+**undo entry**:
+The single `file_undo` row for `(session, path)`: the pre-image, the result the edit left, and the material needed to rebuild both. It is the top and only element of that session's undo stack for the file — an edit replaces it, a successful undo deletes it, and no other session can read it ([ADR-0021](docs/adr/0021-undo-is-session-scoped-and-content-versioned.md)).
+_Avoid_: undo history, undo stack, undo record
+
+**conflict**:
+The condition where the file no longer holds the undo entry's recorded result, tested by comparing the current bytes with the recorded result re-encoded at the entry's effective EOL. It is cause-blind: a peer's edit, a `write`, an `out-of-band write`, and a formatter all read the same, and the undo refuses with `[E_UNDO_STALE]` without writing. A byte-identical peer write is not a conflict, because the recorded result is still the file's content ([ADR-0021](docs/adr/0021-undo-is-session-scoped-and-content-versioned.md)).
+_Avoid_: drift (reserved for served-state divergence), external change, modification
+
+**out-of-band write**:
+A byte change to a file that this extension did not perform — a shell command such as `sed -i`, an editor, a formatter, or a VCS checkout. The tool can neither attribute it nor observe it directly; its only trace is a `conflict`.
+_Avoid_: exterior change, external edit
