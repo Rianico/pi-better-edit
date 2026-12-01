@@ -85,7 +85,7 @@ export interface UndoEntry {
 export async function saveUndo(
   path: string,
   entry: UndoEntry,
-  sessionKey?: string,
+  sessionKey: string,
 ): Promise<{ persisted: boolean; restore: () => Promise<void> }> {
   let previous: UndoRecord | undefined;
   try {
@@ -116,8 +116,8 @@ export async function saveUndo(
     persisted: true,
     restore: async () => {
       try {
-        if (previous) await writeUndo(path, previous);
-        else await removeUndo(path);
+        if (previous) await writeUndo(path, previous, previous.sessionId ?? sessionKey);
+        else await removeUndo(path, sessionKey);
       } catch (error) {
         reportDiagnostic("edit-undo", "Failed to restore previous undo entry:", error);
       }
@@ -130,7 +130,7 @@ function knownEnding(value: string | null | undefined): LineEnding | undefined {
   return value === "\r\n" || value === "\n" || value === "\r" ? value : undefined;
 }
 
-export async function getUndo(path: string, sessionKey?: string): Promise<UndoEntry | undefined> {
+export async function getUndo(path: string, sessionKey: string): Promise<UndoEntry | undefined> {
   try {
     const record = await readUndo(path, sessionKey);
     if (!record) return undefined;
@@ -157,7 +157,7 @@ export async function getUndo(path: string, sessionKey?: string): Promise<UndoEn
   }
 }
 
-export async function clearUndo(path: string, sessionKey?: string): Promise<void> {
+export async function clearUndo(path: string, sessionKey: string): Promise<void> {
   try {
     await removeUndo(path, sessionKey);
   } catch (error) {
@@ -221,6 +221,7 @@ async function undoCorrelatedTransaction(
   requestedAbsolutePath: string,
   requestedDisplayPath: string,
   ctx: unknown,
+  sessionKey: string,
 ) {
   const rows = await readUndoTransaction(txnId);
   const members: UndoMember[] = [];
@@ -256,11 +257,6 @@ async function undoCorrelatedTransaction(
       details: {},
     };
   }
-
-  const sessionKeyForUndo = sessionKeyFor(
-    // SAFETY: ctx is untyped at the pi boundary — cast validated by pi's runtime shape
-    ctx as unknown as { sessionManager?: { getSessionId(): string } },
-  );
 
   return withSortedMutationQueues(
     members.map((m) => m.absolutePath),
@@ -458,9 +454,9 @@ async function undoCorrelatedTransaction(
             },
             {
               retireLeases: true,
-              leases: { sessionKey: sessionKeyForUndo, rows: plan.servedRows },
+              leases: { sessionKey, rows: plan.servedRows },
               servedMirror: {
-                sessionKey: sessionKeyForUndo,
+                sessionKey,
                 rows: plan.servedRows,
                 shape: { lineCount: plan.restoredLineCount, clearFrom: 0 },
                 retireAnchors: plan.displacedAnchors,
@@ -565,9 +561,14 @@ export function regEditUndo(pi: ExtensionAPI): void {
         try {
           const path = params.path;
           const absolutePath = toCwd(path, ctx.cwd);
+          const sessionKey = sessionKeyFor(
+            // SAFETY: the pi context is typed for the extension host, which exposes `sessionManager`
+            // SAFETY: beyond the tool's declared context; the resolver refuses a missing manager.
+            ctx as unknown as { sessionManager?: { getSessionId(): string } },
+          );
           const mutationTargetPath = await resolveTarget(absolutePath);
 
-          const undo = await getUndo(mutationTargetPath);
+          const undo = await getUndo(mutationTargetPath, sessionKey);
           if (!undo) {
             return {
               content: [
@@ -590,6 +591,7 @@ export function regEditUndo(pi: ExtensionAPI): void {
                 mutationTargetPath,
                 path,
                 ctx,
+                sessionKey,
               );
             } catch (error) {
               reportDiagnostic("edit-undo", "Unexpected failure in correlated undo:", error);
@@ -625,7 +627,7 @@ export function regEditUndo(pi: ExtensionAPI): void {
             });
 
             if (currentBytes === undefined) {
-              await clearUndo(mutationTargetPath);
+              await clearUndo(mutationTargetPath, sessionKey);
               return {
                 content: [
                   {
@@ -645,7 +647,7 @@ export function regEditUndo(pi: ExtensionAPI): void {
                 ),
               )
             ) {
-              await clearUndo(mutationTargetPath);
+              await clearUndo(mutationTargetPath, sessionKey);
               return {
                 content: [
                   {
@@ -661,11 +663,6 @@ export function regEditUndo(pi: ExtensionAPI): void {
 
             const { text: currentStripped } = stripBOM(currentRaw);
             const currentNormalized = toLF(currentStripped);
-            const sessionKeyForUndo = sessionKeyFor(
-              // SAFETY: the pi context is typed for the extension host, which exposes `sessionManager`
-              // SAFETY: beyond the hook's declared context; a missing manager falls back to the literal key.
-              ctx as unknown as { sessionManager?: { getSessionId(): string } },
-            );
             const rawAnchorsReusable = isCurrentRawAnchorGeneration(undo.anchorGeneration);
             const restoredContentHash = isCurrentSnapshotEpoch(undo.snapshotHash)
               ? undo.snapshotHash
@@ -730,9 +727,9 @@ export function regEditUndo(pi: ExtensionAPI): void {
                 },
                 {
                   retireLeases: true,
-                  leases: { sessionKey: sessionKeyForUndo, rows: undoDenseRows },
+                  leases: { sessionKey, rows: undoDenseRows },
                   servedMirror: {
-                    sessionKey: sessionKeyForUndo,
+                    sessionKey,
                     rows: undoDenseRows,
                     shape: { lineCount: restoredLineCount, clearFrom: 0 },
                     retireAnchors: displacedAnchors,
@@ -748,7 +745,7 @@ export function regEditUndo(pi: ExtensionAPI): void {
               deferredSyncWarnings.push(DEFERRED_STORE_SYNC_WARNING);
             }
 
-            await clearUndo(mutationTargetPath);
+            await clearUndo(mutationTargetPath, sessionKey);
 
             const parts: string[] = [`Undone last edit on ${path}.`];
             if (linesAddedByEdit > 0 || linesRemovedByEdit > 0) {

@@ -22,7 +22,7 @@ import {
 import { contentChecksum } from "../../src/hashline/hasher.js";
 import { snapshotHashFor, upsertSnapshot } from "../../src/snapshot-store";
 import { splitLines } from "../../src/utils.js";
-import { setupIntegrationTest, withTempFile } from "../support/fixtures";
+import { TEST_SESSION_ID, setupIntegrationTest, withTempFile } from "../support/fixtures";
 
 const PRE = "aaa\nbbb\nccc\n";
 const POST = "aaa\nBBB\nccc\n";
@@ -53,15 +53,20 @@ async function plantPinnedUndo(abs: string, snapshotHash: string): Promise<void>
     hashes: await fileHashesFor(abs, POST),
     content: POST,
   });
-  upsertUndo(store, abs, {
-    content: PRE,
-    bom: "",
-    ending: "\n",
-    hashes,
-    resultContent: POST,
-    anchorGeneration: ANCHOR_GENERATION,
-    snapshotHash,
-  });
+  upsertUndo(
+    store,
+    abs,
+    {
+      content: PRE,
+      bom: "",
+      ending: "\n",
+      hashes,
+      resultContent: POST,
+      anchorGeneration: ANCHOR_GENERATION,
+      snapshotHash,
+    },
+    TEST_SESSION_ID,
+  );
 }
 
 async function activeLeaseHashes(abs: string): Promise<string[]> {

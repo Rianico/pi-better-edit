@@ -431,8 +431,8 @@ describe("undo_last_edit", () => {
       const realSaveUndo = editUndoModule.saveUndo;
       const spy = vi
         .spyOn(editUndoModule, "saveUndo")
-        .mockImplementationOnce(async (path, entry) => {
-          const result = await realSaveUndo(path, entry);
+        .mockImplementationOnce(async (path, entry, sessionKey) => {
+          const result = await realSaveUndo(path, entry, sessionKey);
           controller.abort();
           return result;
         });

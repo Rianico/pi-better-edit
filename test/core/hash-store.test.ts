@@ -18,6 +18,8 @@ import { initHasher } from "../../src/hashline/hasher";
 import { splitLines } from "../../src/utils";
 import { getWritableTempRoot } from "../support/fixtures";
 
+const SESSION = "fixture-session";
+
 let tmpHome: string;
 beforeAll(async () => {
   await initHasher();
@@ -253,13 +255,18 @@ describe("hash-store — schema versioning", () => {
     await withTempHome(async (home) => {
       const store = await loadHashStore();
       await put(store, "/p.ts", "x\n", ["XYZZ"]);
-      upsertUndo(store, "/u.ts", {
-        content: "old",
-        bom: "",
-        ending: "\n",
-        hashes: ["UVWW"],
-        resultContent: "new",
-      });
+      upsertUndo(
+        store,
+        "/u.ts",
+        {
+          content: "old",
+          bom: "",
+          ending: "\n",
+          hashes: ["UVWW"],
+          resultContent: "new",
+        },
+        SESSION,
+      );
       shutdownHashStore();
 
       const db = new DatabaseSync(sqlitePath(home), {
@@ -270,7 +277,7 @@ describe("hash-store — schema versioning", () => {
 
       const reloaded = await loadHashStore();
       expect(getSnapshot(reloaded, "/p.ts", "x\n")).toEqual(["XYZZ"]);
-      expect(getUndoEntry(reloaded, "/u.ts")).toMatchObject({ content: "old" });
+      expect(getUndoEntry(reloaded, "/u.ts", SESSION)).toMatchObject({ content: "old" });
 
       const check = new DatabaseSync(sqlitePath(home), {
         defensive: false,
@@ -383,8 +390,8 @@ describe("hash-store — anchor_generation rename (issue #20)", () => {
         "INSERT INTO served_leases (session_id, file_path, anchor, line_id, canon_hash, served_snapshot_hash, served_line_number, updated_at, retired_at) VALUES (?,?,?,?,?,?,?,?,NULL)",
       ).run("s1", "/old.ts", "ZZZZ", 1, "canon-old", "3:deadbeef", 1, Date.now());
       db.prepare(
-        "INSERT INTO file_undo (path, content, bom, ending, hashes, result_content, snapshot_hash, updated_at, canon_version) VALUES (?,?,?,?,?,?,?,?,?)",
-      ).run("/old.ts", "old", "", "\n", '["UVWW"]', "new", "3:deadbeef", Date.now(), 3);
+        "INSERT INTO file_undo (path, session_id, content, bom, ending, hashes, result_content, snapshot_hash, updated_at, canon_version) VALUES (?,?,?,?,?,?,?,?,?,?)",
+      ).run("/old.ts", SESSION, "old", "", "\n", '["UVWW"]', "new", "3:deadbeef", Date.now(), 3);
       db.close();
       const preStamp = new DatabaseSync(sqlitePath(home), { defensive: false } as any);
       preStamp.exec("PRAGMA user_version = 0");
@@ -403,7 +410,7 @@ describe("hash-store — anchor_generation rename (issue #20)", () => {
       expect(undoCols).not.toContain("canon_version");
       expect(getSnapshot(reopened, "/live.ts", "x\n")).toEqual(["XYZZ"]);
       expect(getSnapshot(reopened, "/old.ts", "old")).toBeUndefined();
-      expect(getUndoEntry(reopened, "/old.ts")).toMatchObject({
+      expect(getUndoEntry(reopened, "/old.ts", SESSION)).toMatchObject({
         content: "old",
         anchorGeneration: 3,
       });
@@ -594,9 +601,9 @@ describe("hash-store — v7 CAS schema (issue #79)", () => {
         "VALUES ('s1', '/a.ts', '[\"v1:aaaa\"]', 111)",
     ).run();
     db.prepare(
-      "INSERT INTO file_undo (path, content, bom, ending, hashes, result_content, snapshot_hash, updated_at) " +
-        "VALUES ('/a.ts', 'old', '', '\n', '[\"abcc\"]', 'new', 'v1:aaaa', 111)",
-    ).run();
+      "INSERT INTO file_undo (path, session_id, content, bom, ending, hashes, result_content, snapshot_hash, updated_at) " +
+        "VALUES (?, ?, 'old', '', '\n', '[\"abcc\"]', 'new', 'v1:aaaa', 111)",
+    ).run("/a.ts", SESSION);
   }
   const V7_SELECT_ALL: Record<(typeof V7_TABLES)[number], string> = {
     file_snapshots: "SELECT * FROM file_snapshots ORDER BY rowid",
@@ -636,7 +643,7 @@ describe("hash-store — v7 CAS schema (issue #79)", () => {
       db.close();
 
       const reloaded = await loadHashStore();
-      expect(getUndoEntry(reloaded, "/a.ts")).toMatchObject({
+      expect(getUndoEntry(reloaded, "/a.ts", SESSION)).toMatchObject({
         content: "old",
         snapshotHash: "v1:aaaa",
       });

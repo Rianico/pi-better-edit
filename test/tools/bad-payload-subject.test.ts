@@ -16,6 +16,7 @@ import {
   clearDiagnostics,
   getText,
   readDiagnostics,
+  TEST_SESSION_ID,
   setupIntegrationTest,
   withTempDir,
   withTempFile,
@@ -198,16 +199,21 @@ describe("the subject survives the undo correlated arm (#86)", () => {
       const pre = "l1\nl2\n";
       const post = "l1\nchanged\n";
       await writeFile(target, post, "utf-8");
-      upsertUndo(await loadHashStore(), target, {
-        content: pre,
-        bom: "",
-        ending: "\n",
-        hashes: await lineHashes(pre, target),
-        resultContent: post,
-        snapshotHash: snapshotHashFor(pre),
-        anchorGeneration: ANCHOR_GENERATION,
-        transactionId: "txn-subject-86",
-      });
+      upsertUndo(
+        await loadHashStore(),
+        target,
+        {
+          content: pre,
+          bom: "",
+          ending: "\n",
+          hashes: await lineHashes(pre, target),
+          resultContent: post,
+          snapshotHash: snapshotHashFor(pre),
+          anchorGeneration: ANCHOR_GENERATION,
+          transactionId: "txn-subject-86",
+        },
+        TEST_SESSION_ID,
+      );
 
       const { ctx, undoTool } = setupIntegrationTest(cwd);
       clearDiagnostics();

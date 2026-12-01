@@ -172,7 +172,7 @@ describe("foreign-cut durability: window state, intent record, next-run repair (
       const result = await execute(cutRequest(ht, hs), cwd, { sessionKey: TEST_SESSION_ID });
       expect(isMutationSuccess(result)).toBe(true);
       const targetReal = await resolveTarget(join(cwd, "target.txt"));
-      const txnId = (await getUndo(targetReal))?.transactionId;
+      const txnId = (await getUndo(targetReal, TEST_SESSION_ID))?.transactionId;
       expect(typeof txnId).toBe("string");
       await writeFile(join(cwd, "source.txt"), SOURCE_BEFORE, "utf-8");
       await saveCutIntent(txnId!, targetReal);
@@ -192,7 +192,7 @@ describe("foreign-cut durability: window state, intent record, next-run repair (
       const result = await execute(cutRequest(ht, hs), cwd, { sessionKey: TEST_SESSION_ID });
       expect(isMutationSuccess(result)).toBe(true);
       const targetReal = await resolveTarget(join(cwd, "target.txt"));
-      const txnId = (await getUndo(targetReal))?.transactionId;
+      const txnId = (await getUndo(targetReal, TEST_SESSION_ID))?.transactionId;
       expect(typeof txnId).toBe("string");
       await writeFile(join(cwd, "target.txt"), TARGET_BEFORE, "utf-8");
       await saveCutIntent(txnId!, targetReal);
@@ -211,7 +211,7 @@ describe("foreign-cut durability: window state, intent record, next-run repair (
       const result = await execute(cutRequest(ht, hs), cwd, { sessionKey: TEST_SESSION_ID });
       expect(isMutationSuccess(result)).toBe(true);
       const targetReal = await resolveTarget(join(cwd, "target.txt"));
-      const txnId = (await getUndo(targetReal))?.transactionId;
+      const txnId = (await getUndo(targetReal, TEST_SESSION_ID))?.transactionId;
       expect(typeof txnId).toBe("string");
       await saveCutIntent(txnId!, targetReal);
       const outside = "totally\noutside\n";
@@ -231,7 +231,7 @@ describe("foreign-cut durability: window state, intent record, next-run repair (
       const result = await execute(cutRequest(ht, hs), cwd, { sessionKey: TEST_SESSION_ID });
       expect(isMutationSuccess(result)).toBe(true);
       const targetReal = await resolveTarget(join(cwd, "target.txt"));
-      const txnId = (await getUndo(targetReal))?.transactionId;
+      const txnId = (await getUndo(targetReal, TEST_SESSION_ID))?.transactionId;
       expect(typeof txnId).toBe("string");
       await saveCutIntent(txnId!, targetReal);
 
@@ -240,7 +240,7 @@ describe("foreign-cut durability: window state, intent record, next-run repair (
       expect(await readFile(join(cwd, "target.txt"), "utf-8")).toBe(TARGET_POST);
       expect(await readFile(join(cwd, "source.txt"), "utf-8")).toBe(SOURCE_POST);
       expect((await listCutIntentsAsync()).find((i) => i.txnId === txnId)).toBeUndefined();
-      expect((await getUndo(targetReal))?.transactionId).toBe(txnId);
+      expect((await getUndo(targetReal, TEST_SESSION_ID))?.transactionId).toBe(txnId);
     });
   });
 
@@ -265,7 +265,7 @@ describe("foreign-cut durability: window state, intent record, next-run repair (
       const result = await execute(cutRequest(ht, hs), cwd, { sessionKey: TEST_SESSION_ID });
       expect(isMutationSuccess(result)).toBe(true);
       const targetReal = await resolveTarget(join(cwd, "target.txt"));
-      const txnId = (await getUndo(targetReal))?.transactionId;
+      const txnId = (await getUndo(targetReal, TEST_SESSION_ID))?.transactionId;
       expect(typeof txnId).toBe("string");
       await writeFile(join(cwd, "source.txt"), SOURCE_MIXED_RAW, "utf-8");
       await saveCutIntent(txnId!, targetReal);
@@ -326,7 +326,7 @@ describe("foreign-cut durability: window state, intent record, next-run repair (
       const result = await execute(cutRequest(ht, hs), cwd, { sessionKey: TEST_SESSION_ID });
       expect(isMutationSuccess(result)).toBe(true);
       const targetReal = await resolveTarget(join(cwd, "target.txt"));
-      const txnId = (await getUndo(targetReal))?.transactionId;
+      const txnId = (await getUndo(targetReal, TEST_SESSION_ID))?.transactionId;
       expect(typeof txnId).toBe("string");
       await writeFile(join(cwd, "target.txt"), TARGET_BEFORE, "utf-8");
       await saveCutIntent(txnId!, targetReal);
@@ -345,7 +345,7 @@ describe("foreign-cut durability: window state, intent record, next-run repair (
       const result = await execute(cutRequest(ht, hs), cwd, { sessionKey: TEST_SESSION_ID });
       expect(isMutationSuccess(result)).toBe(true);
       const targetReal = await resolveTarget(join(cwd, "target.txt"));
-      const txnId = (await getUndo(targetReal))?.transactionId;
+      const txnId = (await getUndo(targetReal, TEST_SESSION_ID))?.transactionId;
       expect(typeof txnId).toBe("string");
       await saveCutIntent(txnId!, targetReal);
       await rm(join(cwd, "source.txt"));
@@ -367,7 +367,7 @@ describe("foreign-cut durability: window state, intent record, next-run repair (
       const result = await execute(cutRequest(ht, hs), cwd, { sessionKey: TEST_SESSION_ID });
       expect(isMutationSuccess(result)).toBe(true);
       const targetReal = await resolveTarget(join(cwd, "target.txt"));
-      const txnId = (await getUndo(targetReal))?.transactionId;
+      const txnId = (await getUndo(targetReal, TEST_SESSION_ID))?.transactionId;
       expect(typeof txnId).toBe("string");
       const htPost = await lineHashes(TARGET_POST, join(cwd, "target.txt"));
       const later = await execute(

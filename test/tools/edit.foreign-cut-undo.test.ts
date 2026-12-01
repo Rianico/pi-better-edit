@@ -118,7 +118,7 @@ describe("correlated undo of a cut transaction (ticket-04b §4)", () => {
       const { ctx, undo, readTool } = await cutThrough(cwd);
       const targetReal = await resolveTarget(join(cwd, "target.txt"));
       const sourceReal = await resolveTarget(join(cwd, "source.txt"));
-      const txnId = (await getUndo(targetReal))?.transactionId;
+      const txnId = (await getUndo(targetReal, TEST_SESSION_ID))?.transactionId;
       expect(typeof txnId).toBe("string");
       let seamFired = false;
       (
@@ -141,8 +141,11 @@ describe("correlated undo of a cut transaction (ticket-04b §4)", () => {
 
       expect(await readFile(join(cwd, "source.txt"), "utf-8")).toBe(SOURCE_BEFORE);
       expect(await readFile(join(cwd, "target.txt"), "utf-8")).toBe("b\nc\n2\n3\n");
-      expect((await getUndo(sourceReal))?.transactionId, "no undo row may be cleared").toBe(txnId);
-      expect((await getUndo(targetReal))?.transactionId).toBe(txnId);
+      expect(
+        (await getUndo(sourceReal, TEST_SESSION_ID))?.transactionId,
+        "no undo row may be cleared",
+      ).toBe(txnId);
+      expect((await getUndo(targetReal, TEST_SESSION_ID))?.transactionId).toBe(txnId);
       const intent = (await listCutIntentsAsync()).find((i) => i.txnId === txnId);
       expect(intent?.direction, "the revert-intent record must be durable").toBe("revert");
 
@@ -165,8 +168,8 @@ describe("correlated undo of a cut transaction (ticket-04b §4)", () => {
 
       expect(await readFile(join(cwd, "target.txt"), "utf-8")).toBe(TARGET_BEFORE);
       expect(await readFile(join(cwd, "source.txt"), "utf-8")).toBe(SOURCE_BEFORE);
-      expect(await getUndo(targetReal)).toBeUndefined();
-      expect(await getUndo(sourceReal)).toBeUndefined();
+      expect(await getUndo(targetReal, TEST_SESSION_ID)).toBeUndefined();
+      expect(await getUndo(sourceReal, TEST_SESSION_ID)).toBeUndefined();
       expect((await listCutIntentsAsync()).find((i) => i.txnId === txnId)).toBeUndefined();
     });
   });

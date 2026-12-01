@@ -66,8 +66,9 @@ export interface UndoStmts {
     anchorGeneration: number,
     updatedAt: number,
   ) => void;
-  undoGet: (path: string, sessionKey?: string) => Record<string, unknown> | undefined;
-  undoDelete: (path: string, sessionKey?: string) => void;
+  undoGet: (sessionKey: string, path: string) => Record<string, unknown> | undefined;
+  undoDelete: (sessionKey: string, path: string) => void;
+  undoDeletePath: (path: string) => void;
   undoGetTransaction: (transactionId: string) => Record<string, unknown>[];
   undoDeleteTransaction: (transactionId: string) => void;
   intentUpsert: (
@@ -89,12 +90,13 @@ export function undoStmts(db: DatabaseSync): UndoStmts {
 function buildStmts(db: DatabaseSync): UndoStmts {
   const undoUpsertStmt = db.prepare(
     "INSERT INTO file_undo (path, session_id, content, bom, ending, effective_ending, pre_image_mixed, hashes, result_content, snapshot_hash, transaction_id, raw_pre, anchor_generation, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
-      "ON CONFLICT(path) DO UPDATE SET session_id = excluded.session_id, content = excluded.content, bom = excluded.bom, ending = excluded.ending, effective_ending = excluded.effective_ending, pre_image_mixed = excluded.pre_image_mixed, hashes = excluded.hashes, result_content = excluded.result_content, snapshot_hash = excluded.snapshot_hash, transaction_id = excluded.transaction_id, raw_pre = excluded.raw_pre, anchor_generation = excluded.anchor_generation, updated_at = excluded.updated_at",
+      "ON CONFLICT(session_id, path) DO UPDATE SET session_id = excluded.session_id, content = excluded.content, bom = excluded.bom, ending = excluded.ending, effective_ending = excluded.effective_ending, pre_image_mixed = excluded.pre_image_mixed, hashes = excluded.hashes, result_content = excluded.result_content, snapshot_hash = excluded.snapshot_hash, transaction_id = excluded.transaction_id, raw_pre = excluded.raw_pre, anchor_generation = excluded.anchor_generation, updated_at = excluded.updated_at",
   );
   const undoGetStmt = db.prepare(
-    "SELECT content, bom, ending, effective_ending, pre_image_mixed, hashes, result_content, snapshot_hash, transaction_id, raw_pre, anchor_generation, session_id FROM file_undo WHERE path = ?",
+    "SELECT content, bom, ending, effective_ending, pre_image_mixed, hashes, result_content, snapshot_hash, transaction_id, raw_pre, anchor_generation, session_id FROM file_undo WHERE session_id = ? AND path = ?",
   );
-  const undoDelStmt = db.prepare("DELETE FROM file_undo WHERE path = ?");
+  const undoDelStmt = db.prepare("DELETE FROM file_undo WHERE session_id = ? AND path = ?");
+  const undoDelPathStmt = db.prepare("DELETE FROM file_undo WHERE path = ?");
   const undoGetTransactionStmt = db.prepare(
     "SELECT path, content, bom, ending, effective_ending, pre_image_mixed, hashes, result_content, snapshot_hash, transaction_id, raw_pre, anchor_generation, session_id FROM file_undo WHERE transaction_id = ? ORDER BY path",
   );
@@ -143,10 +145,16 @@ function buildStmts(db: DatabaseSync): UndoStmts {
         );
       });
     },
-    undoGet: (path) => undoGetStmt.get(path) as Record<string, unknown> | undefined,
-    undoDelete: (path) => {
+    undoGet: (sessionKey, path) =>
+      undoGetStmt.get(sessionKey, path) as Record<string, unknown> | undefined,
+    undoDelete: (sessionKey, path) => {
       withBusyRetry(() => {
-        undoDelStmt.run(path);
+        undoDelStmt.run(sessionKey, path);
+      });
+    },
+    undoDeletePath: (path) => {
+      withBusyRetry(() => {
+        undoDelPathStmt.run(path);
       });
     },
     undoGetTransaction: (transactionId) =>
@@ -213,11 +221,11 @@ export function upsertUndo(
   store: HashStore,
   path: string,
   entry: UndoRecord,
-  sessionKey?: string,
+  sessionKey: string,
 ): void {
   undoStmts(store.db).undoUpsert(
     path,
-    sessionKey ?? entry.sessionId ?? null,
+    sessionKey,
     entry.content,
     entry.bom,
     entry.ending,
@@ -235,23 +243,23 @@ export function upsertUndo(
 }
 
 /**
- * The stored entry for `path`. The session is accepted but not yet a filter: this ticket only
- * carries the key, and #365 keys the row by `(session_id, path)`.
+ * The calling session's undo entry for `path`, or `undefined` when it owns none. The key selects the
+ * row: a peer session's entry, and a legacy `(NULL, path)` row, read as no history. A row whose
+ * hashes payload does not parse is deleted on the way out — its owner cannot act on it either.
  */
 export function getUndoEntry(
   store: HashStore,
   path: string,
-  _sessionKey?: string,
+  sessionKey: string,
 ): UndoRecord | undefined {
-  const row = undoStmts(store.db).undoGet(path);
+  const row = undoStmts(store.db).undoGet(sessionKey, path);
   const parsed = parseUndoRow(row);
   if (!parsed) {
-    if (row) undoStmts(store.db).undoDelete(path);
+    if (row) undoStmts(store.db).undoDelete(sessionKey, path);
     return undefined;
   }
   return parsed;
 }
-
 /**
  * (ticket-04b §4) Every undo row of one correlated cut transaction, ordered by path. A row whose
  * hashes payload is corrupt is skipped defensively — the caller fails closed on a short set.
@@ -304,31 +312,36 @@ export function deleteCutIntent(store: HashStore, txnId: string): void {
   undoStmts(store.db).intentDelete(txnId);
 }
 
-/** The stored entry's delete seam; the session is accepted but ignored, as in `getUndoEntry`. */
-export function deleteUndo(store: HashStore, path: string, _sessionKey?: string): void {
-  undoStmts(store.db).undoDelete(path);
+/** Delete the calling session's entry for `path`; a peer session's row is not addressable here. */
+export function deleteUndo(store: HashStore, path: string, sessionKey: string): void {
+  undoStmts(store.db).undoDelete(sessionKey, path);
 }
 
-export async function readUndo(
-  path: string,
-  _sessionKey?: string,
-): Promise<UndoRecord | undefined> {
+/**
+ * Delete EVERY session's undo row for `path`. This is the purge seam, not an undo: the store janitor
+ * and the session-start prune act on a path that no longer exists, so no session is in scope.
+ */
+export function deleteUndoForPath(store: HashStore, path: string): void {
+  undoStmts(store.db).undoDeletePath(path);
+}
+
+export async function readUndo(path: string, sessionKey: string): Promise<UndoRecord | undefined> {
   const store = await loadHashStore();
-  return getUndoEntry(store, path);
+  return getUndoEntry(store, path, sessionKey);
 }
 
 export async function writeUndo(
   path: string,
   entry: UndoRecord,
-  sessionKey?: string,
+  sessionKey: string,
 ): Promise<void> {
   const store = await loadHashStore();
   upsertUndo(store, path, entry, sessionKey);
 }
 
-export async function removeUndo(path: string, _sessionKey?: string): Promise<void> {
+export async function removeUndo(path: string, sessionKey: string): Promise<void> {
   const store = await loadHashStore();
-  deleteUndo(store, path);
+  deleteUndo(store, path, sessionKey);
 }
 
 export async function saveCutIntent(

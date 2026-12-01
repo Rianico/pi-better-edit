@@ -30,6 +30,8 @@ import {
   withTempDir,
 } from "../support/fixtures.js";
 
+const SESSION = "fixture-session";
+
 useTestHome();
 
 beforeAll(async () => {
@@ -194,13 +196,17 @@ describe("ordinary undo restores at the effective EOL (ADR-0019 §4)", () => {
     const post = "a\r\nB\r\nc\r\n";
     await withTempBytes("sample.txt", Buffer.from(post, "utf-8"), async ({ cwd, path }) => {
       const real = await resolveTarget(path);
-      await writeUndo(real, {
-        content: "a\nb\nc\n",
-        bom: "",
-        ending: "\r\n",
-        hashes: await lineHashes("a\nb\nc\n", real),
-        resultContent: "a\nB\nc\n",
-      });
+      await writeUndo(
+        real,
+        {
+          content: "a\nb\nc\n",
+          bom: "",
+          ending: "\r\n",
+          hashes: await lineHashes("a\nb\nc\n", real),
+          resultContent: "a\nB\nc\n",
+        },
+        SESSION,
+      );
       const { ctx, undoTool } = setupIntegrationTest(cwd);
 
       const result = await undoTool.execute(
@@ -309,7 +315,7 @@ describe("cut durability stays byte-exact on mixed members (ADR-0019 §5)", () =
       const result = await execute(cutRequest(ht, hs), cwd, { sessionKey: TEST_SESSION_ID });
       expect(isMutationSuccess(result), "the cut must apply").toBe(true);
 
-      const row = await getUndo(await resolveTarget(join(cwd, "target.txt")));
+      const row = await getUndo(await resolveTarget(join(cwd, "target.txt")), SESSION);
       expect(row?.effectiveEnding).toBe("\r\n");
       expect(row?.preImageMixed, "a cut row never claims a lost mixture").toBe(false);
 
@@ -347,7 +353,7 @@ describe("cut durability stays byte-exact on mixed members (ADR-0019 §5)", () =
       expect(inWindow).toHaveLength(1);
 
       const targetReal = await resolveTarget(join(cwd, "target.txt"));
-      const txnId = (await getUndo(targetReal))?.transactionId;
+      const txnId = (await getUndo(targetReal, SESSION))?.transactionId;
       expect(typeof txnId).toBe("string");
       const targetPost = inWindow[0]!.target;
 
@@ -396,7 +402,7 @@ describe("cut durability stays byte-exact on mixed members (ADR-0019 §5)", () =
       await expectBytes(join(cwd, "target.txt"), "a\ny\nc\nd\n");
       await expectBytes(join(cwd, "source.txt"), "x\nz\n");
 
-      const row = await getUndo(await resolveTarget(join(cwd, "target.txt")));
+      const row = await getUndo(await resolveTarget(join(cwd, "target.txt")), SESSION);
       expect(row?.originalEnding).toBe("\r\n");
       expect(row?.effectiveEnding).toBe("\n");
 
