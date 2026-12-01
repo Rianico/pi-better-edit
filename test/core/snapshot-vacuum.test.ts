@@ -9,6 +9,9 @@ import { snapshotHashFor } from "../../src/snapshot-store";
 import { readNormFile } from "../../src/file-reader";
 import { createSessionHandle, loadLeases } from "../../src/served-session/index.js";
 import { visLines } from "../../src/utils";
+import { SERVED_TTL_MS } from "../../src/constants";
+import { runJanitor } from "../../src/store-janitor";
+import { STORE_JANITOR_DEFAULTS } from "../../src/store-kernel/settings.js";
 import {
   upsertSnapshotsFor,
   vacuumSnapshots,
@@ -252,6 +255,33 @@ describe("global LRU vacuum (spec §3.6.1)", () => {
 
       expect(versions(db).map((v) => v.snapshot_hash)).toEqual([
         "hash-0",
+        "hash-3",
+        "hash-4",
+        "hash-5",
+      ]);
+    });
+  });
+
+  it("the janitor's TTL delete unpins the snapshot, so the next vacuum evicts it", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      seedBigStore(db);
+      seedUndoPin(db, "/p0.ts", "hash-0");
+      const now = Date.now();
+      db.prepare("UPDATE file_undo SET updated_at = ? WHERE path = ?").run(
+        now - SERVED_TTL_MS - 1,
+        "/p0.ts",
+      );
+
+      const outcome = runJanitor({ db, now, settings: STORE_JANITOR_DEFAULTS });
+      expect(outcome.deleted.expiredUndo).toBe(1);
+
+      const result = vacuumSnapshots(db);
+
+      expect(result.pinnedBytes).toBe(0);
+      expect(versions(db).map((v) => v.snapshot_hash)).toEqual([
+        "hash-2",
         "hash-3",
         "hash-4",
         "hash-5",

@@ -65,6 +65,8 @@ interface JanitorDeletions {
   readonly leases: number;
   /** Lease rows removed for expiry: active past the session TTL plus retired past the grace. */
   readonly expiredLeases: number;
+  /** Undo entries past the served TTL — one row per (session, path) until it expires. */
+  readonly expiredUndo: number;
 }
 
 /**
@@ -105,6 +107,7 @@ const NOTHING_DELETED: JanitorDeletions = {
   lineage: 0,
   leases: 0,
   expiredLeases: 0,
+  expiredUndo: 0,
 };
 
 const NOTHING_COMPACTED: CompactionOutcome = {
@@ -137,7 +140,7 @@ function skipped(reason: "off" | "throttled" | "cold"): JanitorOutcome {
  * deleted twice, because nothing re-creates foreign-generation or expired rows during a run.
  */
 /** The only tables the janitor's batched deletes may name (#105 rider). */
-type JanitorTable = "file_snapshots" | "line_lineage" | "served_leases";
+type JanitorTable = "file_snapshots" | "line_lineage" | "served_leases" | "file_undo";
 
 function deleteInBatches(
   db: DatabaseSync,
@@ -239,11 +242,19 @@ function collectGarbage(
       [now - VACUUM_RETIRED_PIN_MS],
       batchSize,
     );
+    const expiredUndo = deleteInBatches(
+      db,
+      "file_undo",
+      "updated_at < ?",
+      [servedLeaseExpiryCutoff(now)],
+      batchSize,
+    );
     return {
       snapshots,
       lineage,
       leases: leases + dangling,
       expiredLeases: expiredActive + expiredRetired,
+      expiredUndo,
     };
   } catch (error) {
     reportDiagnostic("store-janitor", "[store-janitor] GC pass failed:", error);

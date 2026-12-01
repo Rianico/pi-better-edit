@@ -189,7 +189,7 @@ describe("the janitor's throttle", () => {
 
       const first = runJanitor({ db, now: NOW, settings: SETTINGS });
       expect(janitorStatusOf(first)).toBe(
-        `ran=true reason=- deleted={"snapshots":1,"lineage":0,"leases":0,"expiredLeases":0}`,
+        `ran=true reason=- deleted={"snapshots":1,"lineage":0,"leases":0,"expiredLeases":0,"expiredUndo":0}`,
       );
       expect(db.prepare("SELECT value FROM meta WHERE key = ?").get(JANITOR_META_KEY)).toEqual({
         value: String(NOW),
@@ -345,6 +345,29 @@ describe("the janitor's GC", () => {
     });
   });
 
+  it("expires undo entries past the served TTL, keeping the boundary and fresh rows", async () => {
+    await withStoreDir("pi-janitor-undo-", async () => {
+      const db = (await loadHashStore()).db;
+      const plantUndo = (path: string, updatedAt: number): void => {
+        db.prepare(
+          "INSERT INTO file_undo (path, session_id, content, bom, ending, hashes, result_content, updated_at) " +
+            "VALUES (?, 's', 'old', '', '\\n', '[\"abcc\"]', 'new', ?)",
+        ).run(path, updatedAt);
+      };
+      plantUndo("/stale.ts", NOW - SERVED_TTL_MS - 1);
+      plantUndo("/boundary.ts", NOW - SERVED_TTL_MS);
+      plantUndo("/fresh.ts", NOW - 1000);
+
+      const outcome = runJanitor({ db, now: NOW, settings: SETTINGS });
+
+      expect(outcome.deleted.expiredUndo).toBe(1);
+      const surviving = db.prepare("SELECT path FROM file_undo ORDER BY path").all() as {
+        path: string;
+      }[];
+      expect(surviving.map((row) => row.path)).toEqual(["/boundary.ts", "/fresh.ts"]);
+    });
+  });
+
   it("removes a lineage row orphaned by an interrupted write", async () => {
     await withStoreDir("pi-janitor-orphan-", async () => {
       const db = (await loadHashStore()).db;
@@ -393,7 +416,7 @@ describe("the exclusion invariant", () => {
   ];
   const RUN: JanitorOutcome = {
     ran: true,
-    deleted: { snapshots: 0, lineage: 0, leases: 0, expiredLeases: 0 },
+    deleted: { snapshots: 0, lineage: 0, leases: 0, expiredLeases: 0, expiredUndo: 0 },
     compacted: { ran: false, reason: "skipped", freeBytesBefore: 0, reclaimedBytes: 0 },
     deepCheckFailed: false,
     rebuilt: false,

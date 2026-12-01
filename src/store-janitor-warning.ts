@@ -81,6 +81,7 @@ function cleanupSentence(outcome: JanitorOutcome): string | undefined {
 function removedClause(deleted: JanitorOutcome["deleted"]): string | undefined {
   const phrases = [
     countPhrase(deleted.expiredLeases, "expired session lease"),
+    countPhrase(deleted.expiredUndo, "expired undo entry", "expired undo entries"),
     countPhrase(deleted.leases, "stale lease"),
     countPhrase(deleted.snapshots, "snapshot"),
     countPhrase(deleted.lineage, "lineage row"),
@@ -91,8 +92,8 @@ function removedClause(deleted: JanitorOutcome["deleted"]): string | undefined {
   return `Removed ${head === "" ? last : `${head} and ${last}`}`;
 }
 
-function countPhrase(count: number, noun: string): string | undefined {
-  return count > 0 ? `${count} ${count === 1 ? noun : `${noun}s`}` : undefined;
+function countPhrase(count: number, noun: string, plural = `${noun}s`): string | undefined {
+  return count > 0 ? `${count} ${count === 1 ? noun : plural}` : undefined;
 }
 
 /** "reclaimed 1.5 MB" only when the VACUUM actually ran; a deferred one says nothing. */

@@ -130,7 +130,14 @@ function run(
   return {
     ran: parts.ran ?? true,
     ...(parts.reason === undefined ? {} : { reason: parts.reason }),
-    deleted: { snapshots: 0, lineage: 0, leases: 0, expiredLeases: 0, ...parts.deleted },
+    deleted: {
+      snapshots: 0,
+      lineage: 0,
+      leases: 0,
+      expiredLeases: 0,
+      expiredUndo: 0,
+      ...parts.deleted,
+    },
     compacted: parts.compacted ?? {
       ran: false,
       reason: "skipped",
