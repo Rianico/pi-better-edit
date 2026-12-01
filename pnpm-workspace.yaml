@@ -7,6 +7,7 @@ overrides:
   tinypool: ^2.1.2
   source-map-js: ^1.2.2
   handlebars: 4.7.10
+  cross-spawn: 7.1.2
 
 allowBuilds:
   "@google/genai": true
