@@ -223,7 +223,7 @@ async function undoCorrelatedTransaction(
   ctx: unknown,
   sessionKey: string,
 ) {
-  const rows = await readUndoTransaction(txnId);
+  const rows = await readUndoTransaction(txnId, sessionKey);
   const members: UndoMember[] = [];
   for (const row of rows) {
     const display = row.path === requestedAbsolutePath ? requestedDisplayPath : row.path;
@@ -483,7 +483,7 @@ async function undoCorrelatedTransaction(
         allServedRows.push(...plan.servedRows);
       }
 
-      await clearUndoTransaction(txnId);
+      await clearUndoTransaction(txnId, sessionKey);
       try {
         await dropCutIntent(txnId);
       } catch (error) {

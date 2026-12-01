@@ -5,8 +5,8 @@ import { errCode } from "./utils.js";
 import { loadHashStore, type HashStore } from "./hash-store.js";
 import {
   deleteCutIntent,
-  deleteUndoTransaction,
-  getUndoTransaction,
+  deleteUndoTransactionForRepair,
+  getUndoTransactionForRepair,
   listCutIntents,
   type CutIntentDirection,
   type UndoRecord,
@@ -95,7 +95,7 @@ async function repairOne(
   targetPath: string,
   direction: CutIntentDirection,
 ): Promise<void> {
-  const rows = getUndoTransaction(store, txnId);
+  const rows = getUndoTransactionForRepair(store, txnId);
   if (rows.length === 0) {
     deleteCutIntent(store, txnId);
     return;
@@ -109,12 +109,12 @@ async function repairOne(
   if (direction === "revert") {
     const toWrite = rows.filter((row) => states.get(row.path) === "post");
     if (toWrite.length === 0) {
-      deleteUndoTransaction(store, txnId);
+      deleteUndoTransactionForRepair(store, txnId);
       deleteCutIntent(store, txnId);
       return;
     }
     if (await applyResolution(store, txnId, rows, toWrite, "pre")) {
-      deleteUndoTransaction(store, txnId);
+      deleteUndoTransactionForRepair(store, txnId);
     }
     return;
   }

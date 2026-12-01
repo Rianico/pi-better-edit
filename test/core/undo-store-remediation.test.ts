@@ -107,7 +107,7 @@ describe("undo-store remediation: durability schema", () => {
     const untouched = listCutIntents(store).find((i) => i.txnId !== "txn-rem-1");
     if (untouched) expect(untouched.direction ?? "forward").not.toBe("revert");
 
-    deleteUndoTransaction(store, "txn-rem-1");
+    deleteUndoTransaction(store, "txn-rem-1", SESSION);
     expect(getUndoEntry(store, "/txn-a.ts", SESSION)).toBeUndefined();
     expect(getUndoEntry(store, "/txn-b.ts", SESSION)).toBeUndefined();
     expect(
@@ -115,7 +115,7 @@ describe("undo-store remediation: durability schema", () => {
       "one clear must not touch another transaction",
     ).toBeDefined();
     deleteCutIntent(store, "txn-rem-1");
-    deleteUndoTransaction(store, "txn-rem-2");
+    deleteUndoTransaction(store, "txn-rem-2", SESSION);
   });
 
   it("shutdown keeps the new columns durable across reopen", async () => {
@@ -140,6 +140,6 @@ describe("undo-store remediation: durability schema", () => {
     expect(getUndoEntry(reopened, "/reopen.ts", SESSION)?.rawPre).toBe("p\r\n");
     expect(listCutIntents(reopened).find((i) => i.txnId === "txn-rem-3")?.direction).toBe("revert");
     deleteCutIntent(reopened, "txn-rem-3");
-    deleteUndoTransaction(reopened, "txn-rem-3");
+    deleteUndoTransaction(reopened, "txn-rem-3", SESSION);
   });
 });
