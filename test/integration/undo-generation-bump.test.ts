@@ -33,6 +33,7 @@ import {
   vacuumSnapshots,
 } from "../../src/snapshot-store";
 import {
+  TEST_SESSION_ID,
   getText,
   setupIntegrationTest,
   testSessionManager,
@@ -72,14 +73,19 @@ function sweepNow(db: HashStore["db"]): void {
 
 async function plantLegacyRow(absPath: string): Promise<void> {
   const store = await loadHashStore();
-  upsertUndo(store, absPath, {
-    content: PRE,
-    bom: "",
-    ending: "\n",
-    hashes: contentOnlyHashes(PRE),
-    resultContent: POST,
-    snapshotHash: null,
-  });
+  upsertUndo(
+    store,
+    absPath,
+    {
+      content: PRE,
+      bom: "",
+      ending: "\n",
+      hashes: contentOnlyHashes(PRE),
+      resultContent: POST,
+      snapshotHash: null,
+    },
+    TEST_SESSION_ID,
+  );
   store.db.exec(
     "UPDATE file_undo SET anchor_generation = 0 WHERE path = '" + absPath.replace(/'/g, "''") + "'",
   );
@@ -908,14 +914,19 @@ describe("generation bump refuses pre-v3 anchors", () => {
     await withTempFile("u.txt", POST, async ({ cwd }) => {
       const absU = join(cwd, "u.txt");
       const store = await loadHashStore();
-      upsertUndo(store, absU, {
-        content: PRE,
-        bom: "",
-        ending: "\n",
-        hashes: contentOnlyHashes(PRE),
-        resultContent: POST,
-      });
-      expect(getUndoEntry(store, absU)?.anchorGeneration).toBe(ANCHOR_GENERATION);
+      upsertUndo(
+        store,
+        absU,
+        {
+          content: PRE,
+          bom: "",
+          ending: "\n",
+          hashes: contentOnlyHashes(PRE),
+          resultContent: POST,
+        },
+        TEST_SESSION_ID,
+      );
+      expect(getUndoEntry(store, absU, TEST_SESSION_ID)?.anchorGeneration).toBe(ANCHOR_GENERATION);
     });
   });
 
@@ -925,16 +936,20 @@ describe("generation bump refuses pre-v3 anchors", () => {
       const absR = join(cwd, "r.txt");
       await plantLegacyRow(absR);
       const legacyHashes = contentOnlyHashes(PRE);
-      const handle = await saveUndo(absR, {
-        content: POST,
-        bom: "",
-        originalEnding: "\n",
-        hashes: await fileHashesFor(absR, POST),
-        resultContent: `${POST}x\n`,
-      });
+      const handle = await saveUndo(
+        absR,
+        {
+          content: POST,
+          bom: "",
+          originalEnding: "\n",
+          hashes: await fileHashesFor(absR, POST),
+          resultContent: `${POST}x\n`,
+        },
+        TEST_SESSION_ID,
+      );
       expect(handle.persisted).toBe(true);
       await handle.restore();
-      const replayed = await readUndo(absR);
+      const replayed = await readUndo(absR, TEST_SESSION_ID);
       expect(replayed?.anchorGeneration).toBe(0);
       expect(replayed?.hashes).toEqual(legacyHashes);
       const { getTool, ctx } = setupIntegrationTest(cwd);

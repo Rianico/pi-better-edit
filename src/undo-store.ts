@@ -33,6 +33,12 @@ export interface UndoRecord {
    * `null` is a row from before this column, or an ordinary single-file edit.
    */
   rawPre?: string | null;
+  /**
+   * (ADR-0021 §8) The session that owns this entry. Absent on a legacy `(NULL, path)` row: there is
+   * no owner to recover, so it is never adopted and reads as no history for every session. A write
+   * that carries no key leaves it absent rather than inventing one.
+   */
+  sessionId?: string | null;
 }
 
 export type CutIntentDirection = "revert" | null;
@@ -46,6 +52,7 @@ export interface CutIntent {
 export interface UndoStmts {
   undoUpsert: (
     path: string,
+    sessionId: string | null,
     content: string,
     bom: string,
     ending: string,
@@ -59,10 +66,13 @@ export interface UndoStmts {
     anchorGeneration: number,
     updatedAt: number,
   ) => void;
-  undoGet: (path: string) => Record<string, unknown> | undefined;
-  undoDelete: (path: string) => void;
-  undoGetTransaction: (transactionId: string) => Record<string, unknown>[];
-  undoDeleteTransaction: (transactionId: string) => void;
+  undoGet: (sessionKey: string, path: string) => Record<string, unknown> | undefined;
+  undoDelete: (sessionKey: string, path: string) => void;
+  undoDeletePath: (path: string) => void;
+  undoGetTransaction: (transactionId: string, sessionKey: string) => Record<string, unknown>[];
+  undoDeleteTransaction: (transactionId: string, sessionKey: string) => void;
+  undoGetTransactionRows: (transactionId: string) => Record<string, unknown>[];
+  undoDeleteTransactionRows: (transactionId: string) => void;
   intentUpsert: (
     txnId: string,
     targetPath: string,
@@ -81,17 +91,24 @@ export function undoStmts(db: DatabaseSync): UndoStmts {
 
 function buildStmts(db: DatabaseSync): UndoStmts {
   const undoUpsertStmt = db.prepare(
-    "INSERT INTO file_undo (path, content, bom, ending, effective_ending, pre_image_mixed, hashes, result_content, snapshot_hash, transaction_id, raw_pre, anchor_generation, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
-      "ON CONFLICT(path) DO UPDATE SET content = excluded.content, bom = excluded.bom, ending = excluded.ending, effective_ending = excluded.effective_ending, pre_image_mixed = excluded.pre_image_mixed, hashes = excluded.hashes, result_content = excluded.result_content, snapshot_hash = excluded.snapshot_hash, transaction_id = excluded.transaction_id, raw_pre = excluded.raw_pre, anchor_generation = excluded.anchor_generation, updated_at = excluded.updated_at",
+    "INSERT INTO file_undo (path, session_id, content, bom, ending, effective_ending, pre_image_mixed, hashes, result_content, snapshot_hash, transaction_id, raw_pre, anchor_generation, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
+      "ON CONFLICT(session_id, path) DO UPDATE SET session_id = excluded.session_id, content = excluded.content, bom = excluded.bom, ending = excluded.ending, effective_ending = excluded.effective_ending, pre_image_mixed = excluded.pre_image_mixed, hashes = excluded.hashes, result_content = excluded.result_content, snapshot_hash = excluded.snapshot_hash, transaction_id = excluded.transaction_id, raw_pre = excluded.raw_pre, anchor_generation = excluded.anchor_generation, updated_at = excluded.updated_at",
   );
   const undoGetStmt = db.prepare(
-    "SELECT content, bom, ending, effective_ending, pre_image_mixed, hashes, result_content, snapshot_hash, transaction_id, raw_pre, anchor_generation FROM file_undo WHERE path = ?",
+    "SELECT content, bom, ending, effective_ending, pre_image_mixed, hashes, result_content, snapshot_hash, transaction_id, raw_pre, anchor_generation, session_id FROM file_undo WHERE session_id = ? AND path = ?",
   );
-  const undoDelStmt = db.prepare("DELETE FROM file_undo WHERE path = ?");
+  const undoDelStmt = db.prepare("DELETE FROM file_undo WHERE session_id = ? AND path = ?");
+  const undoDelPathStmt = db.prepare("DELETE FROM file_undo WHERE path = ?");
   const undoGetTransactionStmt = db.prepare(
-    "SELECT path, content, bom, ending, effective_ending, pre_image_mixed, hashes, result_content, snapshot_hash, transaction_id, raw_pre, anchor_generation FROM file_undo WHERE transaction_id = ? ORDER BY path",
+    "SELECT path, content, bom, ending, effective_ending, pre_image_mixed, hashes, result_content, snapshot_hash, transaction_id, raw_pre, anchor_generation, session_id FROM file_undo WHERE transaction_id = ? AND session_id = ? ORDER BY path",
   );
-  const undoDelTransactionStmt = db.prepare("DELETE FROM file_undo WHERE transaction_id = ?");
+  const undoDelTransactionStmt = db.prepare(
+    "DELETE FROM file_undo WHERE transaction_id = ? AND session_id = ?",
+  );
+  const undoGetTransactionRowsStmt = db.prepare(
+    "SELECT path, content, bom, ending, effective_ending, pre_image_mixed, hashes, result_content, snapshot_hash, transaction_id, raw_pre, anchor_generation, session_id FROM file_undo WHERE transaction_id = ? ORDER BY path",
+  );
+  const undoDelTransactionRowsStmt = db.prepare("DELETE FROM file_undo WHERE transaction_id = ?");
   const intentUpsertStmt = db.prepare(
     "INSERT INTO cut_intent (txn_id, target_path, direction, created_at) VALUES (?, ?, ?, ?) " +
       "ON CONFLICT(txn_id) DO UPDATE SET target_path = excluded.target_path, direction = excluded.direction, created_at = excluded.created_at",
@@ -103,6 +120,7 @@ function buildStmts(db: DatabaseSync): UndoStmts {
   return {
     undoUpsert: (
       path,
+      sessionId,
       content,
       bom,
       ending,
@@ -119,6 +137,7 @@ function buildStmts(db: DatabaseSync): UndoStmts {
       withBusyRetry(() => {
         undoUpsertStmt.run(
           path,
+          sessionId,
           content,
           bom,
           ending,
@@ -134,21 +153,37 @@ function buildStmts(db: DatabaseSync): UndoStmts {
         );
       });
     },
-    undoGet: (...params) => undoGetStmt.get(...params) as Record<string, unknown> | undefined,
-    undoDelete: (path) => {
+    undoGet: (sessionKey, path) =>
+      undoGetStmt.get(sessionKey, path) as Record<string, unknown> | undefined,
+    undoDelete: (sessionKey, path) => {
       withBusyRetry(() => {
-        undoDelStmt.run(path);
+        undoDelStmt.run(sessionKey, path);
       });
     },
-    undoGetTransaction: (transactionId) =>
+    undoDeletePath: (path) => {
+      withBusyRetry(() => {
+        undoDelPathStmt.run(path);
+      });
+    },
+    undoGetTransaction: (transactionId, sessionKey) =>
       // SAFETY: node:sqlite returns untyped rows; every consumer re-reads them via parseUndoRow
-      withBusyRetry(() => undoGetTransactionStmt.all(transactionId)) as unknown as Record<
+      withBusyRetry(() =>
+        undoGetTransactionStmt.all(transactionId, sessionKey),
+      ) as unknown as Record<string, unknown>[],
+    undoDeleteTransaction: (transactionId, sessionKey) => {
+      withBusyRetry(() => {
+        undoDelTransactionStmt.run(transactionId, sessionKey);
+      });
+    },
+    undoGetTransactionRows: (transactionId) =>
+      // SAFETY: node:sqlite returns untyped rows; every consumer re-reads them via parseUndoRow
+      withBusyRetry(() => undoGetTransactionRowsStmt.all(transactionId)) as unknown as Record<
         string,
         unknown
       >[],
-    undoDeleteTransaction: (transactionId) => {
+    undoDeleteTransactionRows: (transactionId) => {
       withBusyRetry(() => {
-        undoDelTransactionStmt.run(transactionId);
+        undoDelTransactionRowsStmt.run(transactionId);
       });
     },
     intentUpsert: (txnId, targetPath, direction, createdAt) => {
@@ -180,6 +215,7 @@ function parseUndoRow(row: Record<string, unknown> | undefined): UndoRecord | un
   try {
     const parsed = JSON.parse(row.hashes as string);
     if (!isValidHashList(parsed)) return undefined;
+    const sessionId = row.session_id;
     return {
       content: row.content as string,
       bom: row.bom as string,
@@ -192,15 +228,22 @@ function parseUndoRow(row: Record<string, unknown> | undefined): UndoRecord | un
       transactionId: (row.transaction_id as string | null) ?? null,
       rawPre: (row.raw_pre as string | null) ?? null,
       anchorGeneration: (row.anchor_generation as number | null) ?? 0,
+      ...(typeof sessionId === "string" ? { sessionId } : {}),
     };
   } catch {
     return undefined;
   }
 }
 
-export function upsertUndo(store: HashStore, path: string, entry: UndoRecord): void {
+export function upsertUndo(
+  store: HashStore,
+  path: string,
+  entry: UndoRecord,
+  sessionKey: string,
+): void {
   undoStmts(store.db).undoUpsert(
     path,
+    sessionKey,
     entry.content,
     entry.bom,
     entry.ending,
@@ -217,26 +260,52 @@ export function upsertUndo(store: HashStore, path: string, entry: UndoRecord): v
   );
 }
 
-export function getUndoEntry(store: HashStore, path: string): UndoRecord | undefined {
-  const row = undoStmts(store.db).undoGet(path);
+/**
+ * The calling session's undo entry for `path`, or `undefined` when it owns none. The key selects the
+ * row: a peer session's entry, and a legacy `(NULL, path)` row, read as no history. A row whose
+ * hashes payload does not parse is deleted on the way out — its owner cannot act on it either.
+ */
+export function getUndoEntry(
+  store: HashStore,
+  path: string,
+  sessionKey: string,
+): UndoRecord | undefined {
+  const row = undoStmts(store.db).undoGet(sessionKey, path);
   const parsed = parseUndoRow(row);
   if (!parsed) {
-    if (row) undoStmts(store.db).undoDelete(path);
+    if (row) undoStmts(store.db).undoDelete(sessionKey, path);
     return undefined;
   }
   return parsed;
 }
-
 /**
- * (ticket-04b §4) Every undo row of one correlated cut transaction, ordered by path. A row whose
- * hashes payload is corrupt is skipped defensively — the caller fails closed on a short set.
+ * (ticket-04b §4) Every undo row of one correlated cut transaction owned by `sessionKey`, ordered by
+ * path. A peer session's member is not addressable here: a cut belongs to the session that made it
+ * (ADR-0021). A row whose hashes payload is corrupt is skipped defensively — the caller fails closed
+ * on a short set.
  */
 export function getUndoTransaction(
   store: HashStore,
   transactionId: string,
+  sessionKey: string,
 ): (UndoRecord & { path: string })[] {
+  return parseUndoRows(undoStmts(store.db).undoGetTransaction(transactionId, sessionKey));
+}
+
+/**
+ * Crash recovery reads every row of the transaction, owner included: a half-applied cut must be
+ * completed or rolled back by whichever session runs next, so repair is not an undo and takes no key.
+ */
+export function getUndoTransactionForRepair(
+  store: HashStore,
+  transactionId: string,
+): (UndoRecord & { path: string })[] {
+  return parseUndoRows(undoStmts(store.db).undoGetTransactionRows(transactionId));
+}
+
+function parseUndoRows(rows: Record<string, unknown>[]): (UndoRecord & { path: string })[] {
   const out: (UndoRecord & { path: string })[] = [];
-  for (const row of undoStmts(store.db).undoGetTransaction(transactionId)) {
+  for (const row of rows) {
     const parsed = parseUndoRow(row);
     if (parsed !== undefined && typeof row.path === "string") {
       out.push({ ...parsed, path: row.path });
@@ -251,8 +320,16 @@ export function getUndoTransaction(
  * degraded the retry into "No undo history" for the file already reverted. One clear lands only
  * after the last write committed, so a defeated revert keeps the whole row set for repair.
  */
-export function deleteUndoTransaction(store: HashStore, transactionId: string): void {
-  undoStmts(store.db).undoDeleteTransaction(transactionId);
+export function deleteUndoTransaction(
+  store: HashStore,
+  transactionId: string,
+  sessionKey: string,
+): void {
+  undoStmts(store.db).undoDeleteTransaction(transactionId, sessionKey);
+}
+
+export function deleteUndoTransactionForRepair(store: HashStore, transactionId: string): void {
+  undoStmts(store.db).undoDeleteTransactionRows(transactionId);
 }
 
 /** (ticket-04b §2) The durable intent record: written BEFORE the first rename of a cut. */
@@ -279,23 +356,36 @@ export function deleteCutIntent(store: HashStore, txnId: string): void {
   undoStmts(store.db).intentDelete(txnId);
 }
 
-export function deleteUndo(store: HashStore, path: string): void {
-  undoStmts(store.db).undoDelete(path);
+/** Delete the calling session's entry for `path`; a peer session's row is not addressable here. */
+export function deleteUndo(store: HashStore, path: string, sessionKey: string): void {
+  undoStmts(store.db).undoDelete(sessionKey, path);
 }
 
-export async function readUndo(path: string): Promise<UndoRecord | undefined> {
-  const store = await loadHashStore();
-  return getUndoEntry(store, path);
+/**
+ * Delete EVERY session's undo row for `path`. This is the purge seam, not an undo: the store janitor
+ * and the session-start prune act on a path that no longer exists, so no session is in scope.
+ */
+export function deleteUndoForPath(store: HashStore, path: string): void {
+  undoStmts(store.db).undoDeletePath(path);
 }
 
-export async function writeUndo(path: string, entry: UndoRecord): Promise<void> {
+export async function readUndo(path: string, sessionKey: string): Promise<UndoRecord | undefined> {
   const store = await loadHashStore();
-  upsertUndo(store, path, entry);
+  return getUndoEntry(store, path, sessionKey);
 }
 
-export async function removeUndo(path: string): Promise<void> {
+export async function writeUndo(
+  path: string,
+  entry: UndoRecord,
+  sessionKey: string,
+): Promise<void> {
   const store = await loadHashStore();
-  deleteUndo(store, path);
+  upsertUndo(store, path, entry, sessionKey);
+}
+
+export async function removeUndo(path: string, sessionKey: string): Promise<void> {
+  const store = await loadHashStore();
+  deleteUndo(store, path, sessionKey);
 }
 
 export async function saveCutIntent(
@@ -318,14 +408,15 @@ export async function listCutIntentsAsync(): Promise<CutIntent[]> {
 }
 
 /** (04b-rem P2-1) The async mirror of `deleteUndoTransaction` for the undo domain. */
-export async function clearUndoTransaction(txnId: string): Promise<void> {
+export async function clearUndoTransaction(txnId: string, sessionKey: string): Promise<void> {
   const store = await loadHashStore();
-  deleteUndoTransaction(store, txnId);
+  deleteUndoTransaction(store, txnId, sessionKey);
 }
 
 export async function readUndoTransaction(
   txnId: string,
+  sessionKey: string,
 ): Promise<(UndoRecord & { path: string })[]> {
   const store = await loadHashStore();
-  return getUndoTransaction(store, txnId);
+  return getUndoTransaction(store, txnId, sessionKey);
 }

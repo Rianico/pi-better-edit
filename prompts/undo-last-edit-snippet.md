@@ -1,1 +1,1 @@
-Undo the last edit on the file at `path`
+Undo your last edit to `path`

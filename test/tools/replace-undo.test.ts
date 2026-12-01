@@ -431,8 +431,8 @@ describe("undo_last_edit", () => {
       const realSaveUndo = editUndoModule.saveUndo;
       const spy = vi
         .spyOn(editUndoModule, "saveUndo")
-        .mockImplementationOnce(async (path, entry) => {
-          const result = await realSaveUndo(path, entry);
+        .mockImplementationOnce(async (path, entry, sessionKey) => {
+          const result = await realSaveUndo(path, entry, sessionKey);
           controller.abort();
           return result;
         });
@@ -546,14 +546,14 @@ describe("undo_last_edit", () => {
       const undoResult = await undo.execute("u1", { path: "sample.ts" }, undefined, undefined, ctx);
       expect(undoResult.isError).toBe(true);
       expect(getText(undoResult)).toMatch(/\[MODEL\] \[E_UNDO_STALE\]/);
-      expect(getText(undoResult)).toMatch(/file modified after edit/i);
+      expect(getText(undoResult)).toMatch(/file changed since your last edit/i);
 
       const content = await readFile(join(cwd, "sample.ts"), "utf-8");
       expect(content).toBe("aaa\nEXTERNAL\nccc\n");
 
       const second = await undo.execute("u2", { path: "sample.ts" }, undefined, undefined, ctx);
       expect(second.isError).toBe(true);
-      expect(getText(second)).toMatch(/no undo history/i);
+      expect(getText(second)).toMatch(/E_UNDO_STALE/);
     });
   });
 
@@ -648,7 +648,7 @@ describe("undo_last_edit", () => {
 
       const second = await undo.execute("u2", { path: "sample.ts" }, undefined, undefined, ctx);
       expect(second.isError).toBe(true);
-      expect(getText(second)).toMatch(/no undo history/i);
+      expect(getText(second)).toMatch(/E_UNDO_STALE/);
     });
   });
 });

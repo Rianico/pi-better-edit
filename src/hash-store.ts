@@ -162,6 +162,7 @@ const MIGRATION_COLUMNS = {
     raw_pre: "TEXT",
     effective_ending: "TEXT",
     pre_image_mixed: "INTEGER",
+    session_id: "TEXT",
   },
   // Ref: docs/spec/content-addressed-line-identity-mvcc.md (#344): nullable, so a legacy row reads as no raw evidence and fails closed.
   line_lineage: { raw_hash: "TEXT" },
@@ -487,24 +488,100 @@ export function ensureSnapshotTables(db: DatabaseSync): void {
 /**
  * The undo schema, and the durable half of a multi-file cut: `file_undo` is the single source of
  * truth for undo history, its DDL owned here (docs/spec/content-addressed-line-identity-mvcc.md
- * §5.1) so the store and the undo domain cannot drift apart. `transaction_id` correlates the undo
- * rows of one cut transaction — a column, deliberately not a new table. `cut_intent` is the intent
- * record written BEFORE the first rename and deleted once every file of the transaction is
- * committed, so its presence at open marks a half-applied transaction for repair.
+ * §5.1) so the store and the undo domain cannot drift apart. `cut_intent` is the intent record
+ * written BEFORE the first rename and deleted once every file of the transaction is committed, so
+ * its presence at open marks a half-applied transaction for repair.
+ *
+ * The key is `(session_id, path)` (ADR-0021): one undo entry per session per path. `session_id` is
+ * deliberately NULLABLE — SQLite treats NULLs as distinct in a rowid table's composite key, so a
+ * legacy `(NULL, path)` row survives the rebuild unowned, no real session matches it, and the next
+ * edit writes a fresh owned row.
  */
-const FILE_UNDO_DDL =
-  "CREATE TABLE IF NOT EXISTS file_undo (" +
-  "path TEXT PRIMARY KEY, " +
-  "content TEXT NOT NULL, " +
-  "bom TEXT NOT NULL, " +
-  "ending TEXT NOT NULL, " +
-  "effective_ending TEXT, " +
-  "pre_image_mixed INTEGER, " +
-  "hashes TEXT NOT NULL, " +
-  "result_content TEXT NOT NULL, " +
-  "snapshot_hash TEXT, " +
-  "updated_at INTEGER NOT NULL" +
-  ")";
+/**
+ * `[column, definition]` pairs — the ONE source the table DDL and the rebuild's copy list both
+ * derive from, so a new column can never land in one and be dropped by the other.
+ */
+const FILE_UNDO_FIELDS: readonly (readonly [string, string])[] = [
+  ["path", "path TEXT NOT NULL"],
+  ["session_id", "session_id TEXT"],
+  ["content", "content TEXT NOT NULL"],
+  ["bom", "bom TEXT NOT NULL"],
+  ["ending", "ending TEXT NOT NULL"],
+  ["effective_ending", "effective_ending TEXT"],
+  ["pre_image_mixed", "pre_image_mixed INTEGER"],
+  ["hashes", "hashes TEXT NOT NULL"],
+  ["result_content", "result_content TEXT NOT NULL"],
+  ["snapshot_hash", "snapshot_hash TEXT"],
+  ["transaction_id", "transaction_id TEXT"],
+  ["raw_pre", "raw_pre TEXT"],
+  ["anchor_generation", "anchor_generation INTEGER NOT NULL DEFAULT 0"],
+  ["updated_at", "updated_at INTEGER NOT NULL"],
+];
+
+const FILE_UNDO_BODY =
+  FILE_UNDO_FIELDS.map(([, definition]) => definition).join(", ") +
+  ", PRIMARY KEY (session_id, path)";
+
+const FILE_UNDO_COLUMNS = FILE_UNDO_FIELDS.map(([column]) => column).join(", ");
+
+const FILE_UNDO_DDL = "CREATE TABLE IF NOT EXISTS file_undo (" + FILE_UNDO_BODY + ")";
+
+const FILE_UNDO_REBUILD_DDL = "CREATE TABLE file_undo_new (" + FILE_UNDO_BODY + ")";
+
+/**
+ * The primary-key columns of `file_undo`, in key order. Read through `pragma_table_info` rather
+ * than the `DdlTable` column reader: the rebuild decision is about key ORDER, which that reader
+ * drops. An absent table reads as an empty key, which the caller never asks for.
+ */
+function fileUndoPrimaryKey(db: DatabaseSync): string[] {
+  // SAFETY: node:sqlite returns untyped rows; the SELECT lists exactly `name` and `pk`.
+  const rows = db
+    .prepare("SELECT name, pk FROM pragma_table_info('file_undo') WHERE pk > 0 ORDER BY pk")
+    .all() as { name: string; pk: number }[];
+  return rows.map((row) => row.name);
+}
+
+/** Whether the table's primary key is already `(session_id, path)`, in that order. */
+function fileUndoKeyedBySession(db: DatabaseSync): boolean {
+  const key = fileUndoPrimaryKey(db);
+  return key.length === 2 && key[0] === "session_id" && key[1] === "path";
+}
+
+/**
+ * Rebuild `file_undo` onto the composite key. A primary key cannot be altered in place, so the rows
+ * move through a sibling table in ONE `BEGIN IMMEDIATE` unit: a crash or a busy error leaves the old
+ * table intact rather than an emptied undo history. The sibling is dropped first so a table left by
+ * an interrupted attempt can never collide with this one.
+ */
+function rebuildFileUndoTable(db: DatabaseSync): void {
+  const copyColumns =
+    "INSERT INTO file_undo_new (" +
+    FILE_UNDO_COLUMNS +
+    ") SELECT " +
+    FILE_UNDO_COLUMNS +
+    " FROM file_undo";
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.exec("DROP TABLE IF EXISTS file_undo_new");
+    db.exec(FILE_UNDO_REBUILD_DDL);
+    // pi-lens-ignore: sql-injection -- the column list is a module-level constant built from literals; no external input
+    db.exec(copyColumns);
+    db.exec("DROP TABLE file_undo");
+    db.exec("ALTER TABLE file_undo_new RENAME TO file_undo");
+    db.exec("COMMIT");
+  } catch (error) {
+    try {
+      db.exec("ROLLBACK");
+    } catch (rollbackError: unknown) {
+      reportDiagnostic(
+        "hash-store",
+        "[hash-store] failed to rollback file_undo rebuild:",
+        rollbackError,
+      );
+    }
+    throw error;
+  }
+}
 
 const CUT_INTENT_DDL =
   "CREATE TABLE IF NOT EXISTS cut_intent (" +
@@ -521,8 +598,11 @@ export function ensureFileUndoSchema(db: DatabaseSync): void {
   addColumnIfMissing(db, "file_undo", "raw_pre");
   addColumnIfMissing(db, "file_undo", "effective_ending");
   addColumnIfMissing(db, "file_undo", "pre_image_mixed");
+  addColumnIfMissing(db, "file_undo", "session_id");
   renameGenerationColumn(db, "file_undo");
+  if (!fileUndoKeyedBySession(db)) rebuildFileUndoTable(db);
   db.exec("CREATE INDEX IF NOT EXISTS idx_file_undo_transaction_id ON file_undo (transaction_id)");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_file_undo_path ON file_undo (path)");
   db.exec(CUT_INTENT_DDL);
   addColumnIfMissing(db, "cut_intent", "direction");
 }

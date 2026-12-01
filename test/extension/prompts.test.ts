@@ -278,3 +278,57 @@ describe("prompts carry no literal-declaration prose (ADR-0021 section 6)", () =
     );
   });
 });
+
+describe("undo_last_edit prompt surfaces (ADR-0021 session scope)", () => {
+  const description = readFileSync(
+    new URL("../../prompts/undo-last-edit.md", import.meta.url),
+    "utf-8",
+  );
+  const snippet = readFileSync(
+    new URL("../../prompts/undo-last-edit-snippet.md", import.meta.url),
+    "utf-8",
+  );
+  const guidelinesRaw = readFileSync(
+    new URL("../../prompts/undo-last-edit-guidelines.md", import.meta.url),
+    "utf-8",
+  );
+
+  it("serves the file as source: the loader returns the shipped description and snippet", () => {
+    expect(loadP("../prompts/undo-last-edit.md")).toBe(description.trim());
+    expect(loadP("../prompts/undo-last-edit-snippet.md")).toBe(snippet.trim());
+  });
+
+  it("scopes the description to the caller's own edit and states the conflict once", () => {
+    expect(description).toContain("Undo your last edit to the file at `path`");
+    expect(description).toContain("Each session has its own undo entry");
+    expect(description).toContain("E_UNDO_STALE");
+    expect(description).toContain("nothing is written");
+    expect(description).toContain("The entry is kept");
+  });
+
+  it("names the owner and the parameter in the snippet that stands alone", () => {
+    expect(snippet.trim()).toBe("Undo your last edit to `path`");
+  });
+
+  it("carries the scope, the kept entry, the no-retry rule and the write owner in the served guidelines", () => {
+    const guidelines = loadGuide("../prompts/undo-last-edit-guidelines.md");
+    expect(guidelines).toHaveLength(5);
+    expect(guidelines.some((line) => line.includes("foreign `cut`"))).toBe(true);
+    expect(
+      guidelines.some((line) => line.includes("A byte-identical rewrite is not a change")),
+    ).toBe(true);
+    expect(guidelines.some((line) => line.includes("leaves your entry in place"))).toBe(true);
+    expect(guidelines.some((line) => line.includes("Its scope is one session"))).toBe(true);
+    expect(guidelines.some((line) => line.includes("your entry is kept"))).toBe(true);
+    expect(
+      guidelines.some((line) => line.includes("Do not retry the same undo after a read")),
+    ).toBe(true);
+    expect(guidelines.some((line) => line.includes("clears your entry"))).toBe(true);
+  });
+
+  it("never drops the owner from the scope phrase on any surface", () => {
+    for (const text of [description, snippet, guidelinesRaw]) {
+      expect(text).not.toContain("the last edit on the file");
+    }
+  });
+});

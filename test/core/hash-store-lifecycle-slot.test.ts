@@ -23,6 +23,8 @@ import { initHasher } from "../../src/hashline/hasher";
 import { splitLines } from "../../src/utils";
 import { getWritableTempRoot } from "../support/fixtures";
 
+const SESSION = "fixture-session";
+
 interface Deferred<T> {
   readonly promise: Promise<T>;
   readonly resolve: (value: T) => void;
@@ -202,16 +204,21 @@ describe("hash-store lifecycle slot", () => {
         content,
       });
 
-      upsertUndo(first, "/persist-undo.ts", {
-        content: "before\n",
-        bom: "",
-        ending: "\n",
-        hashes: ["CCDD"],
-        resultContent: "after\n",
-      });
+      upsertUndo(
+        first,
+        "/persist-undo.ts",
+        {
+          content: "before\n",
+          bom: "",
+          ending: "\n",
+          hashes: ["CCDD"],
+          resultContent: "after\n",
+        },
+        SESSION,
+      );
 
       expect(getSnapshot(first, "/persist.ts", content)).toEqual(["AABB"]);
-      expect(getUndoEntry(first, "/persist-undo.ts")).toMatchObject({
+      expect(getUndoEntry(first, "/persist-undo.ts", SESSION)).toMatchObject({
         content: "before\n",
         resultContent: "after\n",
         hashes: ["CCDD"],
@@ -224,7 +231,7 @@ describe("hash-store lifecycle slot", () => {
 
       expect(second.db.isOpen).toBe(true);
       expect(getSnapshot(second, "/persist.ts", content)).toEqual(["AABB"]);
-      expect(getUndoEntry(second, "/persist-undo.ts")).toMatchObject({
+      expect(getUndoEntry(second, "/persist-undo.ts", SESSION)).toMatchObject({
         content: "before\n",
         resultContent: "after\n",
         hashes: ["CCDD"],

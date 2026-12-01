@@ -13,7 +13,7 @@ import { execute, isMutationSuccess } from "../../src/mutation-engine/index.js";
 import { normReq, assertReq, type NormalizedEditRequest } from "../../src/payload-contract.js";
 import { getUndo } from "../../src/edit-undo.js";
 import { resolveTarget } from "../../src/fs-write.js";
-import { listCutIntentsAsync } from "../../src/undo-store.js";
+import { listCutIntentsAsync, readUndoTransaction } from "../../src/undo-store.js";
 import {
   withTempDir,
   setupIntegrationTest,
@@ -37,12 +37,13 @@ function admit(raw: unknown): NormalizedEditRequest {
   return canonical as NormalizedEditRequest;
 }
 
-async function cutThrough(cwd: string) {
+async function cutThrough(cwd: string, session?: unknown) {
   const { ctx, readTool, editTool, undoTool } = setupIntegrationTest(cwd);
+  const actor = session ?? ctx;
   await writeFile(join(cwd, "source.txt"), SOURCE_BEFORE, "utf-8");
   await writeFile(join(cwd, "target.txt"), TARGET_BEFORE, "utf-8");
-  await readTool.execute("r1", { file: "source.txt" }, undefined, undefined, ctx);
-  await readTool.execute("r2", { file: "target.txt" }, undefined, undefined, ctx);
+  await readTool.execute("r1", { file: "source.txt" }, undefined, undefined, actor);
+  await readTool.execute("r2", { file: "target.txt" }, undefined, undefined, actor);
   const hs = await lineHashes(SOURCE_BEFORE, join(cwd, "source.txt"));
   const ht = await lineHashes(TARGET_BEFORE, join(cwd, "target.txt"));
   await editTool.execute(
@@ -59,11 +60,11 @@ async function cutThrough(cwd: string) {
     },
     undefined,
     undefined,
-    ctx,
+    actor,
   );
   expect(await readFile(join(cwd, "target.txt"), "utf-8")).toBe("b\nc\n2\n3\n");
   expect(await readFile(join(cwd, "source.txt"), "utf-8")).toBe("a\nd\n");
-  return { ctx, undo: undoTool, readTool };
+  return { ctx: actor, undo: undoTool, readTool, editTool };
 }
 
 describe("correlated undo of a cut transaction (ticket-04b §4)", () => {
@@ -118,7 +119,7 @@ describe("correlated undo of a cut transaction (ticket-04b §4)", () => {
       const { ctx, undo, readTool } = await cutThrough(cwd);
       const targetReal = await resolveTarget(join(cwd, "target.txt"));
       const sourceReal = await resolveTarget(join(cwd, "source.txt"));
-      const txnId = (await getUndo(targetReal))?.transactionId;
+      const txnId = (await getUndo(targetReal, TEST_SESSION_ID))?.transactionId;
       expect(typeof txnId).toBe("string");
       let seamFired = false;
       (
@@ -141,8 +142,11 @@ describe("correlated undo of a cut transaction (ticket-04b §4)", () => {
 
       expect(await readFile(join(cwd, "source.txt"), "utf-8")).toBe(SOURCE_BEFORE);
       expect(await readFile(join(cwd, "target.txt"), "utf-8")).toBe("b\nc\n2\n3\n");
-      expect((await getUndo(sourceReal))?.transactionId, "no undo row may be cleared").toBe(txnId);
-      expect((await getUndo(targetReal))?.transactionId).toBe(txnId);
+      expect(
+        (await getUndo(sourceReal, TEST_SESSION_ID))?.transactionId,
+        "no undo row may be cleared",
+      ).toBe(txnId);
+      expect((await getUndo(targetReal, TEST_SESSION_ID))?.transactionId).toBe(txnId);
       const intent = (await listCutIntentsAsync()).find((i) => i.txnId === txnId);
       expect(intent?.direction, "the revert-intent record must be durable").toBe("revert");
 
@@ -165,8 +169,8 @@ describe("correlated undo of a cut transaction (ticket-04b §4)", () => {
 
       expect(await readFile(join(cwd, "target.txt"), "utf-8")).toBe(TARGET_BEFORE);
       expect(await readFile(join(cwd, "source.txt"), "utf-8")).toBe(SOURCE_BEFORE);
-      expect(await getUndo(targetReal)).toBeUndefined();
-      expect(await getUndo(sourceReal)).toBeUndefined();
+      expect(await getUndo(targetReal, TEST_SESSION_ID)).toBeUndefined();
+      expect(await getUndo(sourceReal, TEST_SESSION_ID)).toBeUndefined();
       expect((await listCutIntentsAsync()).find((i) => i.txnId === txnId)).toBeUndefined();
     });
   });
@@ -206,6 +210,114 @@ describe("correlated undo of a cut transaction (ticket-04b §4)", () => {
       expect(text).toContain("E_UNKNOWN");
       expect(await readFile(join(cwd, "target.txt"), "utf-8")).toBe("b\nc\n2\n3\n");
       await expect(readFile(join(cwd, "source.txt"))).rejects.toThrow(/EISDIR/);
+    });
+  });
+});
+
+function ctxFor(cwd: string, id: string): unknown {
+  return { cwd, ui: { notify() {} }, sessionManager: { getSessionId: () => id } };
+}
+
+describe("cut transactions are scoped to the cutter (#367)", () => {
+  it("B cannot read A's transaction rows, and its undo sees only its own entries", async () => {
+    await withTempDir("cut-scope-reader-", async (cwd) => {
+      const sessionA = ctxFor(cwd, "cut-reader-A");
+      const sessionB = ctxFor(cwd, "cut-reader-B");
+      const { undo } = await cutThrough(cwd, sessionA);
+      const targetReal = await resolveTarget(join(cwd, "target.txt"));
+      const sourceReal = await resolveTarget(join(cwd, "source.txt"));
+
+      const txnId = (await getUndo(targetReal, "cut-reader-A"))?.transactionId;
+      expect(typeof txnId).toBe("string");
+      expect(await readUndoTransaction(txnId!, "cut-reader-B")).toEqual([]);
+
+      const bUndo = await undo.execute(
+        "u1",
+        { path: "target.txt" },
+        undefined,
+        undefined,
+        sessionB,
+      );
+      expect(bUndo.isError).toBe(true);
+      expect(getText(bUndo)).toContain("No undo history");
+      expect(await readFile(join(cwd, "source.txt"), "utf-8")).toBe("a\nd\n");
+      expect(await readFile(join(cwd, "target.txt"), "utf-8")).toBe("b\nc\n2\n3\n");
+
+      const aUndo = await undo.execute(
+        "u2",
+        { path: "target.txt" },
+        undefined,
+        undefined,
+        sessionA,
+      );
+      expect(aUndo.isError, getText(aUndo)).toBeFalsy();
+      expect(await readFile(join(cwd, "source.txt"), "utf-8")).toBe(SOURCE_BEFORE);
+      expect(await readFile(join(cwd, "target.txt"), "utf-8")).toBe(TARGET_BEFORE);
+      expect(await getUndo(sourceReal, "cut-reader-A")).toBeUndefined();
+      expect(await getUndo(targetReal, "cut-reader-A")).toBeUndefined();
+    });
+  });
+
+  it("a peer edit of a cut member refuses the cutter's correlated undo and writes nothing", async () => {
+    await withTempDir("cut-scope-stale-", async (cwd) => {
+      const sessionA = ctxFor(cwd, "cut-stale-A");
+      const sessionB = ctxFor(cwd, "cut-stale-B");
+      const { undo, readTool, editTool } = await cutThrough(cwd, sessionA);
+
+      await readTool.execute("r3", { file: "target.txt" }, undefined, undefined, sessionB);
+      const hb = await lineHashes("b\nc\n2\n3\n", join(cwd, "target.txt"));
+      await editTool.execute(
+        "e2",
+        {
+          file: "target.txt",
+          edits: [{ anchor_from: hb[2]!, anchor_to: hb[2]!, text: "TWO" }],
+        },
+        undefined,
+        undefined,
+        sessionB,
+      );
+      expect(await readFile(join(cwd, "target.txt"), "utf-8")).toBe("b\nc\nTWO\n3\n");
+
+      const result = await undo.execute(
+        "u1",
+        { path: "target.txt" },
+        undefined,
+        undefined,
+        sessionA,
+      );
+      expect(result.isError, "a peer-changed member must refuse the whole revert").toBe(true);
+      const text = getText(result);
+      expect(text).toContain("E_UNDO_STALE");
+      expect(text).toContain("target.txt");
+      expect(await readFile(join(cwd, "target.txt"), "utf-8")).toBe("b\nc\nTWO\n3\n");
+      expect(await readFile(join(cwd, "source.txt"), "utf-8")).toBe("a\nd\n");
+
+      const sourceReal = await resolveTarget(join(cwd, "source.txt"));
+      expect(
+        await getUndo(sourceReal, "cut-stale-A"),
+        "a conflict keeps the cutter's member entries",
+      ).toBeDefined();
+
+      const bUndo = await undo.execute(
+        "u2",
+        { path: "target.txt" },
+        undefined,
+        undefined,
+        sessionB,
+      );
+      expect(bUndo.isError, getText(bUndo)).toBeFalsy();
+      expect(await readFile(join(cwd, "target.txt"), "utf-8")).toBe("b\nc\n2\n3\n");
+
+      const aRetry = await undo.execute(
+        "u3",
+        { path: "target.txt" },
+        undefined,
+        undefined,
+        sessionA,
+      );
+      expect(aRetry.isError, getText(aRetry)).toBeFalsy();
+      expect(await readFile(join(cwd, "source.txt"), "utf-8")).toBe(SOURCE_BEFORE);
+      expect(await readFile(join(cwd, "target.txt"), "utf-8")).toBe(TARGET_BEFORE);
     });
   });
 });

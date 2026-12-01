@@ -36,6 +36,8 @@ import { HASH_STORE_VERSION } from "../../src/store-kernel/index.js";
 import { initHasher } from "../../src/hashline/hasher";
 import { getWritableTempRoot, materializedLineHashes } from "../support/fixtures";
 
+const SESSION = "fixture-session";
+
 let tmpHome: string;
 beforeAll(async () => {
   await initHasher();
@@ -255,20 +257,25 @@ describe("hash-store — served wipe", () => {
         hashes: ["abcc"],
         content: "a\n",
       });
-      upsertUndo(store, "/u.ts", {
-        content: "old",
-        bom: "",
-        ending: "\n",
-        hashes: ["UVWW"],
-        resultContent: "new",
-      });
+      upsertUndo(
+        store,
+        "/u.ts",
+        {
+          content: "old",
+          bom: "",
+          ending: "\n",
+          hashes: ["UVWW"],
+          resultContent: "new",
+        },
+        SESSION,
+      );
 
       wipeServed(store, "sessionA");
 
       expect(getServed(store, "sessionA", "/a.ts")).toEqual([]);
       expect(getServed(store, "sessionA", "/b.ts")).toEqual([]);
       expect(getSnapshot(store, "/a.ts", "a\n")).toEqual(["abcc"]);
-      expect(getUndoEntry(store, "/u.ts")).toBeDefined();
+      expect(getUndoEntry(store, "/u.ts", SESSION)).toBeDefined();
     });
   });
 });
@@ -436,13 +443,18 @@ describe("hash-store — served schema versioning", () => {
         hashes: ["XYZZ"],
         content: "x\n",
       });
-      upsertUndo(store, "/u.ts", {
-        content: "old",
-        bom: "",
-        ending: "\n",
-        hashes: ["UVWW"],
-        resultContent: "new",
-      });
+      upsertUndo(
+        store,
+        "/u.ts",
+        {
+          content: "old",
+          bom: "",
+          ending: "\n",
+          hashes: ["UVWW"],
+          resultContent: "new",
+        },
+        SESSION,
+      );
       shutdownHashStore();
 
       const db = new DatabaseSync(sqlitePath(home), {
@@ -454,7 +466,7 @@ describe("hash-store — served schema versioning", () => {
       const reloaded = await loadHashStore();
       expect(getServed(reloaded, "sessionA", "/p.ts")).not.toEqual([]);
       expect(getSnapshot(reloaded, "/p.ts", "x\n")).toEqual(["XYZZ"]);
-      expect(getUndoEntry(reloaded, "/u.ts")).toMatchObject({ content: "old" });
+      expect(getUndoEntry(reloaded, "/u.ts", SESSION)).toMatchObject({ content: "old" });
 
       const check = new DatabaseSync(sqlitePath(home), {
         defensive: false,
@@ -568,28 +580,38 @@ describe("hash-store — served pruneMissing", () => {
         hashes: ["GONN"],
         content: "gone\n",
       });
-      upsertUndo(store, existing, {
-        content: "old",
-        bom: "",
-        ending: "\n",
-        hashes: ["KEPP"],
-        resultContent: "new",
-      });
-      upsertUndo(store, "/gone.ts", {
-        content: "old",
-        bom: "",
-        ending: "\n",
-        hashes: ["GONN"],
-        resultContent: "new",
-      });
+      upsertUndo(
+        store,
+        existing,
+        {
+          content: "old",
+          bom: "",
+          ending: "\n",
+          hashes: ["KEPP"],
+          resultContent: "new",
+        },
+        SESSION,
+      );
+      upsertUndo(
+        store,
+        "/gone.ts",
+        {
+          content: "old",
+          bom: "",
+          ending: "\n",
+          hashes: ["GONN"],
+          resultContent: "new",
+        },
+        SESSION,
+      );
       await pruneMissing(store);
 
       expect(getServed(store, "sessionA", existing)).toEqual(["KEPP"]);
       expect(getServed(store, "sessionA", "/gone.ts")).toEqual([]);
       expect(getSnapshot(store, existing, "keep\n")).toEqual(["KEPP"]);
       expect(getSnapshot(store, "/gone.ts", "gone\n")).toBeUndefined();
-      expect(getUndoEntry(store, existing)).toBeDefined();
-      expect(getUndoEntry(store, "/gone.ts")).toBeUndefined();
+      expect(getUndoEntry(store, existing, SESSION)).toBeDefined();
+      expect(getUndoEntry(store, "/gone.ts", SESSION)).toBeUndefined();
     });
   });
 });

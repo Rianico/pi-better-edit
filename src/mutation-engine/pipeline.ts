@@ -1270,16 +1270,20 @@ async function runCutTransaction(
   }
   const saved: { restore: () => Promise<void> }[] = [];
   for (const plan of plans) {
-    const undo = await saveUndo(plan.absolutePath, {
-      content: plan.originalNormalized,
-      bom: plan.bom,
-      originalEnding: plan.originalEnding,
-      effectiveEnding: plan.effectiveEnding,
-      hashes: plan.originalHashes,
-      resultContent: plan.result,
-      transactionId: txnId,
-      rawPre: rawPreBytes.get(plan.absolutePath)!.toString("utf-8"),
-    });
+    const undo = await saveUndo(
+      plan.absolutePath,
+      {
+        content: plan.originalNormalized,
+        bom: plan.bom,
+        originalEnding: plan.originalEnding,
+        effectiveEnding: plan.effectiveEnding,
+        hashes: plan.originalHashes,
+        resultContent: plan.result,
+        transactionId: txnId,
+        rawPre: rawPreBytes.get(plan.absolutePath)!.toString("utf-8"),
+      },
+      sessionKey,
+    );
     if (!undo.persisted) {
       for (const prior of saved) await prior.restore();
       throw new DomainError("E_UNDO_UNAVAILABLE", { path: plan.path });
@@ -1470,15 +1474,19 @@ async function applyUnscoped(
       return await runCutTransaction(file, cwd, options, sessionKey);
     }
 
-    const undo = await saveUndo(mutationTargetPath, {
-      content: file.originalNormalized,
-      bom: file.bom,
-      originalEnding: file.originalEnding,
-      effectiveEnding: file.effectiveEnding,
-      preImageMixed: file.preImageMixed,
-      hashes: file.originalHashes,
-      resultContent: file.result,
-    });
+    const undo = await saveUndo(
+      mutationTargetPath,
+      {
+        content: file.originalNormalized,
+        bom: file.bom,
+        originalEnding: file.originalEnding,
+        effectiveEnding: file.effectiveEnding,
+        preImageMixed: file.preImageMixed,
+        hashes: file.originalHashes,
+        resultContent: file.result,
+      },
+      sessionKey,
+    );
     if (!undo.persisted) {
       throw new DomainError("E_UNDO_UNAVAILABLE", { path });
     }

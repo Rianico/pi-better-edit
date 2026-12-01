@@ -52,7 +52,14 @@ function run(
 ): JanitorOutcome {
   return {
     ran: true,
-    deleted: { snapshots: 0, lineage: 0, leases: 0, expiredLeases: 0, ...parts.deleted },
+    deleted: {
+      snapshots: 0,
+      lineage: 0,
+      leases: 0,
+      expiredLeases: 0,
+      expiredUndo: 0,
+      ...parts.deleted,
+    },
     compacted: parts.compacted ?? {
       ran: false,
       reason: "skipped",
@@ -91,7 +98,7 @@ describe("the janitor warning's ordinary cleanup sentence", () => {
   it("names the non-zero families, the reclaimed space and the why-clause in ONE info line", () => {
     const warning = formatJanitorWarning(
       run({
-        deleted: { expiredLeases: 2, leases: 1, snapshots: 3, lineage: 4 },
+        deleted: { expiredLeases: 2, expiredUndo: 2, leases: 1, snapshots: 3, lineage: 4 },
         compacted: compaction(1_572_864),
       }),
     );
@@ -99,8 +106,8 @@ describe("the janitor warning's ordinary cleanup sentence", () => {
     expect(warning).toEqual({
       level: "info",
       lines: [
-        `${JANITOR_WARNING_PREFIX} Removed 2 expired session leases, 1 stale lease, 3 snapshots ` +
-          `and 4 lineage rows, reclaimed 1.5 MB — ${WHY}.`,
+        `${JANITOR_WARNING_PREFIX} Removed 2 expired session leases, 2 expired undo entries, ` +
+          `1 stale lease, 3 snapshots and 4 lineage rows, reclaimed 1.5 MB — ${WHY}.`,
       ],
     });
   });

@@ -19,7 +19,7 @@ import { DomainError } from "../domain-errors.js";
 import { splitLines } from "../utils.js";
 import { loadHashStore, onStoreOpen, ensureSnapshotTables, type HashStore } from "../hash-store.js";
 import { withStore, withBusyRetry, getCached } from "../store-kernel/index.js";
-import { deleteUndo } from "../undo-store.js";
+import { deleteUndoForPath } from "../undo-store.js";
 import {
   deleteServedByPath,
   grantLeasesInTransaction,
@@ -976,7 +976,7 @@ export async function pruneMissing(store: HashStore): Promise<void> {
     for (const path of missing) {
       const heldIdentity = stmts.countSnapshots(path) > 0 || stmts.countLeases(path) > 0;
       stmts.deleteByPath(path);
-      deleteUndo(store, path);
+      deleteUndoForPath(store, path);
       deleteServedByPath(store, path);
       if (!heldIdentity) {
         stmts.deleteCounter(path);

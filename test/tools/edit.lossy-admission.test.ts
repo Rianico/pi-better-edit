@@ -64,7 +64,9 @@ describe("lossy-admission: non-round-tripping bytes are refused before any mutat
       expect(result.code).toBe("E_LOSSY_TEXT");
       expect(result.message).toContain("lossy.txt");
       expect(await readFile(join(cwd, "lossy.txt"))).toEqual(LOSSY_BYTES);
-      expect(await getUndo(await resolveTarget(join(cwd, "lossy.txt")))).toBeUndefined();
+      expect(
+        await getUndo(await resolveTarget(join(cwd, "lossy.txt")), TEST_SESSION_ID),
+      ).toBeUndefined();
     });
   });
 

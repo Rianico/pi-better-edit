@@ -482,8 +482,8 @@ export const ERROR_REGISTRY: { [K in DomainErrorCode]: CodeSpec<ErrorPayloadMap[
     audience: "MODEL",
     format: ({ path, reason }) =>
       reason === "deleted"
-        ? `Cannot undo on ${path}: file no longer exists.`
-        : `Cannot undo on ${path}: file modified after edit — undo would overwrite changes.`,
+        ? `Cannot undo on ${path}: the file no longer exists; nothing was written.`
+        : `Cannot undo on ${path}: the file changed since your last edit; nothing was written.`,
   },
   E_UNDO_UNAVAILABLE: {
     audience: "MODEL",
