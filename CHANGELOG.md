@@ -4,7 +4,7 @@
 
 ### Bug Fixes
 
-* **prompts:** state the rule the downstream report reproduced: keep anchor hashes and `HASH│` prefixes out of `text`, do not repeat replaced lines you are not keeping, and insert next to a line with `at` instead. The optional-null list and the refusal shape line now name `dry_run`, three always-loaded schema descriptions lose a redundant negation or a doubled clause and `text_ref.file` gains its default, and dry-run diffs are stated to grant no new anchors.
+* **prompts:** state the rule the downstream report reproduced: keep anchor hashes and `HASH│` prefixes out of `text`, do not repeat replaced lines you are not keeping, and insert next to a line with `at` instead. The optional-null list and the refusal shape line now name `dry_run`, three always-loaded schema descriptions lose a redundant negation or a doubled clause and `text_ref.file` gains its default, and dry-run diffs are stated to grant no new anchors. (#372)
 
 ## [2.22.0] - 2026-12-02
 
