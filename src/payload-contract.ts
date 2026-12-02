@@ -104,7 +104,7 @@ export const anchorToSchema = Type.String({
 
 export const editFileSchema = Type.String({
   minLength: 1,
-  description: "Path to the text file to edit (a file, never a directory)",
+  description: "Path to the text file to edit",
 });
 
 const editAtSchema = Type.Union(
@@ -123,7 +123,7 @@ const textRefSchema = Type.Object(
       Type.Union([
         Type.String({
           description:
-            'Served file the span is read from; another served file supports both "copy" and "cut" like this file does',
+            'Served file to read the span from (defaults to this file). Supports "copy" and "cut".',
         }),
         Type.Null(),
       ]),
@@ -180,7 +180,7 @@ export const editToolSchema = Type.Object(
       Type.Union([
         Type.Boolean({
           description:
-            "Optional; defaults to false. When true, validates anchors and leases and computes the diff without writing to disk, recording undo, or updating leases.",
+            "When true, validates and returns the diff without writing to disk, recording undo, or updating leases (default false).",
         }),
         Type.Null(),
       ]),
@@ -196,21 +196,21 @@ const ITEM_SHAPE =
  * Short shape verdict for refusal arms (T2).
  */
 const EDIT_SHAPE_LINE =
-  "Edit payload: { file, edits: [{ anchor_from, anchor_to, text | text_ref[, at] }], mode? }";
-export const EDIT_DESCRIPTION = `Edit a range of lines in a text file via \`edit\`: \`{ "file": file, "edits": [{ "anchor_from": a, "anchor_to": b, "text": text }, ...] }\`. Use rows this session served for the file: \`read\`, a diff, or a bash view. \`anchor_from\`/\`anchor_to\` are bare ${HASH_LEN}-char HASH anchors in this file's served rows (lease (session, file, anchor)). One payload per item: \`text\` or \`text_ref\` \`{anchor_from, anchor_to, mode (required), file?}\`, the bytes of a served span (\`mode\` \`"copy"\` keeps it, \`"cut"\` removes it). \`at\`: "in-place" (default), "before", "after". A null optional field reads as absent. An \`[E_*]\` token and the line it opens are your retry instruction. \`[W_*]\`/\`[USER]\` in \`content\` are informational, not refusals.`;
+  "Edit payload: { file, edits: [{ anchor_from, anchor_to, text | text_ref[, at] }], mode?, dry_run? }";
+export const EDIT_DESCRIPTION = `Edit a range of lines in a text file via \`edit\`: \`{ "file": file, "edits": [{ "anchor_from": a, "anchor_to": b, "text": text }, ...] }\`. Use rows this session served for the file: \`read\`, \`write\`, a diff, or a bash view. \`anchor_from\`/\`anchor_to\` are bare ${HASH_LEN}-char HASH anchors in this file's served rows (lease (session, file, anchor)). One payload per item: \`text\` or \`text_ref\` \`{anchor_from, anchor_to, mode (required), file?}\`, the bytes of a served span (\`mode\` \`"copy"\` keeps it, \`"cut"\` removes it). \`at\`: "in-place" (default), "before", "after". A null optional field reads as absent. An \`[E_*]\` token and the line it opens are your retry instruction. \`[W_*]\`/\`[USER]\` in \`content\` are informational, not refusals.`;
 export const EDIT_SNIPPET = `Edit a file range via \`edit\`: \`{"file":file,"edits":[{"anchor_from":a,"anchor_to":b,"text":text}]}\` — anchors are bare ${HASH_LEN}-char hashes copied from served \`HASH│content\` from rows this file served this session. One payload per item: \`text\` is bare content (\`""\` deletes) or \`text_ref\` writes a served span (\`"copy"\` keeps source, \`"cut"\` removes it from this file or \`file\`). \`at\`: "in-place" (default), "before", "after". Chain from diff anchors.`;
 export const EDIT_GUIDELINES: string[] = [
   `edit: an \`anchor\` is the bare ${HASH_LEN}-char hash (for example "wUpX"). A \`HASH│content\` line (for example \`wUpX│    pass\`) is a served row, and \`│\` separates the two. Copy only the ${HASH_LEN} chars before \`│\` into \`anchor_from\`/\`anchor_to\`.`,
-  "edit: give each item two anchors and exactly one payload. `file` is the text file. One item is one edit. Several items batch to that one file. Choose one payload field: `text` or `text_ref`. `at` is optional. A null in an optional field (`text`, `text_ref`, `at`, the top-level `mode`, `text_ref.file`) reads as absent. A null in a required field (`file`, `edits`, any anchor, `text_ref.mode`) is refused.",
-  "edit: `anchor_from`/`anchor_to` bound an inclusive range. In-place replaces both boundary lines. `before`/`after` insert at the boundary instead. Out-of-band writes (bash, scripts, formatters) bypass serve recording. When a served line changes, the refusal serves the current rows. Copy fresh anchors from it. A refusal raised after an earlier item of the call already changed the buffer serves no rows and names the current-file lines instead.",
-  'edit: `text` is plain file content. Join lines with `\\n`. Use `""` to delete the range. The tool refuses a line that copies a served hash echo. `text` is verbatim, so include the indentation you want.',
+  "edit: give each item two anchors and one payload field (`text` or `text_ref`). A null in an optional field (`text`, `text_ref`, `at`, `text_ref.file`, top-level `mode`, `dry_run`) reads as absent. Required fields (`file`, `edits`, any anchor, `text_ref.mode`) refuse null.",
+  "edit: `anchor_from`/`anchor_to` bound an inclusive range. In-place replaces both boundary lines. Out-of-band writes (bash, scripts, formatters) bypass serve recording. When a served line changes, the refusal serves the current rows. Copy fresh anchors from it. A refusal raised after an earlier item of the call already changed the buffer serves no rows and names the current-file lines instead.",
+  'edit: `text` is plain file content. Join lines with `\\n`. Use `""` to delete the range. Keep anchor hashes and `HASH│` prefixes out of `text`, and do not repeat replaced lines you are not keeping. To insert next to a line, use `at: "before"` or `"after"` with only the new lines. The tool refuses a line that copies a served hash echo. `text` is verbatim, so include the indentation you want.',
   'edit: place the payload with `at`. `"in-place"` (default) rewrites the range. `"before"`/`"after"` insert at its boundary and need a single-line resolved target. `text: ""` with before/after writes nothing (noop).',
-  'edit: `text_ref` `{anchor_from, anchor_to, mode}` writes the bytes of a served span into the target. `mode: "copy"` keeps the source. `mode: "cut"` removes those lines from the source. When `file` names another served file, both modes apply to that file\'s rows. A `cut` then removes the span there in the same call. `mode` is required. Prefer `text_ref` to reproduce served bytes exactly or to move them. Use `text` for content you author.',
+  'edit: `text_ref` `{anchor_from, anchor_to, mode, file?}` writes a served span into the target (`mode` is required). `"copy"` keeps the source. `"cut"` removes it from this file or `file` in the same call. Prefer `text_ref` to reproduce served bytes verbatim or move them. Use `text` for content you author.',
   "edit: an anchor is bound to the file that served it. The lease is (session, file, anchor). Copy `anchor_from`/`anchor_to` only from the served rows of the file the payload names. That is this file by default, or `text_ref.file` when it names another file.",
   "edit: after success the diff serves fresh `HASH│content` rows: context rows and `+` rows. Copy new anchors from the diff for your next call. Verify that the diff matches your intended mutation.",
   "edit: a `[W_*]` line or a `[USER]` line in `content` is informational, not a refusal. An `[E_*]` token and the line it opens is your retry instruction or a rejection: in a batch, the verdict line names the audience and `K of N`, and each `- edit[i] (path) [E_*]:` bullet opens that item's instruction. Rows under `Current range (fresh read):` or `Current range:` are recorded as served when shown; a rejection that shows no rows grants none.",
-  "edit: batch independent ranges in one `edits` array. Inside it, every edit validates BEFORE the first rename, and any failure there writes nothing. A foreign `cut` writes its files in a fixed order, and a defeated rollback restores captured bytes or is repaired on the next run.",
-  "edit: use `dry_run: true` when validating complex multi-range changes, high-value work, or upon explicit user request. Do not routine dry-run standard edits to avoid doubling round-trip turns.",
+  "edit: batch independent ranges in one `edits` array. Inside it, every edit validates BEFORE the first rename, and any failure there writes nothing. A foreign `cut` writes its files in a fixed order. A rollback restores the captured bytes, and one that fails is repaired on the next run.",
+  "edit: use `dry_run: true` for complex multi-range changes, high-value work, or when asked. Skip `dry_run` on standard edits to avoid extra turns. Dry-run diffs grant no new anchors.",
 ];
 
 function quoted(keys: string[]): string {

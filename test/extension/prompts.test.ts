@@ -142,7 +142,7 @@ describe("prompt guidelines", () => {
     expect(raw).not.toContain("the call is atomic (any failure writes nothing)");
     expect(raw).toContain("every edit validates BEFORE the first rename");
     expect(raw).toContain(
-      "a defeated rollback restores captured bytes or is repaired on the next run",
+      "A rollback restores the captured bytes, and one that fails is repaired on the next run",
     );
   });
 
