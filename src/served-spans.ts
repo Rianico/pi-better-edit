@@ -31,8 +31,9 @@ export interface ServedSpanNotification {
    * Verbatim raw text of the file at serve time, without anchor prefixes.
    * Producers that hold the bytes (read, auto-read) attach it so an observer can
    * hash caller evidence in memory; producers with no text at hand (diff
-   * previews, reject-and-serve) omit it and the observer falls back to disk
-   * evidence. Never the anchored preview: hashes are computed over verbatim lines.
+   * previews, reject-and-serve) omit it and the observer records the ranges as
+   * coverage-only caller evidence. Never the anchored preview: hashes are computed
+   * over verbatim lines.
    */
   content?: string;
 }
