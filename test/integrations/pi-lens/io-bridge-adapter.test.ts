@@ -259,7 +259,7 @@ describe("attachIOBridgeAdapter reads", () => {
     detach();
   });
 
-  it("batches every range of a text-less notification into ONE disk-evidence call", async () => {
+  it("batches every range of a text-less notification into ONE coverage-only call", async () => {
     installRecordingBridge();
     process.env[LENS_BRIDGE_ENV_VAR] = "on";
     const detach = attachIOBridgeAdapter({ getCwd: () => projectDir });
@@ -281,15 +281,17 @@ describe("attachIOBridgeAdapter reads", () => {
             [3, 4],
             [9, 9],
           ],
-          evidence: "disk",
         },
       },
     ]);
+    const read = entries[0]!.read as Record<string, unknown>;
+    expect("evidence" in read).toBe(false);
+    expect("content" in read).toBe(false);
     expect(getIODropCountForTests()).toBe(0);
     detach();
   });
 
-  it("drops the whole disk batch when any range is malformed", async () => {
+  it("drops the whole coverage batch when any range is malformed", async () => {
     installRecordingBridge();
     process.env[LENS_BRIDGE_ENV_VAR] = "on";
     const detach = attachIOBridgeAdapter({ getCwd: () => projectDir });

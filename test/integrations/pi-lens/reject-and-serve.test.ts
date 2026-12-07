@@ -130,7 +130,7 @@ describe("reject-and-serve mirror", () => {
     });
   });
 
-  it("mirrors a live rejection's own rows as one disk-evidence read call", async () => {
+  it("mirrors a live rejection's own rows as one coverage-only read call", async () => {
     await withLensHarness("pbe-lens-reject-", async (harness, dir) => {
       const edits = await seedDriftRejection(harness, dir);
       notifications.length = 0;
@@ -157,10 +157,12 @@ describe("reject-and-serve mirror", () => {
           consumer: CONSUMER,
           read: {
             ranges: spans.map((span) => [span.startLine, span.startLine + span.lineCount - 1]),
-            evidence: "disk",
           },
         },
       ]);
+      const read = calls[0]!.read as Record<string, unknown>;
+      expect("evidence" in read).toBe(false);
+      expect("content" in read).toBe(false);
     });
   });
 

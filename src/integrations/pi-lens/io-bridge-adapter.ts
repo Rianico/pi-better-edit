@@ -3,9 +3,9 @@
  * WHY one module for both seams: a v2 `record` entry carries at most one facet of each kind, so the two
  * domain-neutral seams (`src/served-spans.ts`, `src/mutated-files.ts`) each map to single-facet calls,
  * and an edit-plus-preview pair travels as two back-to-back calls in producer order, never one compound.
- * Read evidence: verbatim `content` is recorded span by span, one single-range call each with its slice,
- * and a failed slice drops the span rather than sending it short; `content` is valid only for one
- * contiguous range. Without it, ONE call carries every range with `evidence: "disk"`; `lineHashes` are never sent.
+ * Read evidence: verbatim `content` is recorded span by span, one single-range call each with its slice; a failed
+ * slice drops the span. `content` is valid only for one contiguous range; without it, ONE caller-evidence call
+ * carries every served range — no `content`, no `evidence` (never disk sampling), no `lineHashes`.
  * Silence is the contract: these observers run inside core tool execution, so nothing here logs and
  * nothing throws — a broken bridge degrades to "no I/O mirrored", never a failed read, edit or write.
  * Drops are counted instead, for tests only; an explicit `off` mode is never a drop.
@@ -110,8 +110,8 @@ function recordSlicedSpan(
   }
 }
 
-/** Record every span of a text-less notification as ONE disk-evidence call. */
-function recordDiskReads(
+/** Record every span of a text-less notification as ONE coverage-only call. */
+function recordCoverageReads(
   bridge: IOBridge,
   filePath: string,
   notification: ServedSpanNotification,
@@ -129,19 +129,18 @@ function recordDiskReads(
     const result = bridge.record({
       filePath,
       consumer: IO_BRIDGE_CONSUMER,
-      read: { ranges, evidence: "disk" },
+      read: { ranges },
     });
     if (result?.read?.accepted !== true) dropCount += 1;
   } catch {
     dropCount += 1;
   }
 }
-
-/** Record one served-span notification: caller slices when present, else one disk batch. */
+/** Record one served-span notification: caller slices when present, else one coverage batch. */
 function recordServedSpans(bridge: IOBridge, notification: ServedSpanNotification): void {
   const content = notification.content;
   if (typeof content !== "string") {
-    recordDiskReads(bridge, notification.filePath, notification);
+    recordCoverageReads(bridge, notification.filePath, notification);
     return;
   }
   for (const span of notification.spans) {

@@ -23,7 +23,7 @@ export const IO_BRIDGE_CONSUMER = "pi-better-edit";
 /** One 1-indexed closed line interval: `[start, end]` with `end >= start`. */
 export type IOBridgeRange = [start: number, end: number];
 
-/** Read facet this integration sends: caller evidence, never `disk` by default. */
+/** Read facet this integration sends: caller evidence only — coverage ranges, never disk sampling. */
 interface IOBridgeRead {
   ranges: IOBridgeRange[];
   content?: string;

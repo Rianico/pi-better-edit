@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Bug Fixes
+
+* **pi-lens:** send coverage-only caller evidence for text-less serves, so a diff or reject-and-serve mirror reports the ranges it showed without asking pi-lens to sample the disk and mint a whole-file content binding that a later formatter or branch switch invalidates and a following read cannot clear. (#374)
+
 ## [2.22.1] - 2026-12-05
 
 ### Bug Fixes
