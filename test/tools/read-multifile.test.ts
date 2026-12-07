@@ -829,7 +829,7 @@ describe("read tool — remediation (verbatim anchor windows, shared budget, mir
       await expect(
         readTool.execute("r1", { file: "huge.ts" }, undefined, undefined, ctx),
       ).rejects.toThrow(
-        `[E_LARGE_FILE] huge.ts has more than ${SERVED_MAX_LINES} lines, exceeding the ${SERVED_MAX_LINES}-line edit limit.`,
+        `[E_LARGE_FILE] huge.ts has more than ${SERVED_MAX_LINES} lines, exceeding the ${SERVED_MAX_LINES}-line limit for hash-anchored rows.`,
       );
     });
   });

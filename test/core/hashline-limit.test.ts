@@ -142,7 +142,7 @@ describe("read tool line cap", () => {
       expect(caught).toBeInstanceOf(DomainError);
       const err = caught as DomainError;
       expect(err.code).toBe("E_LARGE_FILE");
-      expect(err.message).toContain("11 lines, exceeding the 10-line edit limit");
+      expect(err.message).toContain("11 lines, exceeding the 10-line limit for hash-anchored rows");
     });
   });
 
@@ -177,7 +177,7 @@ describe("read tool line cap", () => {
           (thrown: unknown) => thrown as Error,
         );
       expect(error?.message).toBe(
-        `[MODEL] [E_LARGE_FILE] cr-only.ts has ${SERVED_MAX_LINES + 1} lines, exceeding the ${SERVED_MAX_LINES}-line edit limit.`,
+        `[MODEL] [E_LARGE_FILE] cr-only.ts has ${SERVED_MAX_LINES + 1} lines, exceeding the ${SERVED_MAX_LINES}-line limit for hash-anchored rows.`,
       );
     });
   });
@@ -210,7 +210,7 @@ describe("read tool line cap", () => {
       expect(payload.limit).toBe(SERVED_MAX_LINES);
       expect("lineCount" in payload).toBe(false);
       expect(err.message).toContain(
-        `more than ${SERVED_MAX_LINES} lines, exceeding the ${SERVED_MAX_LINES}-line edit limit`,
+        `more than ${SERVED_MAX_LINES} lines, exceeding the ${SERVED_MAX_LINES}-line limit for hash-anchored rows`,
       );
     });
   });
@@ -235,7 +235,7 @@ describe("read tool line cap", () => {
       expect(payload.limit).toBe(SERVED_MAX_LINES);
       expect(payload.lineCount).toBe(SERVED_MAX_LINES + 100);
       expect(err.message).toContain(
-        `has ${SERVED_MAX_LINES + 100} lines, exceeding the ${SERVED_MAX_LINES}-line edit limit`,
+        `has ${SERVED_MAX_LINES + 100} lines, exceeding the ${SERVED_MAX_LINES}-line limit for hash-anchored rows`,
       );
     });
   });
@@ -249,17 +249,37 @@ describe("read tool line cap", () => {
   });
 
   it("renders distinct messages for the two limitKinds", () => {
-    const lines = new DomainError("E_LARGE_FILE", {
+    const exact = new DomainError("E_LARGE_FILE", {
       limitKind: "lines",
       limit: SERVED_MAX_LINES,
       lineCount: SERVED_MAX_LINES + 1,
     });
+    const lowerBound = new DomainError("E_LARGE_FILE", {
+      limitKind: "lines",
+      limit: SERVED_MAX_LINES,
+    });
     const space = new DomainError("E_LARGE_FILE", HASH_SPACE_EXHAUSTED_PAYLOAD);
-    expect(lines.message).toContain(
-      `${SERVED_MAX_LINES + 1} lines, exceeding the ${SERVED_MAX_LINES}-line edit limit`,
+    // Ref: docs/.archive_adrs/0047-remediation-options-are-refusal-scoped-and-neutral.md
+    const suffix = ` lines, exceeding the ${SERVED_MAX_LINES}-line limit for hash-anchored rows.`;
+    expect(exact.message).toContain(
+      `${SERVED_MAX_LINES + 1} lines, exceeding the ${SERVED_MAX_LINES}-line limit for hash-anchored rows.`,
     );
+    expect(lowerBound.message).toContain(
+      `more than ${SERVED_MAX_LINES} lines, exceeding the ${SERVED_MAX_LINES}-line limit for hash-anchored rows.`,
+    );
+    expect(exact.message.slice(0, -suffix.length)).toBe(
+      `[MODEL] [E_LARGE_FILE] the file has ${SERVED_MAX_LINES + 1}`,
+    );
+    expect(lowerBound.message.slice(0, -suffix.length)).toBe(
+      `[MODEL] [E_LARGE_FILE] the file has more than ${SERVED_MAX_LINES}`,
+    );
+    for (const message of [exact.message, lowerBound.message]) {
+      expect(message).not.toMatch(/\b(read|edit|undo|write|verbatim)\b/);
+    }
     expect(space.message).toContain(`${USABLE_HASH_SPACE}-line limit`);
-    expect(lines.message).not.toBe(space.message);
+    expect(space.message).not.toMatch(/hash-anchored rows/);
+    expect(exact.message).not.toBe(space.message);
+    expect(lowerBound.message).not.toBe(space.message);
   });
 
   it("verbatim pages a file above the served budget; served still refuses it (one seam)", async () => {
@@ -282,7 +302,9 @@ describe("read tool line cap", () => {
       await expect(
         readTool.execute("s1", { file: "huge-verbatim.ts" }, undefined, undefined, ctx),
       ).rejects.toThrow(
-        new RegExp(`\\[E_LARGE_FILE\\].*exceeding the ${SERVED_MAX_LINES}-line edit limit`),
+        new RegExp(
+          `\\[E_LARGE_FILE\\].*exceeding the ${SERVED_MAX_LINES}-line limit for hash-anchored rows`,
+        ),
       );
     });
   });

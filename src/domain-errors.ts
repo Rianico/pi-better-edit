@@ -319,7 +319,7 @@ function largeFileFormat(payload: ErrorPayloadMap["E_LARGE_FILE"]): string {
   const observed =
     payload.lineCount === undefined ? `more than ${payload.limit}` : `${payload.lineCount}`;
   const where = payload.path ?? "the file";
-  return `${where} has ${observed} lines, exceeding the ${payload.limit}-line edit limit.`;
+  return `${where} has ${observed} lines, exceeding the ${payload.limit}-line limit for hash-anchored rows.`;
 }
 
 function staleAnchorFormat(payload: ErrorPayloadMap["E_STALE_ANCHOR"]): string {
