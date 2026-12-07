@@ -1,9 +1,9 @@
 # Error and Warning Contract
 
-`pi-better-edit` enforces a strict, machine-actionable diagnostic contract ([ADR-0021](../adr/0021-unified-error-and-warning-contract.md), [ADR-0034](../adr/0034-message-convergence-supersedes-adr-0021-decisions-3-and-4.md), [ADR-0047](../adr/0047-remediation-options-are-refusal-scoped-and-neutral.md)):
+`pi-better-edit` enforces a strict, machine-actionable diagnostic contract ([ADR-0021](../.archive_adrs/0021-unified-error-and-warning-contract.md), [ADR-0034](../.archive_adrs/0034-message-convergence-supersedes-adr-0021-decisions-3-and-4.md), [ADR-0047](../.archive_adrs/0047-remediation-options-are-refusal-scoped-and-neutral.md)):
 - **`[E_*]` (Domain Rejections)**: Marks an aborted call from `read`, `edit`, or `undo_last_edit`. No file bytes are written to disk; the served state is updated only by reject-and-serve rows.
 - **`[W_*]` (Informational Warnings)**: Indicates a **successful call** that executed, accompanied by diagnostic feedback (e.g. inverted anchor bounds corrected automatically, literal token detection, or zero-byte no-op insertions).
-- **Facts by Default**: A rejection reports exactly what failed and the relevant state. An `Options:` list is served only when two or more neutral moves preserve the model's agency ([ADR-0047](../adr/0047-remediation-options-are-refusal-scoped-and-neutral.md)). Exactly three codes emit runtime `Options:` lists (`E_SUSPICIOUS_TEXT`, `E_BATCH_ABORT`, `E_UNDO_UNAVAILABLE`); all others report facts only.
+- **Facts by Default**: A rejection reports exactly what failed and the relevant state. An `Options:` list is served only when two or more neutral moves preserve the model's agency ([ADR-0047](../.archive_adrs/0047-remediation-options-are-refusal-scoped-and-neutral.md)). Exactly three codes emit runtime `Options:` lists (`E_SUSPICIOUS_TEXT`, `E_BATCH_ABORT`, `E_UNDO_UNAVAILABLE`); all others report facts only.
 - **Structured Diagnosis (`details.cause`)**: Range-family rejections carry machine-actionable `details.cause` values:
   - `retirement`: Target line identity was retired by an external modification or preceding edit.
   - `never-served`: Target boundary anchor was never served to this session. (An unread interior between two leased boundaries is accepted under `hint` and refused as `[E_UNSERVED_RANGE]` under `strict` per [ADR-0024](../adr/0024-narrow-p2-interior-exposure-cap-removed-diffs.md)).
@@ -39,7 +39,7 @@
 | `[E_UNDO_STALE]` | Undo | Target file was modified or deleted externally after the last edit. Undo refused to prevent clobbering newer work. | Inspect current file state; re-read before modifying. |
 | `[E_UNDO_UNAVAILABLE]` | Storage | Undo snapshot could not be persisted to the CAS store during edit application. Edit was refused and disk left untouched. | Retry the edit; or use `write` if the store stays unavailable. |
 | `[E_UNDO_REVERT_FAILED]`| Undo | Correlated foreign-source cut transaction was interrupted mid-revert. Undo history retained for safety. | Inspect both files; repair remaining inconsistencies. |
-| `[E_LARGE_FILE]` | Admission | File exceeds admission budget (200,000 lines `SERVED_MAX_LINES`) or anchor address space ($14,766,336$ lines). | Fact-only: no options rendered (per [ADR-0047](../adr/0047-remediation-options-are-refusal-scoped-and-neutral.md)). |
+| `[E_LARGE_FILE]` | Admission | File exceeds admission budget (200,000 lines `SERVED_MAX_LINES`) or anchor address space ($14,766,336$ lines). | Fact-only: no options rendered (per [ADR-0047](../.archive_adrs/0047-remediation-options-are-refusal-scoped-and-neutral.md)). |
 | `[E_INTERNAL_INVARIANT]`| Invariant | An internal MVCC or CAS store invariant failed. | Check error message details; report issue if persistent. |
 | `[E_UNKNOWN]` | Runtime | Unexpected filesystem or runtime exception. | Inspect raw error string. |
 

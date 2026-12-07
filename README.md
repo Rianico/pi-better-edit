@@ -445,7 +445,7 @@ A host that calls raw `AgentSession.dispose()` emits no `session_shutdown`, so i
 | `[E_UNDO_STALE]` | Cannot undo: file was modified or deleted externally after the last edit. | — |
 | `[E_UNDO_UNAVAILABLE]` | Cannot persist undo snapshot to CAS store. Disk left unchanged. | Retry edit or use write. |
 | `[E_UNDO_REVERT_FAILED]`| Correlated cross-file cut transaction was interrupted mid-revert. | — |
-| `[E_LARGE_FILE]` | Exceeds admission budget (200,000 lines `SERVED_MAX_LINES`) or anchor address space. | Fact-only (per [ADR-0004](docs/adr/0004-model-tool-boundary-and-error-protocol.md)). |
+| `[E_LARGE_FILE]` | Exceeds admission budget (200,000 lines `SERVED_MAX_LINES`) or anchor address space. | Fact-only: no options rendered (per [ADR-0047](docs/.archive_adrs/0047-remediation-options-are-refusal-scoped-and-neutral.md)). |
 | `[E_INTERNAL_INVARIANT]`| Internal MVCC or CAS store invariant failed. | — |
 | `[E_UNKNOWN]` | Unexpected filesystem or runtime exception. | — |
 
