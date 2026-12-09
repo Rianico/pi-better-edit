@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [2.22.3] - 2026-12-09
+
 ### Bug Fixes
 
 * **read:** state `[E_LARGE_FILE]`'s line budget as the anchor admission bound it is — "exceeding the 200,000-line limit for hash-anchored rows" — instead of an "edit limit", so a read refusal no longer names an edit remedy; one fact serves the served-read, edit and allocator arms, and no arm inherits another's `write`. The error contract's three dead `docs/adr/` links now point at `docs/.archive_adrs/`. (#376)
