@@ -112,8 +112,8 @@ describe("hashline limits", () => {
       expect(SERVED_MAX_LINES).toBe(200_000);
       expect(SERVED_MAX_LINES).not.toBe(MAX_HASH_LINES);
       const seam = readFileSync("src/read.ts", "utf-8");
-      expect(/let remainingServedLines = SERVED_MAX_LINES;/.test(seam)).toBe(true);
-      expect(/maxLines:\s*remainingServedLines/.test(seam)).toBe(true);
+      expect(/const maxLines = SERVED_MAX_LINES;/.test(seam)).toBe(true);
+      expect(/maxLines: SERVED_MAX_LINES,/.test(seam)).toBe(true);
       const budgetSrc = stripComments(readFileSync("src/constants.ts", "utf-8"));
       expect(/^export const SERVED_MAX_LINES = 200_000;$/m.test(budgetSrc)).toBe(true);
       expect(/ALPHA|HASH_LEN|HASH_SPACE|USABLE_HASH_SPACE|MAX_HASH_LINES/.test(budgetSrc)).toBe(
