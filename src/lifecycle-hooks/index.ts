@@ -12,7 +12,8 @@ import {
 } from "../served-session/serve-render.js";
 import { assertNever, splitLines } from "../utils.js";
 import { denseServeRows, fmtServedRows, type ServedRow } from "../served-session/serve-render.js";
-import { notifyServedSpans, servedRowsToSpans, type ServedSpan } from "../served-spans.js";
+import { type ServedSpan } from "../served-spans.js";
+import { commitServe, recordDiffServes } from "../served-session/serve-commit.js";
 import { notifyMutatedFile } from "../mutated-files.js";
 import { applySliceOps, isSliceOp } from "../bash-classifier.js";
 import { resolveBashViewMode } from "../bash-view-config.js";
@@ -29,22 +30,6 @@ import { BASH_AUTO_READ_LABEL, BASH_VIEW_LABEL, bashBanner } from "../bash-view-
 import type { Decision } from "../bash-conversion/decide.js";
 import { formatPageHeader } from "../file-content/served-header.js";
 
-async function defaultRecordDiffServes(input: {
-  sessionKey: string;
-  path: string;
-  servedRows: import("../served-session/serve-render.js").ServedRow[];
-  contentHash: string;
-  resultLineCount?: number;
-  firstChangedLine?: number;
-  lastChangedLine?: number;
-}): Promise<void> {
-  await createSessionHandle(input.sessionKey, input.path).recordDiff(input.servedRows, {
-    contentHash: input.contentHash,
-    ...(input.resultLineCount !== undefined ? { resultLineCount: input.resultLineCount } : {}),
-    ...(input.firstChangedLine !== undefined ? { firstChangedLine: input.firstChangedLine } : {}),
-    ...(input.lastChangedLine !== undefined ? { lastChangedLine: input.lastChangedLine } : {}),
-  });
-}
 import { readNormFile as defaultReadNormFile } from "../file-reader.js";
 import { loadFileKindAndText as defaultLoadFileKindAndText } from "../file-kind.js";
 import { toCwd as defaultToCwd } from "../paths.js";
@@ -95,7 +80,7 @@ function defaultDeps(): LifecycleDeps {
     loadFileKindAndText: defaultLoadFileKindAndText,
     readNormFile: defaultReadNormFile,
     fmtReadPreview: defaultFmtReadPreview,
-    recordDiffServes: defaultRecordDiffServes,
+    recordDiffServes,
     sessionKeyFor: defaultSessionKeyFor,
     finalizeToolResult: defaultFinalizeToolResult,
     visLines: defaultVisLines,
@@ -455,23 +440,6 @@ export function createLifecycleHooks(overrides: Partial<LifecycleDeps> = {}): {
 } {
   const deps: LifecycleDeps = { ...defaultDeps(), ...overrides };
 
-  async function recordServesBestEffort(input: {
-    sessionKey: string;
-    path: string;
-    servedRows: import("../served-session/serve-render.js").ServedRow[];
-    contentHash: string;
-    resultLineCount?: number;
-    firstChangedLine?: number;
-    lastChangedLine?: number;
-  }): Promise<void> {
-    if (input.servedRows.length === 0) return;
-    try {
-      await deps.recordDiffServes(input);
-    } catch (error) {
-      reportDiagnostic("lifecycle-hooks", "Failed to record served rows:", error);
-    }
-  }
-
   function handleSessionStart(_event: unknown, ctx: ToolContext): Promise<void> {
     return inStoreScope(() => handleSessionStartUnscoped(_event, ctx));
   }
@@ -579,20 +547,17 @@ export function createLifecycleHooks(overrides: Partial<LifecycleDeps> = {}): {
         prefixNotes = [];
       }
       const resultLineCount = deps.visLines(normalized).length;
-      await recordServesBestEffort({
+      notifyMutatedFile({ filePath: absolutePath, kind: "write", ranges: [], sourceTool: "write" });
+      await commitServe({
         sessionKey,
         path: absolutePath,
         servedRows: denseServeRows(fileHashes),
         contentHash: snapshotHashFor(normalized),
-        resultLineCount,
-        firstChangedLine: 1,
-      });
-      notifyMutatedFile({ filePath: absolutePath, kind: "write", ranges: [], sourceTool: "write" });
-      notifyServedSpans({
-        filePath: absolutePath,
-        spans: resultLineCount > 0 ? [{ startLine: 1, lineCount: resultLineCount }] : [],
+        spans: { kind: "page", lineCount: resultLineCount },
         source: "auto-read",
         content: normalized,
+        record: { kind: "diff", resultLineCount, firstChangedLine: 1 },
+        recorder: deps.recordDiffServes,
       });
       try {
         clearServedRefusals(sessionKey, absolutePath);
@@ -662,34 +627,35 @@ export function createLifecycleHooks(overrides: Partial<LifecycleDeps> = {}): {
       for (const entry of details.servedByPath) {
         if (entry.servedRows.length === 0) continue;
         const resolvedPath = await deps.resolveTarget(deps.toCwd(entry.path, ctx.cwd));
-        await recordServesBestEffort({
-          sessionKey: deps.sessionKeyFor(ctx),
-          path: resolvedPath,
-          servedRows: entry.servedRows,
-          contentHash: entry.contentHash,
-          ...(entry.resultLineCount !== undefined
-            ? { resultLineCount: entry.resultLineCount }
-            : {}),
-          ...(entry.firstChangedLine !== undefined
-            ? { firstChangedLine: entry.firstChangedLine }
-            : {}),
-          ...(entry.lastChangedLine !== undefined
-            ? { lastChangedLine: entry.lastChangedLine }
-            : {}),
-        });
         notifyMutatedFile({
           filePath: resolvedPath,
           kind: "edit",
           ranges: toChangedRanges(entry.firstChangedLine, entry.lastChangedLine),
           sourceTool: event.toolName === "undo_last_edit" ? "undo_last_edit" : "edit",
         });
-        notifyServedSpans({
-          filePath: resolvedPath,
+        await commitServe({
+          sessionKey: deps.sessionKeyFor(ctx),
+          path: resolvedPath,
+          servedRows: entry.servedRows,
+          contentHash: entry.contentHash,
           spans:
             entry.resultLineCount !== undefined && entry.resultLineCount > 0
-              ? [{ startLine: 1, lineCount: entry.resultLineCount }]
-              : servedRowsToSpans(entry.servedRows),
+              ? { kind: "page", lineCount: entry.resultLineCount }
+              : { kind: "rows" },
           source: "diff",
+          record: {
+            kind: "diff",
+            ...(entry.resultLineCount !== undefined
+              ? { resultLineCount: entry.resultLineCount }
+              : {}),
+            ...(entry.firstChangedLine !== undefined
+              ? { firstChangedLine: entry.firstChangedLine }
+              : {}),
+            ...(entry.lastChangedLine !== undefined
+              ? { lastChangedLine: entry.lastChangedLine }
+              : {}),
+          },
+          recorder: deps.recordDiffServes,
         });
       }
     } else if (servedRows && servedRows.length > 0) {
@@ -697,34 +663,35 @@ export function createLifecycleHooks(overrides: Partial<LifecycleDeps> = {}): {
       const rawPath = rawInput?.file ?? rawInput?.path;
       if (typeof rawPath === "string") {
         const resolvedPath = await deps.resolveTarget(deps.toCwd(rawPath, ctx.cwd));
-        await recordServesBestEffort({
-          sessionKey: deps.sessionKeyFor(ctx),
-          path: resolvedPath,
-          servedRows,
-          contentHash: details.contentHash ?? "",
-          ...(details.resultLineCount !== undefined
-            ? { resultLineCount: details.resultLineCount }
-            : {}),
-          ...(details.firstChangedLine !== undefined
-            ? { firstChangedLine: details.firstChangedLine }
-            : {}),
-          ...(details.lastChangedLine !== undefined
-            ? { lastChangedLine: details.lastChangedLine }
-            : {}),
-        });
         notifyMutatedFile({
           filePath: resolvedPath,
           kind: "edit",
           ranges: toChangedRanges(details.firstChangedLine, details.lastChangedLine),
           sourceTool: event.toolName === "undo_last_edit" ? "undo_last_edit" : "edit",
         });
-        notifyServedSpans({
-          filePath: resolvedPath,
+        await commitServe({
+          sessionKey: deps.sessionKeyFor(ctx),
+          path: resolvedPath,
+          servedRows,
+          contentHash: details.contentHash ?? "",
           spans:
             details.resultLineCount !== undefined && details.resultLineCount > 0
-              ? [{ startLine: 1, lineCount: details.resultLineCount }]
-              : servedRowsToSpans(servedRows),
+              ? { kind: "page", lineCount: details.resultLineCount }
+              : { kind: "rows" },
           source: "diff",
+          record: {
+            kind: "diff",
+            ...(details.resultLineCount !== undefined
+              ? { resultLineCount: details.resultLineCount }
+              : {}),
+            ...(details.firstChangedLine !== undefined
+              ? { firstChangedLine: details.firstChangedLine }
+              : {}),
+            ...(details.lastChangedLine !== undefined
+              ? { lastChangedLine: details.lastChangedLine }
+              : {}),
+          },
+          recorder: deps.recordDiffServes,
         });
       }
     }
@@ -970,17 +937,16 @@ export function createLifecycleHooks(overrides: Partial<LifecycleDeps> = {}): {
           const sections: string[] = [];
           for (const page of pages) {
             if (page.servedRows.length > 0) {
-              await recordServesBestEffort({
+              await commitServe({
                 sessionKey,
                 path: page.file.absolutePath,
                 servedRows: page.servedRows,
                 contentHash: snapshotHashFor(page.file.normalized),
-              });
-              notifyServedSpans({
-                filePath: page.file.absolutePath,
-                spans: servedRowsToSpans(page.servedRows),
+                spans: { kind: "rows" },
                 source: "auto-read",
                 content: page.file.normalized,
+                record: { kind: "diff" },
+                recorder: deps.recordDiffServes,
               });
             }
             const rowsText = fmtServedRows(page.servedRows, page.file.allLines);
@@ -1091,17 +1057,16 @@ export function createLifecycleHooks(overrides: Partial<LifecycleDeps> = {}): {
           if (preview.served.length === 0) return undefined;
           const sessionKey = deps.sessionKeyFor(ctx);
           // Ref: docs/.archive_adrs/0033-bash-view-interception.md
-          await recordServesBestEffort({
+          await commitServe({
             sessionKey,
             path: absolutePath,
             servedRows: preview.served,
             contentHash: snapshotHashFor(normalized),
-          });
-          notifyServedSpans({
-            filePath: absolutePath,
-            spans: servedRowsToSpans(preview.served),
+            spans: { kind: "rows" },
             source: "auto-read",
             content: normalized,
+            record: { kind: "diff" },
+            recorder: deps.recordDiffServes,
           });
           // Ref: docs/.archive_adrs/0033-bash-view-interception.md
           notifyBashViewOnce(ctx, sessionKey);
@@ -1247,17 +1212,16 @@ export function createLifecycleHooks(overrides: Partial<LifecycleDeps> = {}): {
     const sessionKey = deps.sessionKeyFor(ctx);
     const blocks: string[] = [];
     for (const group of verified) {
-      await recordServesBestEffort({
+      await commitServe({
         sessionKey,
         path: group.absolutePath,
         servedRows: group.servedRows,
         contentHash: snapshotHashFor(group.normalized),
-      });
-      notifyServedSpans({
-        filePath: group.absolutePath,
-        spans: servedRowsToSpans(group.servedRows),
+        spans: { kind: "rows" },
         source: "auto-read",
         content: group.normalized,
+        record: { kind: "diff" },
+        recorder: deps.recordDiffServes,
       });
       const count = group.servedRows.length;
       blocks.push(
@@ -1413,17 +1377,16 @@ export function createLifecycleHooks(overrides: Partial<LifecycleDeps> = {}): {
       servedRows.push({ position: entry.line - 1, hash });
     }
     const sessionKey = deps.sessionKeyFor(ctx);
-    await recordServesBestEffort({
+    await commitServe({
       sessionKey,
       path: input.absolutePath,
       servedRows,
       contentHash: snapshotHashFor(input.normalized),
-    });
-    notifyServedSpans({
-      filePath: input.absolutePath,
-      spans: servedRowsToSpans(servedRows),
+      spans: { kind: "rows" },
       source: "auto-read",
       content: input.normalized,
+      record: { kind: "diff" },
+      recorder: deps.recordDiffServes,
     });
     notifyBashViewOnce(ctx, sessionKey);
     const count = servedRows.length;
@@ -1569,17 +1532,16 @@ export function createLifecycleHooks(overrides: Partial<LifecycleDeps> = {}): {
     const shownMatchRows = shownRows.filter((row) => matchLines.has(row.position + 1)).length;
     const shownContextRows = shownRows.length - shownMatchRows;
     const sessionKey = deps.sessionKeyFor(ctx);
-    await recordServesBestEffort({
+    await commitServe({
       sessionKey,
       path: absolutePath,
       servedRows: shownRows,
       contentHash: snapshotHashFor(normalized),
-    });
-    notifyServedSpans({
-      filePath: absolutePath,
-      spans: servedRowsToSpans(shownRows),
+      spans: { kind: "rows" },
       source: "auto-read",
       content: normalized,
+      record: { kind: "diff" },
+      recorder: deps.recordDiffServes,
     });
     const matchNoun = shownMatchRows === 1 ? "match" : "matches";
     const contextNoun = shownContextRows === 1 ? "line" : "lines";
