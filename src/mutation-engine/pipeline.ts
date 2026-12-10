@@ -33,7 +33,7 @@ import {
 import { createSessionHandle } from "../served-session/session.js";
 import { scanDrift } from "../drift.js";
 import { clearNoopLoop, runNoopPolicy } from "../noop-guard.js";
-import { clearServedRefusals } from "../served-session/serve-render.js";
+import { refusalTally } from "../served-session/refusal-tally.js";
 import { saveUndo } from "../edit-undo.js";
 import { saveCutIntent, dropCutIntent } from "../undo-store.js";
 import { repairCutIntents } from "../cut-repair.js";
@@ -1153,7 +1153,7 @@ async function finishCommittedFile(
   options: PipelineOptions | undefined,
   sessionKey: string,
 ): Promise<ReturnType<typeof genDiff>> {
-  clearServedRefusals(sessionKey, file.absolutePath);
+  refusalTally.clear(sessionKey, file.absolutePath);
   clearNoopLoop(sessionKey, file.absolutePath);
 
   if (file.removedHashes.size > 0) {

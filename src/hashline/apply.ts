@@ -8,9 +8,9 @@ import {
   findServedPrefixMismatches,
   findNeverServedAnchorShapes,
   buildServedEditPrefixNote,
-  trackServedEditRefusal,
   LITERAL_BYPASS_NOTICE,
 } from "../served-session/serve-render.js";
+import { refusalTally } from "../served-session/refusal-tally.js";
 import {
   resolveEditByContent,
   swapReversedRanges,
@@ -472,7 +472,7 @@ export function applyEdit(
         const count =
           sessionKey === undefined
             ? 1
-            : trackServedEditRefusal(
+            : refusalTally.trackEdit(
                 sessionKey,
                 counterPath,
                 anchorFrom,

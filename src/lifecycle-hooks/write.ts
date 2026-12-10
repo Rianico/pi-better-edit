@@ -4,9 +4,9 @@ import {
   findServedPrefixMismatches,
   buildServedWritePrefixNote,
   LITERAL_BYPASS_NOTICE,
-  clearServedRefusals,
   denseServeRows,
 } from "../served-session/serve-render.js";
+import { refusalTally } from "../served-session/refusal-tally.js";
 import { splitLines } from "../utils.js";
 import { commitServe, recordDiffServes } from "../served-session/serve-commit.js";
 import { notifyMutatedFile } from "../mutated-files.js";
@@ -135,7 +135,7 @@ async function handleWrite(
       recorder: deps.recordDiffServes,
     });
     try {
-      clearServedRefusals(sessionKey, absolutePath);
+      refusalTally.clear(sessionKey, absolutePath);
     } catch {
       // HACK: refused-row cleanup is best-effort; a store failure must not fail the auto-read.
     }
