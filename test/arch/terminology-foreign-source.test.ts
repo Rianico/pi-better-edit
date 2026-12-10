@@ -62,7 +62,8 @@ describe("retired term stays out of the repo (ticket-04 rework §11 #25)", () =>
  * behavior they back is tested through the entry point by `edit.wire-contract.test.ts` and
  * `edit.foreign-attribution.test.ts`; this guard only pins that the canonical `foreign-source`
  * wording survives a rewording at the renderer source, and remediation-2 B3 collapsed the
- * admission-side duplicate into the engine pre-pass, so both refusal phrasings live in pipeline.ts.
+ * admission-side duplicate into the engine pre-pass, so the refusal phrasings live in the
+ * pre-pass owner (`foreign-prepass.ts`) and the cut renderer (`pipeline.ts`).
  *
  * Falsifiability (04b §12.3): each arm mutates a FIXTURE OF THE SCANNED FILE — the real content with
  * the phrase surgically removed — never a hardcoded string, so the scan reads the same bytes the
@@ -94,11 +95,11 @@ describe("foreign-source discipline in the refusal renderers (ticket-04 rework �
   });
 
   it("the engine's foreign rejection headlines name the foreign-source reference", () => {
-    const pipeline = readFileSync("src/mutation-engine/pipeline.ts", "utf-8");
+    const prePass = readFileSync("src/mutation-engine/foreign-prepass.ts", "utf-8");
     const phrase = "the foreign-source reference to";
-    expect(containsPhrase(pipeline, phrase)).toBe(true);
+    expect(containsPhrase(prePass, phrase)).toBe(true);
     expect(
-      containsPhrase(rewordedFixture(pipeline, phrase), phrase),
+      containsPhrase(rewordedFixture(prePass, phrase), phrase),
       "the scan must be able to fail — the mutated fixture must not contain the phrase",
     ).toBe(false);
   });

@@ -147,8 +147,8 @@ describe("batch rejection assembler (#334)", () => {
 
   it("pins the seam-call set itself (file+function) before the recorder filter", () => {
     expect(seamCalls().map((call) => `${call.file}#${call.fn}`)).toEqual([
-      "src/mutation-engine/pipeline.ts#runMutations",
-      "src/mutation-engine/pipeline.ts#runMutations",
+      "src/mutation-engine/mutate-loop.ts#runMutateLoop",
+      "src/mutation-engine/mutate-loop.ts#runMutateLoop",
       "src/mutation-engine/pipeline.ts#runMutations",
     ]);
   });
