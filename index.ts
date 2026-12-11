@@ -9,6 +9,7 @@ import { createLifecycleHooks } from "./src/lifecycle-hooks/index.js";
 import { registerLensCommand } from "./src/integrations/pi-lens/command.js";
 import { attachIOBridgeAdapter } from "./src/integrations/pi-lens/io-bridge-adapter.js";
 import { registerJanitorHooks } from "./src/store-janitor.js";
+import { registerRefusalTallyRelease } from "./src/served-session/refusal-tally.js";
 import { createReadSpanProvider } from "./src/read-expansion/read-provider.js";
 import { createStoreSession } from "./src/store-lifecycle.js";
 
@@ -52,5 +53,6 @@ export default function (pi: ExtensionAPI): void {
     hooks.onToolResult as unknown as never,
   );
 
+  registerRefusalTallyRelease(pi);
   registerJanitorHooks(pi, { afterShutdownPass: () => session.detach() });
 }

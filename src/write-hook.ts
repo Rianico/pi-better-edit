@@ -15,11 +15,8 @@ import { abortIf, splitLines } from "./utils.js";
 import { resolveTarget } from "./fs-write.js";
 import { toCwd } from "./paths.js";
 import { createSessionHandle, sessionKeyFor } from "./served-session/session.js";
-import {
-  findServedHashEcho,
-  buildServedWriteMessage,
-  trackServedWriteRefusal,
-} from "./served-session/serve-render.js";
+import { findServedHashEcho, buildServedWriteMessage } from "./served-session/serve-render.js";
+import { refusalTally } from "./served-session/refusal-tally.js";
 import { reportDiagnostic } from "./diagnostics.js";
 import { inStoreScope } from "./store-lifecycle.js";
 
@@ -67,7 +64,7 @@ export async function servedHashEchoDenial(
   const reproduction = findServedHashEcho(lines, served, canonDigests, 1);
   if (!reproduction) return undefined;
   const offendingLine = lines[reproduction.k - 1] ?? "";
-  const count = trackServedWriteRefusal(sessionKey, absolutePath, offendingLine);
+  const count = refusalTally.trackWrite(sessionKey, absolutePath, offendingLine);
   return buildServedWriteMessage({
     path: rawPath,
     line: reproduction.line,

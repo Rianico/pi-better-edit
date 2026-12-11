@@ -1,10 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createLifecycleHooks } from "../../src/lifecycle-hooks/index.js";
 import { snapshotHashFor } from "../../src/snapshot-store";
-import {
-  clearServedRefusals,
-  trackServedWriteRefusal,
-} from "../../src/served-session/serve-render.js";
+import { refusalTally } from "../../src/served-session/refusal-tally.js";
 
 function ctx(overrides: Partial<{ cwd: string; sessionId: string }> = {}) {
   return {
@@ -236,8 +233,8 @@ describe("lifecycle-hooks", () => {
   it("clears served refusals on successful write without literal declaration (#129)", async () => {
     const absolutePath = "/tmp/clear-129.txt";
     const offendingLine = "ABC│hello";
-    clearServedRefusals("sk", absolutePath);
-    expect(trackServedWriteRefusal("sk", absolutePath, offendingLine)).toBe(1);
+    refusalTally.clear("sk", absolutePath);
+    expect(refusalTally.trackWrite("sk", absolutePath, offendingLine)).toBe(1);
     const recordDiffServes = vi.fn(async () => {});
     const hooks = createLifecycleHooks({
       resolveTarget: async (p: string) => p,
@@ -263,8 +260,8 @@ describe("lifecycle-hooks", () => {
       { toolName: "write", isError: false, input: { path: absolutePath }, content: [] },
       ctx(),
     );
-    expect(trackServedWriteRefusal("sk", absolutePath, offendingLine)).toBe(1);
-    clearServedRefusals("sk", absolutePath);
+    expect(refusalTally.trackWrite("sk", absolutePath, offendingLine)).toBe(1);
+    refusalTally.clear("sk", absolutePath);
   });
 
   it("onWrite ignores the removed file_path alias (#70)", async () => {
