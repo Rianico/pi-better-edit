@@ -142,7 +142,7 @@ describe("batch rejection assembler (#334)", () => {
 
   it("calls recordRejectionServe in exactly one place in src/, inside the seam", () => {
     const hits = producerCalls("recordRejectionServe");
-    expect(hits).toEqual(["src/mutation-engine/batch-rejection.ts:79"]);
+    expect(hits).toEqual(["src/mutation-engine/batch-rejection.ts:75"]);
   });
 
   it("pins the seam-call set itself (file+function) before the recorder filter", () => {

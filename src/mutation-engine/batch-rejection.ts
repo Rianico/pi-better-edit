@@ -1,7 +1,6 @@
 import { DomainError } from "../domain-errors.js";
 import { batchAbort, type BatchFailure } from "../edit-response.js";
-import { notifyServedSpans, servedRowsToSpans } from "../served-spans.js";
-import { createSessionHandle } from "../served-session/session.js";
+import { commitServe } from "../served-session/serve-commit.js";
 
 /**
  * Records the reject-and-serve rows a rejected edit owes the model, so the anchors it serves are
@@ -21,19 +20,16 @@ async function recordRejectionServe(args: {
   contentHash: string | undefined;
 }): Promise<void> {
   if (args.error.servedRows.length === 0) return;
-  if (!args.isPreview) {
-    notifyServedSpans({
-      filePath: args.absolutePath,
-      spans: servedRowsToSpans(args.error.servedRows),
-      source: "reject-and-serve",
-    });
-  }
-  const handle = createSessionHandle(args.sessionKey, args.absolutePath);
-  if (args.isPreview) {
-    await handle.recordServeFeedback(args.error.servedRows, "preview", args.lineCount);
-    return;
-  }
-  await handle.recordServeFeedback(args.error.servedRows, "live", args.lineCount, args.contentHash);
+  await commitServe({
+    sessionKey: args.sessionKey,
+    path: args.absolutePath,
+    servedRows: args.error.servedRows,
+    contentHash: args.contentHash ?? "",
+    spans: { kind: "rows" },
+    source: "reject-and-serve",
+    record: args.isPreview ? { kind: "none" } : { kind: "rejection", lineCount: args.lineCount },
+    onRecordFailure: "propagate",
+  });
 }
 
 /** The store identity a rejection serve records through — owned by the pipeline. */
