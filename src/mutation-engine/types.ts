@@ -11,6 +11,14 @@ import type { HashStore } from "../hash-store.js";
 import type { EditDetails, RMetrics } from "../edit-response.js";
 import type { DomainErrorCode, RangeCause } from "../domain-errors.js";
 import type { ServedRow } from "../domain-errors.js";
+import type { HEdit } from "../hashline/resolve.js";
+
+/**
+ * An `empty` payload with `"before"`/`"after"` parses to a NO-OP marker, not an `HEdit`: the mutate loop
+ * counts the item as a noop and warns, so it never reaches `applyEdit` and never consults the noop-loop
+ * tracker — no bytes are rewritten, so there is no repeated-content episode to count.
+ */
+export type ParsedItem = { edit: HEdit } | { noopInsert: true };
 
 export interface PipelineOptions {
   accessMode?: number;
