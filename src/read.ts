@@ -23,11 +23,9 @@ import {
 import {
   DEFAULT_ANCHOR_RADIUS,
   DEFAULT_WINDOW_LIMIT,
-  OUTLINE_IGNORED_WINDOWS_WARNING,
   admitReadRequest,
   guardWindowsArray,
   normalizeReadPayload,
-  planWindows,
   type AdmittedRequest,
   type AnchorResolver,
   type RawReadParams,
@@ -70,7 +68,11 @@ function outlineFoldRanges(servedLines: readonly number[]): OutlineFoldRange[] {
   return folds;
 }
 import type { OutlineSymbol } from "./read-expansion/ast-provider.js";
-import { selectionRangeNote } from "./read-expansion/selection-range-note.js";
+import {
+  selectionRangeNote,
+  type SelectionRangeNote,
+} from "./read-expansion/selection-range-note.js";
+import { needsTextForAnchorWindows, noteWanted, planRead, type ReadPlan } from "./read-plan.js";
 import { recordProviderFailure } from "./read-expansion/audit.js";
 import {
   resolveSelectionRangeMode,
@@ -383,6 +385,64 @@ async function fullHashesFor(
   );
 }
 
+/** One page's prepare outcome: the builtin routes an image, everything else assembles an entry. */
+type ReadPageOutcome =
+  | { readonly kind: "image"; readonly absolutePath: string }
+  | { readonly kind: "entry"; readonly entry: PreparedTarget };
+
+interface ReadPageInput {
+  readonly request: AdmittedRequest;
+  readonly cwd: string;
+  readonly plan: ReadPlan;
+  readonly note: SelectionRangeNote | undefined;
+  readonly store: HashStore | undefined;
+  readonly signal: AbortSignal | undefined;
+}
+
+async function prepareReadPage(input: ReadPageInput): Promise<ReadPageOutcome> {
+  const request = input.request;
+  const plan = input.plan;
+  const windows = plan.windows.windows;
+  const prepared = await prepareFile(request.file, input.cwd, {
+    ...(input.signal !== undefined ? { signal: input.signal } : {}),
+    ...(plan.singlePage !== undefined
+      ? { offset: plan.singlePage.offset, limit: plan.singlePage.limit }
+      : windows !== undefined
+        ? { windows }
+        : {}),
+    maxLines: SERVED_MAX_LINES,
+    ...(windows !== undefined && windows.length > 1 && input.note !== undefined
+      ? { noteClauses: input.note.clauses }
+      : {}),
+    ...(plan.mode !== "verbatim" && input.store !== undefined ? { store: input.store } : {}),
+    noPersist: true,
+    render: plan.mode === "verbatim" ? "verbatim" : "served",
+    ...(plan.derivedOutlineWindows ? { derivedWindows: true } : {}),
+  });
+  if (prepared.kind === "image") return { kind: "image", absolutePath: prepared.absolutePath };
+  if (prepared.kind !== "text") throw unsupportedFile(request, prepared);
+  const readWarning = readWarningFor(prepared.endingCounts, input.cwd);
+  return {
+    kind: "entry",
+    entry: {
+      file: request.file,
+      mode: plan.mode,
+      plan: plan.windows,
+      ...(windows?.length === 1 && input.note?.clauses[0] !== undefined
+        ? { noteClause: input.note.clauses[0] }
+        : {}),
+      prepared,
+      ...(readWarning !== undefined ? { readWarning } : {}),
+      ...(plan.windows.omittedAll
+        ? {}
+        : {
+            ...(prepared.truncation !== undefined ? { truncation: prepared.truncation } : {}),
+            ...(prepared.nextOffset !== undefined ? { nextOffset: prepared.nextOffset } : {}),
+          }),
+    },
+  };
+}
+
 /**
  * The span provider is optional: without one no expansion happens, and a provider that answers
  * `null` leaves the read exactly as it would be without it.
@@ -472,188 +532,107 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
             builtinImageRead ??= createReadTool(cwd);
             return builtinImageRead.execute(_toolCallId, { path: absolutePath }, signal);
           };
-          let remainingServedLines = SERVED_MAX_LINES;
-
-          {
-            const target = request;
-            abortIf(signal);
-            const mode = request.mode;
-            // Ref: docs/adr/0016-outline-mode-point-anchors.md
-            let outlineOffsets:
-              | Array<{ kind: "offset"; offset: number; limit: number }>
-              | undefined;
-            if (mode === "outline") {
-              const outlineOf = (
-                spanProvider as
-                  | { outline?: (file: string) => Promise<readonly OutlineSymbol[]> }
-                  | undefined
-              )?.outline;
-              const symbols = (await outlineOf?.(toCwd(target.file, cwd))) ?? [];
-              const lines = [
-                ...new Set(
-                  symbols
-                    .map((symbol) => symbol.line)
-                    .filter((line) => Number.isInteger(line) && line >= 1),
-                ),
-              ].sort((a, b) => a - b);
-              outlineOffsets = lines.map((line) => ({
-                kind: "offset" as const,
-                offset: line,
-                limit: 1,
-              }));
-            }
-            const requested = outlineOffsets ?? target.windows;
-            const cap = mode !== "verbatim" ? { maxLines: remainingServedLines } : {};
-            const wantsAnchor =
-              outlineOffsets === undefined &&
-              target.windows?.some((window) => window.kind === "anchor") === true;
-            let preloaded: LFile | undefined = wantsAnchor
-              ? await loadFileKindAndText(toCwd(target.file, cwd), {
-                  ...cap,
-                  displayPath: target.file,
-                })
-              : undefined;
-            let resolvedText: NormText | undefined;
-            if (preloaded !== undefined && preloaded.kind === "text") {
-              resolvedText = await decodeNormText(target.file, cwd, {
+          const maxLines = SERVED_MAX_LINES;
+          abortIf(signal);
+          const mode = request.mode;
+          // Ref: docs/adr/0016-outline-mode-point-anchors.md
+          const outlineOf = (
+            spanProvider as
+              | { outline?: (file: string) => Promise<readonly OutlineSymbol[]> }
+              | undefined
+          )?.outline;
+          const outlineSymbols =
+            mode === "outline" ? ((await outlineOf?.(toCwd(request.file, cwd))) ?? []) : undefined;
+          const cap = mode !== "verbatim" ? { maxLines } : {};
+          let preloaded: LFile | undefined = needsTextForAnchorWindows(request)
+            ? await loadFileKindAndText(toCwd(request.file, cwd), {
+                ...cap,
+                displayPath: request.file,
+              })
+            : undefined;
+          let resolvedText: NormText | undefined;
+          if (preloaded !== undefined && preloaded.kind === "text") {
+            resolvedText = await decodeNormText(request.file, cwd, {
+              ...(signal !== undefined ? { signal } : {}),
+              ...cap,
+              preloadedFile: preloaded,
+            });
+          }
+          let resolver: AnchorResolver | undefined;
+          if (store !== undefined && resolvedText !== undefined) {
+            resolver = {
+              sessionKey: sessionFromContext(sessionCtx, resolvedText.absolutePath).sessionKey,
+              absolutePath: resolvedText.absolutePath,
+              normalized: resolvedText.normalized,
+              store,
+            };
+          }
+          const plan = planRead({
+            request,
+            outlineSymbols,
+            resolver,
+            providerAvailable: spanProvider !== undefined,
+          });
+          const noteMode = plan.noteApplies
+            ? resolveSelectionRangeModeWithSource(cwd, (reason) =>
+                reportWarning("read-expansion", reason),
+              )
+            : undefined;
+          const wantsNote = noteWanted(plan, noteMode);
+          if (wantsNote) {
+            preloaded ??= await loadFileKindAndText(toCwd(request.file, cwd), {
+              ...cap,
+              displayPath: request.file,
+            });
+            if (preloaded.kind === "text") {
+              resolvedText ??= await decodeNormText(request.file, cwd, {
                 ...(signal !== undefined ? { signal } : {}),
                 ...cap,
                 preloadedFile: preloaded,
               });
             }
-            let resolver: AnchorResolver | undefined;
-            if (store !== undefined && resolvedText !== undefined) {
-              resolver = {
-                sessionKey: sessionFromContext(sessionCtx, resolvedText.absolutePath).sessionKey,
-                absolutePath: resolvedText.absolutePath,
-                normalized: resolvedText.normalized,
-                store,
-              };
-            }
-            const plan: WindowPlan =
-              outlineOffsets !== undefined
-                ? {
-                    windows: outlineOffsets.map(({ offset, limit }) => ({ offset, limit })),
-                    warnings: [
-                      ...(target.windows !== undefined && target.windows.length > 0
-                        ? [OUTLINE_IGNORED_WINDOWS_WARNING]
-                        : []),
-                      ...(outlineOffsets.length === 0 ? ["[No symbols found.]"] : []),
-                    ],
-                    omittedAll: outlineOffsets.length === 0,
-                  }
-                : planWindows(target, resolver);
-            const noteMode =
-              spanProvider !== undefined && plan.windows !== undefined && plan.windows.length > 0
-                ? resolveSelectionRangeModeWithSource(cwd, (reason) =>
-                    reportWarning("read-expansion", reason),
-                  )
-                : undefined;
-            const singlePage =
-              requested?.length === 1 && requested[0]?.kind === "offset"
-                ? { offset: requested[0].offset, limit: requested[0].limit }
-                : undefined;
-            const noteWanted =
-              noteMode?.value === "on" &&
-              spanProvider !== undefined &&
-              plan.windows !== undefined &&
-              plan.windows.length > 0;
-            if (noteWanted) {
-              preloaded ??= await loadFileKindAndText(toCwd(target.file, cwd), {
-                ...cap,
-                displayPath: target.file,
-              });
-              if (preloaded.kind === "text") {
-                resolvedText ??= await decodeNormText(target.file, cwd, {
-                  ...(signal !== undefined ? { signal } : {}),
-                  ...cap,
-                  preloadedFile: preloaded,
-                });
-              }
-            }
-            const note =
-              noteWanted && resolvedText !== undefined
-                ? await selectionRangeNote({
-                    file: toCwd(target.file, cwd),
-                    windows: plan.windows,
-                    totalLines: visibleLineTotal(
-                      resolvedText.normalized,
-                      walkLines(resolvedText.normalized).total,
-                    ),
-                    provider: spanProvider,
-                    enabled: true,
-                  })
-                : undefined;
-            if (note?.failure !== undefined && noteMode !== undefined) {
-              recordProviderFailure(
-                {
-                  file: target.file,
-                  mode,
-                  source: note.failure.source,
-                  reason: note.failure.reason,
-                  ...(plan.windows === undefined
-                    ? {}
-                    : {
-                        requested: plan.windows.map((window) => ({
-                          startLine: window.offset,
-                          endLine: window.offset + window.limit - 1,
-                        })),
-                      }),
-                },
-                sessionKeyFor(sessionCtx),
-                noteMode.source,
-              );
-            }
-            const prepared = await prepareFile(target.file, cwd, {
-              ...(signal !== undefined ? { signal } : {}),
-              ...(singlePage !== undefined
-                ? { offset: singlePage.offset, limit: singlePage.limit }
-                : plan.windows !== undefined
-                  ? { windows: plan.windows }
-                  : {}),
-              maxLines: remainingServedLines,
-              ...(plan.windows !== undefined && plan.windows.length > 1 && note !== undefined
-                ? { noteClauses: note.clauses }
-                : {}),
-              ...(mode !== "verbatim" && store !== undefined ? { store } : {}),
-              noPersist: true,
-              render: mode === "verbatim" ? "verbatim" : "served",
-              ...(outlineOffsets !== undefined ? { derivedWindows: true } : {}),
-            });
-            if (prepared.kind === "image") {
-              const imageResult = await readImageViaBuiltin(prepared.absolutePath);
-              return "structuredContent" in imageResult &&
-                imageResult.structuredContent !== undefined
-                ? imageResult
-                : withReadOutput(imageResult);
-            }
-            if (prepared.kind !== "text") throw unsupportedFile(target, prepared);
-            const readWarning = readWarningFor(prepared.endingCounts, cwd);
-            ordered.push({
-              kind: "file",
-              entry: {
-                file: target.file,
+          }
+          const note =
+            wantsNote && resolvedText !== undefined
+              ? await selectionRangeNote({
+                  file: toCwd(request.file, cwd),
+                  windows: plan.windows.windows,
+                  totalLines: visibleLineTotal(
+                    resolvedText.normalized,
+                    walkLines(resolvedText.normalized).total,
+                  ),
+                  provider: spanProvider,
+                  enabled: true,
+                })
+              : undefined;
+          if (note?.failure !== undefined && noteMode !== undefined) {
+            recordProviderFailure(
+              {
+                file: request.file,
                 mode,
-                plan,
-                ...(plan.windows?.length === 1 && note?.clauses[0] !== undefined
-                  ? { noteClause: note.clauses[0] }
-                  : {}),
-                prepared,
-                ...(readWarning !== undefined ? { readWarning } : {}),
-                ...(plan.omittedAll
+                source: note.failure.source,
+                reason: note.failure.reason,
+                ...(plan.windows.windows === undefined
                   ? {}
                   : {
-                      ...(prepared.truncation !== undefined
-                        ? { truncation: prepared.truncation }
-                        : {}),
-                      ...(prepared.nextOffset !== undefined
-                        ? { nextOffset: prepared.nextOffset }
-                        : {}),
+                      requested: plan.windows.windows.map((window) => ({
+                        startLine: window.offset,
+                        endLine: window.offset + window.limit - 1,
+                      })),
                     }),
               },
-            });
-            if (mode !== "verbatim") remainingServedLines -= prepared.lineTotals.split;
+              sessionKeyFor(sessionCtx),
+              noteMode.source,
+            );
           }
+          const page = await prepareReadPage({ request, cwd, plan, note, store, signal });
+          if (page.kind === "image") {
+            const imageResult = await readImageViaBuiltin(page.absolutePath);
+            return "structuredContent" in imageResult && imageResult.structuredContent !== undefined
+              ? imageResult
+              : withReadOutput(imageResult);
+          }
+          ordered.push({ kind: "file", entry: page.entry });
           const results: FileResult[] = ordered.flatMap((outcome) =>
             outcome.kind === "file" ? [outcome.entry] : [],
           );
