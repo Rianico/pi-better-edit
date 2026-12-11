@@ -79,7 +79,10 @@ describe("prepareArguments normalization", () => {
       file: "test.txt",
       edits: [{ anchor_from: "AAA", anchor_to: "BBB", text: "line1\nline2" }],
     };
-    expect(tool.prepareArguments!(args)).toEqual(args);
+    expect(tool.prepareArguments!(args)).toEqual({
+      file: "test.txt",
+      edits: [{ anchor_from: "AAA", anchor_to: "BBB", text: "line1\nline2", range: null }],
+    });
   });
 
   it("keeps canonical items unchanged and fails closed on a null file", () => {
@@ -91,7 +94,7 @@ describe("prepareArguments normalization", () => {
       }),
     ).toEqual({
       file: "test.txt",
-      edits: [{ anchor_from: "AAA", anchor_to: "BBB", text: "x" }],
+      edits: [{ anchor_from: "AAA", anchor_to: "BBB", text: "x", range: null }],
     });
     expect(() =>
       tool.prepareArguments!({

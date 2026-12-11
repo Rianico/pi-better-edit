@@ -82,6 +82,7 @@ describe("edit payload contract", () => {
       "anchor_from",
       "anchor_to",
       "at",
+      "range",
       "text",
       "text_ref",
     ]);
