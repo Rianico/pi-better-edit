@@ -308,6 +308,8 @@ describe("write literal audit via tool_result", () => {
         },
         { cwd, sessionManager: { getSessionId: () => "sess-audit" } },
       );
+      // TODO(#259): assert the shape first, so an absent result reports itself, not an empty join.
+      expect(out?.content).toBeDefined();
       expect(out?.content?.map((c: any) => c.text).join("\n")).toContain(
         "Served-echo check bypassed by literal declaration",
       );
