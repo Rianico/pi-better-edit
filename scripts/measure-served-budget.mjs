@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 /**
- * Re-measurable probe behind the served admission budget in `src/constants.ts`
- * (SERVED_MAX_LINES = 200,000): at the live anchor width it measures the walked per-line
- * anchor array, the spelling memo bounded by HASH_CACHE_MAX_ENTRIES (same cap, holding the
- * SAME string objects — shared references, so entry overhead only), and the fixed bitset.
+ * Re-measurable probe behind the served admission budget (SERVED_MAX_LINES = 200,000) in
+ * `src/constants.ts`: at the live anchor width it measures the walked per-line anchor array
+ * and the fixed bitset. The former spelling-memo budget component is retired (#384), so no
+ * per-identity Map is retained.
  *
  * Width and alphabet are asserted against `src/hashline/alphabet.ts`, so a bump that forgets
  * this probe fails loudly. Methodology: one warmup, double-GC per reading, and a final
- * liveness touch (an untouched structure reads back as freed; that mis-measurement once
- * showed the memo as -6.1 MB). Run by hand with `node --expose-gc`, from the repo root.
+ * liveness touch (an untouched structure reads back as freed). Run by hand with
+ * `node --expose-gc`, from the repo root.
  */
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -43,14 +43,19 @@ function main() {
     `width check: HASH_LEN=${WIDTH}, alphabet=${ALPHA.length} chars (matches src/hashline/alphabet.ts)`,
   );
 
+  const ALPHA_CODES = new Uint8Array(ALPHA.length);
+  for (let i = 0; i < ALPHA.length; i++) ALPHA_CODES[i] = ALPHA.charCodeAt(i);
+
   function spelling(i) {
-    let out = "";
-    let m = i;
-    for (let j = 0; j < WIDTH; j++) {
-      out = ALPHA[m % ALPHA.length] + out;
-      m = Math.floor(m / ALPHA.length);
-    }
-    return out;
+    const base = ALPHA.length;
+    const d0 = ALPHA_CODES[i % base];
+    i = (i / base) | 0;
+    const d1 = ALPHA_CODES[i % base];
+    i = (i / base) | 0;
+    const d2 = ALPHA_CODES[i % base];
+    i = (i / base) | 0;
+    const d3 = ALPHA_CODES[i % base];
+    return String.fromCharCode(d3, d2, d1, d0);
   }
 
   for (let i = 0; i < 20000; i++) spelling(i);
@@ -60,25 +65,18 @@ function main() {
   const walked = Array.from({ length: N }, (_, i) => spelling(i));
   const afterWalked = heapMB();
 
-  const memo = new Map();
-  for (let i = 0; i < N; i++) memo.set(i, walked[i]);
-  const afterMemo = heapMB();
-
   const bitsetMB = (Math.ceil(ALPHA.length ** WIDTH / 32) * 4) / 1048576;
 
   console.log(`walked anchor array (${N}): ${(afterWalked - base).toFixed(1)} MB`);
-  console.log(`spelling memo (${N}, shared refs):  ${(afterMemo - afterWalked).toFixed(1)} MB`);
   console.log(`allocator bitset (fixed):   ${bitsetMB.toFixed(2)} MB`);
   console.log(
-    `marginal total:               ${(afterMemo - base + bitsetMB).toFixed(1)} MB over the loaded text`,
+    `marginal total:               ${(afterWalked - base + bitsetMB).toFixed(1)} MB over the loaded text`,
   );
   console.log(
     `target: ~15 MB (200,000 lines x ~77 B/line pre-paging basis; see SERVED_MAX_LINES in src/constants.ts)`,
   );
 
-  console.log(
-    `(live: ${walked.length} anchors, ${memo.size} memo entries, sample ${walked[12345]})`,
-  );
+  console.log(`(live: ${walked.length} anchors, sample ${walked[12345]})`);
 }
 
 function heapMB() {
