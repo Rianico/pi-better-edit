@@ -44,6 +44,13 @@ export interface HashSnapshotUpsertOptions {
   leases?: {
     sessionKey: string;
     rows: ReadonlyArray<{ position: number; hash: string | null }>;
+    /**
+     * Sparse-grant companion (#395): after the listed rows are upserted, re-stamp every other
+     * active lease on the path with the committed snapshot hash in one UPDATE, so the uniform
+     * lease fast path still selects served coordinates. Set by the edit commit, whose grant lists
+     * the served diff rows instead of the whole file.
+     */
+    refreshRemaining?: boolean;
   };
   /**
    * CAND-3: the served mirror write for the same rows, committed inside the materialization's

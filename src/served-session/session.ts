@@ -59,6 +59,17 @@ interface ServedStmts {
     updatedAt: number,
     grants: LeaseGrant[],
   ) => void;
+  /**
+   * Sparse-grant companion (#395): re-stamp every still-active lease on the path with the snapshot
+   * hash the commit wrote, in ONE UPDATE, so `isUniformLeaseFastPath` keeps selecting served
+   * coordinates for the rows the grant did not touch.
+   */
+  leaseRefreshSnapshotHash: (
+    sessionKey: string,
+    path: string,
+    snapshotHash: string,
+    updatedAt: number,
+  ) => void;
   leaseGet: (sessionKey: string, path: string, anchor: string) => ServedLease | undefined;
   leaseList: (sessionKey: string, path: string) => ServedLease[];
   /** `(anchor, canon_hash)` for every lease on the path — the canon-evidence lookup (#151). */
@@ -265,6 +276,11 @@ function buildStmts(db: DatabaseSync): ServedStmts {
       "AND NOT EXISTS (SELECT 1 FROM line_lineage ll " +
       "WHERE ll.snapshot_id = ? AND ll.line_id = served_leases.line_id)",
   );
+  // Ref: https://github.com/Rianico/pi-better-edit/issues/395
+  const leaseRefreshSnapshotHashStmt = db.prepare(
+    "UPDATE served_leases SET served_snapshot_hash = ?, updated_at = ? " +
+      "WHERE session_id = ? AND file_path = ? AND retired_at IS NULL",
+  );
   const leaseDeleteStmt = db.prepare(
     "DELETE FROM served_leases WHERE session_id = ? AND file_path = ?",
   );
@@ -367,6 +383,11 @@ function buildStmts(db: DatabaseSync): ServedStmts {
           }
           leaseUpsertStatement(db, chunk.length).run(...params);
         }
+      });
+    },
+    leaseRefreshSnapshotHash: (sessionKey, path, snapshotHash, updatedAt) => {
+      withBusyRetry(() => {
+        leaseRefreshSnapshotHashStmt.run(snapshotHash, updatedAt, sessionKey, path);
       });
     },
     leaseGet: (...params) => leaseGetStmt.get(...params) as ServedLease | undefined,
@@ -740,34 +761,42 @@ export function grantLeasesInTransaction(
   path: string,
   rows: ReadonlyArray<{ position: number; hash: string | null }>,
   contentHash: string,
+  options?: { refreshRemaining?: boolean },
 ): void {
   const live = rows.filter((row) => row.hash !== null);
-  if (live.length === 0) return;
+  const refreshRemaining = options?.refreshRemaining === true;
+  if (live.length === 0 && !refreshRemaining) return;
   const stmts = servedStmts(db);
   const snapshot = stmts.snapshotByHash(path, contentHash);
   if (!snapshot) return;
-  // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md
-  const byAnchor = new Map(
-    (live.length <= GRANT_PAGE_MAX
-      ? stmts.lineageForLines(
-          snapshot.snapshot_id,
-          live.map((row) => row.position + 1),
-        )
-      : stmts.lineageAnchorsOf(snapshot.snapshot_id)
-    ).map((entry) => [entry.anchor, entry]),
-  );
-  const grants = new Map<string, LeaseGrant>();
-  for (const row of live) {
-    const lineage = byAnchor.get(row.hash!);
-    if (!lineage) continue;
-    grants.set(row.hash!, {
-      anchor: row.hash!,
-      lineId: lineage.line_id,
-      canonHash: lineage.canon_hash,
-      lineNumber: row.position + 1,
-    });
+  const now = Date.now();
+  if (live.length > 0) {
+    // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md
+    const byAnchor = new Map(
+      (live.length <= GRANT_PAGE_MAX
+        ? stmts.lineageForLines(
+            snapshot.snapshot_id,
+            live.map((row) => row.position + 1),
+          )
+        : stmts.lineageAnchorsOf(snapshot.snapshot_id)
+      ).map((entry) => [entry.anchor, entry]),
+    );
+    const grants = new Map<string, LeaseGrant>();
+    for (const row of live) {
+      const lineage = byAnchor.get(row.hash!);
+      if (!lineage) continue;
+      grants.set(row.hash!, {
+        anchor: row.hash!,
+        lineId: lineage.line_id,
+        canonHash: lineage.canon_hash,
+        lineNumber: row.position + 1,
+      });
+    }
+    stmts.leaseUpsertMany(sessionKey, path, snapshot.snapshot_hash, now, [...grants.values()]);
   }
-  stmts.leaseUpsertMany(sessionKey, path, snapshot.snapshot_hash, Date.now(), [...grants.values()]);
+  if (refreshRemaining) {
+    stmts.leaseRefreshSnapshotHash(sessionKey, path, snapshot.snapshot_hash, now);
+  }
 }
 
 /**
