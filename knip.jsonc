@@ -35,6 +35,8 @@
     // `_/husky.sh` (core.hooksPath=.husky/_), so nothing credits the devDependency.
     "husky",
   ],
+  // scripts/check-tla.mjs spawns `java` to run TLC; a host tool, not a package dependency.
+  "ignoreBinaries": ["java"],
   // The unused export/type surface was pruned to zero in this tranche, so the
   // count is 0 and NOTHING is tolerated: no finding is silenced or class-exempted,
   // and every finding is still counted as an error. The enforced baseline is the
