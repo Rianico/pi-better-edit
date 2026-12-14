@@ -3,7 +3,7 @@
 ## [Unreleased]
 ### Performance Improvements
 
-* **hashline:** materialize anchors directly from a char-code table and drop the per-identity spelling memo, halving the hash-space-exhaustion stress test with byte-identical anchor output. One `String.fromCharCode` over four `Uint8Array` lookups replaces prepend string building, and `hashAt` computes directly instead of paying a Map hit the compute now beats; the `HASH_CACHE_MAX_ENTRIES` bound and its memo are retired. (#384)
+* **hashline:** materialize anchors directly from a char-code table and drop the per-identity spelling memo, halving the hash-space-exhaustion stress test with byte-identical anchor output. One `String.fromCharCode` over four `Uint8Array` lookups replaces prepend string building, and `hashAt` computes directly instead of paying a Map hit the compute now beats; the `HASH_CACHE_MAX_ENTRIES` bound and its memo are retired. (#385)
 
 ## [2.22.3] - 2026-12-09
 
