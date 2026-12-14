@@ -162,6 +162,34 @@ describe("snapshot-store — normalized CAS snapshot get / upsert", () => {
     });
   });
 
+  // Ref: https://github.com/Rianico/pi-better-edit/issues/392
+  it("writes a 1,200-line lineage across three insert chunks in line order", async () => {
+    await withTempHome(async (home) => {
+      const store = await loadHashStore();
+      const count = 1_200;
+      const lines = Array.from({ length: count }, (_, index) => `row ${index + 1}`);
+      const content = lines.join("\n") + "\n";
+      const hashes = lines.map((_, index) => String(index).padStart(4, "0"));
+      put(store, "/chunked.ts", content, hashes);
+
+      const db = openRaw(home);
+      try {
+        const snapshots = snapshotRows(db, "/chunked.ts");
+        expect(snapshots).toHaveLength(1);
+        const lineage = lineageRows(db, "/chunked.ts", snapshots[0]!.snapshot_hash);
+        expect(lineage).toHaveLength(count);
+        expect(lineage.map((row) => row.line_number)).toEqual(
+          Array.from({ length: count }, (_, index) => index + 1),
+        );
+        expect(lineage.map((row) => row.anchor)).toEqual(hashes);
+        expect(lineage[0]!.line_id).toBe(1);
+        expect(lineage.at(-1)!.line_id).toBe(count);
+      } finally {
+        db.close();
+      }
+    });
+  });
+
   it("accepts one cohesive descriptor on both upsert seams", async () => {
     await withTempHome(async (home) => {
       const store = await loadHashStore();

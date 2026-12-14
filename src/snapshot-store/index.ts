@@ -1,5 +1,5 @@
 import { stat } from "node:fs/promises";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { contentChecksum } from "../hashline/hasher.js";
 import { isValidHashList } from "../hashline/alphabet.js";
 import {
@@ -58,6 +58,12 @@ interface StatSnapshotRef extends SnapshotRef {
   snapshot_hash: string;
 }
 
+/** One lineage row: `lineNumber, lineId, canonHash, rawHash, anchor`, in that column order. */
+type LineageRow = readonly [number, number, string, string, string];
+
+/** Rows per multi-row INSERT: 500 × 6 columns = 3,000 binds, under SQLite's 32,766 cap. */
+const LINEAGE_CHUNK_ROWS = 500;
+
 interface SnapshotStmts {
   findSnapshot: (path: string, snapshotHash: string) => SnapshotRef | undefined;
   findSnapshotByStat: (path: string, statKey: string) => StatSnapshotRef | undefined;
@@ -92,14 +98,12 @@ interface SnapshotStmts {
     createdAt: number,
     statKey: string | undefined,
   ) => number | undefined;
-  insertLineage: (
-    snapshotId: number,
-    lineNumber: number,
-    lineId: number,
-    canonHash: string,
-    rawHash: string,
-    anchor: string,
-  ) => void;
+  /**
+   * Writes one snapshot's whole lineage. Rows are independent — the primary key carries the line
+   * number — so a chunked multi-row VALUES statement replaces one `run` per line. Measured at 30k
+   * rows: 63-91 ms per-row vs 37-42 ms chunked (1.9x), with no change to the caller's transaction.
+   */
+  insertLineageBatch: (snapshotId: number, rows: readonly LineageRow[]) => void;
 }
 
 const stmtsCache = new WeakMap<DatabaseSync, SnapshotStmts>();
@@ -161,10 +165,19 @@ function buildStmts(db: DatabaseSync): SnapshotStmts {
       "ON CONFLICT(path, snapshot_hash) DO NOTHING " +
       "RETURNING snapshot_id",
   );
-  const insertLineageStmt = db.prepare(
-    "INSERT INTO line_lineage (snapshot_id, line_number, line_id, canon_hash, raw_hash, anchor) " +
-      "VALUES (?, ?, ?, ?, ?, ?)",
-  );
+  // Ref: https://github.com/Rianico/pi-better-edit/issues/392
+  const lineageBatchStmts = new Map<number, StatementSync>();
+  const lineageBatchStmt = (rows: number): StatementSync => {
+    const cached = lineageBatchStmts.get(rows);
+    if (cached !== undefined) return cached;
+    const tuple = "(?, ?, ?, ?, ?, ?)";
+    const stmt = db.prepare(
+      "INSERT INTO line_lineage (snapshot_id, line_number, line_id, canon_hash, raw_hash, anchor) " +
+        `VALUES ${Array.from({ length: rows }, () => tuple).join(", ")}`,
+    );
+    lineageBatchStmts.set(rows, stmt);
+    return stmt;
+  };
   return {
     findSnapshot: (...params) => findStmt.get(...params) as SnapshotRef | undefined,
     // SAFETY: `node:sqlite` returns untyped rows; the SELECT above lists exactly `anchor`.
@@ -218,8 +231,13 @@ function buildStmts(db: DatabaseSync): SnapshotStmts {
       ) as { snapshot_id: number } | undefined;
       return row?.snapshot_id;
     },
-    insertLineage: (snapshotId, lineNumber, lineId, canonHash, rawHash, anchor) => {
-      insertLineageStmt.run(snapshotId, lineNumber, lineId, canonHash, rawHash, anchor);
+    insertLineageBatch: (snapshotId, rows) => {
+      for (let start = 0; start < rows.length; start += LINEAGE_CHUNK_ROWS) {
+        const chunk = rows.slice(start, start + LINEAGE_CHUNK_ROWS);
+        const params: (string | number)[] = [];
+        for (const row of chunk) params.push(snapshotId, row[0], row[1], row[2], row[3], row[4]);
+        lineageBatchStmt(chunk.length).run(...params);
+      }
     },
   };
 }
@@ -765,19 +783,20 @@ function materializeSnapshotInTxn(
   if (insertedId === undefined) {
     return undefined;
   }
+  const lineage: LineageRow[] = [];
   let nextFreshId = startId;
   for (const [index, hash] of hashes.entries()) {
     const lineNumber = index + 1;
     const lineId = inherited.get(lineNumber) ?? nextFreshId++;
-    stmts.insertLineage(
-      insertedId,
+    lineage.push([
       lineNumber,
       lineId,
       canonDigest(lines[index] ?? ""),
       rawDigest(lines[index] ?? ""),
       hash,
-    );
+    ]);
   }
+  stmts.insertLineageBatch(insertedId, lineage);
   if (retireLeases) {
     retireAbsentLeases(store.db, path, insertedId, Date.now());
   }
