@@ -7,17 +7,29 @@ wrongly. This document is the method this repo uses to change them, and the prin
 It is written for an agent. Every rule below is stated with the evidence that established it, because a rule without its reason
 becomes folklore the first time it is inconvenient.
 
+## Premise
+
+**There is no prior to lean on, and where a name shadows a built-in the prior is wrong.** These tools are absent from
+training data. `read` and `edit` also shadow built-in names, so the model arrives with `{ path, offset, limit }` and
+`{ path, oldText, newText }`. That is the exact wrong call, emitted with confidence.
+
+§3's probe is the evidence. `edit` came out right 11 times in 11. The other three tools came out wrong 3 times in 3,
+because no surface named their parameters. A surface that introduces a tool without teaching its call has taught nothing.
+
+So every surface answers one question. Can a zero-prior reader emit the right tool and the right call from this text alone?
+Principle 12 states the rule.
+
 ---
 
 ## 1 · Map the surfaces before you touch anything
 
 A tool may present **three surfaces** to a model, and they have different lifespans:
 
-| surface | when it is read | budget |
-|---|---|---|
-| **description** | every turn, always loaded | expensive — `edit`'s is capped under 800 chars by a test |
-| **guidelines** | a conditional reminder block | cheap — no cap |
-| **snippet** | compact listings | must stand alone if it can be shown alone |
+| surface | when it is read | budget | job |
+|---|---|---|---|
+| **description** | every turn, always loaded | expensive — `edit`'s is capped under 800 chars by a test | carries the contract |
+| **guidelines** | a conditional reminder block | cheap — no cap | carries the workflow |
+| **snippet** | compact listings | must stand alone if it can be shown alone | one canonical call |
 
 **Find the source of truth for each.** In this repo there are two architectures and they are not interchangeable:
 
@@ -222,3 +234,13 @@ arrives with more authority.
 exists to escape one refusal and must not be taught where no refusal is present (ADR-0021 §6). A "helpful" guideline that
 taught it passed every gate, so the constraint needs a pin. This is the inverse of principle 6 — the refusal may carry the
 remedy, and the prose may not.
+
+**12 · Teach the call, not the concept.** Every surface must let a zero-prior reader emit the right tool and the right call
+from that text alone. Name the tool. Name its parameters verbatim. Show one canonical call. Place the recovery step beside
+the refusal it answers. The premise at the top of this document says why, and §3's probe is the evidence: `edit` came out
+right 11 times in 11 and the other three tools 0 times in 3, because no surface named their parameters.
+
+Three principles constrain this one. **6** makes the refusal part of the prompt, so the recovery step belongs in the
+refusal that can teach it. **9** caps the always-loaded description, so the canonical call is one call and never a
+catalogue. **11** forbids teaching a refusal-only remedy outside its refusal, so naming a parameter is not licence to name
+the escape hatch.
