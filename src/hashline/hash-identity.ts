@@ -106,6 +106,23 @@ export const HASH_SPACE_EXHAUSTED_PAYLOAD = {
   limit: USABLE_HASH_SPACE,
 } as const;
 
+/**
+ * The allocation bitset and its set-bit count travel together (issue #389): `HashIdentity#setBit`
+ * is the only writer, so the count cannot drift from the bits it counts. A full space then
+ * answers `E_LARGE_FILE` in constant time instead of sweeping all 14,776,336 bits. Both are
+ * per call, matching the bitset lifetime, and both start with the reserved all-digit band.
+ */
+interface UsedBits {
+  readonly bits: Uint32Array;
+  count: number;
+}
+
+function newUsedBits(): UsedBits {
+  const bits = new Uint32Array(BITSET_WORDS);
+  bits.set(RESERVED_BITS);
+  return { bits, count: RESERVED_HASH_SPELLINGS };
+}
+
 export const HASH_PROBE_STRIDE = ALPHA.length ** 2 + ALPHA.length + 1;
 
 /**
@@ -272,26 +289,33 @@ export class HashIdentity {
     return this.idxToHash(idx);
   }
 
-  private getBit(bits: Uint32Array, idx: number): boolean {
-    return ((bits[idx >>> 5] >>> (idx & 31)) & 1) !== 0;
+  private getBit(used: UsedBits, idx: number): boolean {
+    return ((used.bits[idx >>> 5] >>> (idx & 31)) & 1) !== 0;
   }
 
-  private setBit(bits: Uint32Array, idx: number): void {
-    bits[idx >>> 5] |= 1 << (idx & 31);
+  private setBit(used: UsedBits, idx: number): void {
+    const word = idx >>> 5;
+    const mask = 1 << (idx & 31);
+    if ((used.bits[word] & mask) !== 0) return;
+    used.bits[word] |= mask;
+    used.count++;
   }
 
-  private nextZeroBit(bits: Uint32Array, start: number): number {
+  private nextZeroBit(used: UsedBits, start: number): number {
     const totalBits = HASH_SPACE;
+    if (used.count === totalBits) {
+      throw new DomainError("E_LARGE_FILE", HASH_SPACE_EXHAUSTED_PAYLOAD);
+    }
     let idx = start % totalBits;
     for (let i = 0; i < totalBits; i++) {
-      if (!this.getBit(bits, idx)) return idx;
+      if (!this.getBit(used, idx)) return idx;
       idx += HASH_PROBE_STRIDE;
       if (idx >= totalBits) idx -= totalBits;
     }
     throw new DomainError("E_LARGE_FILE", HASH_SPACE_EXHAUSTED_PAYLOAD);
   }
 
-  private assignHash(used: Uint32Array, baseIdx: number, hint: { value: number }): string {
+  private assignHash(used: UsedBits, baseIdx: number, hint: { value: number }): string {
     if (!this.getBit(used, baseIdx)) {
       this.setBit(used, baseIdx);
       hint.value = baseIdx + HASH_PROBE_STRIDE;
@@ -318,8 +342,7 @@ export class HashIdentity {
     blockedHashes?: ReadonlySet<string>,
     pathSeed?: number,
   ): (line: string) => string {
-    const used = new Uint32Array(BITSET_WORDS);
-    used.set(RESERVED_BITS);
+    const used = newUsedBits();
     const hint = { value: 0 };
     if (blockedHashes) {
       for (const h of blockedHashes) this.markHashUsed(h, used, hint);
@@ -337,6 +360,7 @@ export class HashIdentity {
     for (const line of splitLines(content)) hashes.push(assign(line));
     return hashes;
   }
+
   private fileScopedHashes(
     content: string,
     pathSeed: number,
@@ -344,8 +368,7 @@ export class HashIdentity {
   ): string[] {
     const lines = splitLines(content);
     const hashes = Array.from<string>({ length: lines.length });
-    const used = new Uint32Array(BITSET_WORDS);
-    used.set(RESERVED_BITS);
+    const used = newUsedBits();
     const hint = { value: 0 };
     if (blockedHashes) {
       for (const h of blockedHashes) this.markHashUsed(h, used, hint);
@@ -405,8 +428,7 @@ export class HashIdentity {
       else seenCanons.add(row.canonHash);
     }
 
-    const used = new Uint32Array(BITSET_WORDS);
-    used.set(RESERVED_BITS);
+    const used = newUsedBits();
     const hint = { value: 0 };
     const retiredCandidates: string[] = [];
     for (const row of latest) {
@@ -447,7 +469,7 @@ export class HashIdentity {
     }
   }
 
-  private buildOldHashIndex(oldHashes: string[], used: Uint32Array): Map<string, number> {
+  private buildOldHashIndex(oldHashes: string[], used: UsedBits): Map<string, number> {
     const oldHashIndex = new Map<string, number>();
     for (let i = 0; i < oldHashes.length; i++) {
       const hash = oldHashes[i]!;
@@ -510,7 +532,7 @@ export class HashIdentity {
     }
     return newByContent;
   }
-  private markHashUsed(hash: string, used: Uint32Array, hint: { value: number }): void {
+  private markHashUsed(hash: string, used: UsedBits, hint: { value: number }): void {
     const idx = hashToIndex(hash);
     if (idx < 0) return;
     this.setBit(used, idx);
@@ -521,7 +543,7 @@ export class HashIdentity {
     oldLines: string[],
     newByContent: Map<string, number[]>,
     newHashes: string[],
-    used: Uint32Array,
+    used: UsedBits,
     hint: { value: number },
     spanEnd: number,
     shiftAfterSpan: number,
@@ -541,7 +563,7 @@ export class HashIdentity {
   private allocateFreshHashes(
     newLines: string[],
     newHashes: string[],
-    used: Uint32Array,
+    used: UsedBits,
     hint: { value: number },
     pathSeed: number,
   ): void {
@@ -564,8 +586,7 @@ export class HashIdentity {
     const newLines = splitLines(newContent);
     const newHashes: string[] = [];
     newHashes.length = newLines.length;
-    const used = new Uint32Array(BITSET_WORDS);
-    used.set(RESERVED_BITS);
+    const used = newUsedBits();
     const hint = { value: 0 };
     const removed = removedHashes ?? new Set<string>();
     const oldHashIndex = this.buildOldHashIndex(oldHashes, used);
