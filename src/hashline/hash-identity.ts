@@ -1,7 +1,6 @@
 import { isAbsolute, resolve } from "node:path";
 import { splitLines } from "../utils.js";
 import { DomainError } from "../domain-errors.js";
-import { SERVED_MAX_LINES } from "../constants.js";
 import type {
   HashSnapshotIO,
   HashSnapshotUpsertOptions,
@@ -230,37 +229,47 @@ export function fileBaseIndex(line: string, pathSeed: number): number {
   return (xxh32(line, pathSeed) >>> 0) % HASH_SPACE;
 }
 /**
- * Cache bound for `hashCache`: the served admission budget (`SERVED_MAX_LINES`), so a product
- * materialization never clears it in-budget and it sits ~40x below V8's smallest per-Map cap
- * (~2^23 on Node 24.0.0). Unbounded it would take one entry per allocated anchor (~14.77M on
- * the exhaustion path at HASH_LEN=4, ~916M allocatable at HASH_LEN=5), so a RangeError would
- * pre-empt E_LARGE_FILE. Eviction is clear-on-full (amortized O(1); FIFO via `keys().next()`
- * measured ~1400x slower, `scripts/bench-evict.mjs`) and behaviour-preserving: `idxToHash` is
- * pure. `buildNewByContent` stays uncleared — per-call pairing state bounded by the input.
+ * Char-code table for `idxToHash` (#384): one anchor is four lookups plus a single
+ * `String.fromCharCode` call, measured 7x faster than prepend string building over 50k anchors.
+ * `idxToHash` stays pure, so this changes cost only, never the derived spelling. The two module-load
+ * guards keep a width or alphabet bump from silently deriving wrong anchors.
  */
-export const HASH_CACHE_MAX_ENTRIES = SERVED_MAX_LINES;
+if (HASH_LEN !== 4) {
+  throw new DomainError("E_INTERNAL_INVARIANT", {
+    message: `Anchor materialization hardcodes four digits; HASH_LEN is ${HASH_LEN}.`,
+  });
+}
+const ALPHA_CODES = new Uint8Array(ALPHA.length);
+for (let i = 0; i < ALPHA.length; i++) {
+  const code = ALPHA.charCodeAt(i);
+  if (code > 0xff) {
+    throw new DomainError("E_INTERNAL_INVARIANT", {
+      message: `Anchor materialization packs char codes into a Uint8Array; ALPHA[${i}] is above U+00FF.`,
+    });
+  }
+  ALPHA_CODES[i] = code;
+}
 export class HashIdentity {
-  private hashCache = new Map<number, string>();
-
   private idxToHash(idx: number): string {
-    let out = "";
-    for (let j = 0; j < HASH_LEN; j++) {
-      out = ALPHA[idx % ALPHA.length]! + out;
-      idx = Math.floor(idx / ALPHA.length);
-    }
-    return out;
+    const base = ALPHA.length;
+    const d0 = ALPHA_CODES[idx % base];
+    idx = (idx / base) | 0;
+    const d1 = ALPHA_CODES[idx % base];
+    idx = (idx / base) | 0;
+    const d2 = ALPHA_CODES[idx % base];
+    idx = (idx / base) | 0;
+    const d3 = ALPHA_CODES[idx % base];
+    return String.fromCharCode(d3, d2, d1, d0);
   }
 
+  /**
+   * Direct materialization, no memo (#384): the char-code table makes one anchor ~12 ns, cheaper
+   * than the Map hit (~24 ns) it would avoid, and the memo was pure overhead on the exhaustion
+   * path (every allocation a miss, plus a clear per 200k entries). The former
+   * `HASH_CACHE_MAX_ENTRIES` bound is retired with it; `idxToHash` is pure, so output is unchanged.
+   */
   private hashAt(idx: number): string {
-    let hash = this.hashCache.get(idx);
-    if (hash === undefined) {
-      hash = this.idxToHash(idx);
-      if (this.hashCache.size >= HASH_CACHE_MAX_ENTRIES) {
-        this.hashCache.clear();
-      }
-      this.hashCache.set(idx, hash);
-    }
-    return hash;
+    return this.idxToHash(idx);
   }
 
   private getBit(bits: Uint32Array, idx: number): boolean {
