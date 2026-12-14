@@ -231,10 +231,24 @@ export function fileBaseIndex(line: string, pathSeed: number): number {
 /**
  * Char-code table for `idxToHash` (#384): one anchor is four lookups plus a single
  * `String.fromCharCode` call, measured 7x faster than prepend string building over 50k anchors.
- * `idxToHash` stays pure, so this changes cost only, never the derived spelling.
+ * `idxToHash` stays pure, so this changes cost only, never the derived spelling. The two module-load
+ * guards keep a width or alphabet bump from silently deriving wrong anchors.
  */
+if (HASH_LEN !== 4) {
+  throw new DomainError("E_INTERNAL_INVARIANT", {
+    message: `Anchor materialization hardcodes four digits; HASH_LEN is ${HASH_LEN}.`,
+  });
+}
 const ALPHA_CODES = new Uint8Array(ALPHA.length);
-for (let i = 0; i < ALPHA.length; i++) ALPHA_CODES[i] = ALPHA.charCodeAt(i);
+for (let i = 0; i < ALPHA.length; i++) {
+  const code = ALPHA.charCodeAt(i);
+  if (code > 0xff) {
+    throw new DomainError("E_INTERNAL_INVARIANT", {
+      message: `Anchor materialization packs char codes into a Uint8Array; ALPHA[${i}] is above U+00FF.`,
+    });
+  }
+  ALPHA_CODES[i] = code;
+}
 export class HashIdentity {
   private idxToHash(idx: number): string {
     const base = ALPHA.length;
