@@ -5,6 +5,7 @@
 
 * **hashline:** count occupied bits at the `setBit` seam so a full hash space answers `E_LARGE_FILE` in constant time — an entry check replaces the 14,776,336-step exhaustion sweep — while allocation order and every anchor stay byte-identical. The count rides with the per-call bitset and is seeded once with the reserved all-digit band, so the counter and the bits can never disagree. (#393)
 * **hashline:** materialize anchors directly from a char-code table and drop the per-identity spelling memo, halving the hash-space-exhaustion stress test with byte-identical anchor output. One `String.fromCharCode` over four `Uint8Array` lookups replaces prepend string building, and `hashAt` computes directly instead of paying a Map hit the compute now beats; the `HASH_CACHE_MAX_ENTRIES` bound and its memo are retired. (#385)
+* **store:** write a snapshot's lineage in 500-row multi-row `INSERT` chunks instead of one prepared statement per line, cutting the lineage write of a 30k-line edit from 65-91 ms to 40-60 ms. Line order, the caller's transaction and the returned snapshot id are unchanged. (#394)
 
 ## [2.22.3] - 2026-12-09
 
