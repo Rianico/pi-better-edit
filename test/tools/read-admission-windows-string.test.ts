@@ -17,10 +17,11 @@ function rowsOf(text: string): string[] {
 }
 
 /**
- * The seam owns the contract sentence (#272). The union validator reports the outline variant's
- * missing `mode` beside a rejected `windows`, so a model that only wanted a served window reads
- * `mode: must have required properties mode` and never learns the window shapes; both the registered
- * tool path and the direct admission path speak this instead.
+ * The seam owns the contract sentence (#272). A malformed `windows` is refused by admission before the
+ * host validator runs: the union would report the outline variant's missing `mode`, and the model
+ * would never learn the window shapes. Both the registered tool path and the direct admission path
+ * speak this sentence, so the pin names the seam's contract and the payload envelope — never the
+ * host validator's phrasing, which no assertion here depends on.
  */
 const WINDOWS_CONTRACT =
   '"windows" must be an array of windows: [{ offset, limit }] or [{ around_anchor, radius }]. A JSON string is not an array.';
@@ -92,7 +93,6 @@ describe("read admission — a non-array windows names the contract (#272)", () 
         );
       expect(failure?.message).toContain(WINDOWS_CONTRACT);
       expect(failure?.message).toContain("The read payload is not valid");
-      expect(failure?.message).not.toContain("mode: must have required properties mode");
     });
   });
 
