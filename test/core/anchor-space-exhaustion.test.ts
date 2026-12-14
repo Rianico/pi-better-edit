@@ -6,7 +6,7 @@
  */
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { ALPHA } from "../../src/hashline/alphabet.js";
 import {
   DIGIT_ANCHOR_RE,
@@ -17,7 +17,12 @@ import {
   USABLE_HASH_SPACE,
   contentOnlyHashes,
 } from "../../src/hashline/hash-identity.js";
+import { initHasher } from "../../src/hashline/hasher.js";
 import { DomainError } from "../../src/domain-errors.js";
+
+beforeAll(async () => {
+  await initHasher();
+});
 
 interface Used {
   bits: Uint32Array;
@@ -47,6 +52,52 @@ function occupiedExcept(freeIndex: number): Used {
   const bits = new Uint32Array(WORDS).fill(0xff_ff_ff_ff);
   bits[freeIndex >>> 5]! &= ~(1 << (freeIndex & 31));
   return { bits, count: HASH_SPACE - 1 };
+}
+
+function stripComments(code: string): string {
+  let out = "";
+  let i = 0;
+  let quote: string | null = null;
+  let blanking = false;
+  while (i < code.length) {
+    const ch = code[i]!;
+    const next = code[i + 1] ?? "";
+    if (quote !== null) {
+      if (blanking) out += ch === "\n" ? "\n" : " ";
+      else out += ch;
+      if (ch === "\\") {
+        out += blanking ? " " : next;
+        i += 2;
+        continue;
+      }
+      if (ch === quote) {
+        quote = null;
+        blanking = false;
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch;
+      blanking = ch === "`";
+      out += blanking ? '"' : ch;
+      i += 1;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      const end = code.indexOf("*/", i + 2);
+      i = end === -1 ? code.length : end + 2;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      const end = code.indexOf("\n", i + 2);
+      i = end === -1 ? code.length : end;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
 }
 
 describe("hash-space boundary (#389)", () => {
@@ -84,7 +135,7 @@ describe("hash-space boundary (#389)", () => {
   });
 
   it("seeds occupancy at one factory and four per-call sites, and writes bits in one place", () => {
-    const source = readFileSync("src/hashline/hash-identity.ts", "utf-8");
+    const source = stripComments(readFileSync("src/hashline/hash-identity.ts", "utf-8"));
     expect(source.match(/\.set\(RESERVED_BITS\)/g)).toHaveLength(1);
     expect(source.match(/const used = newUsedBits\(\)/g)).toHaveLength(4);
     expect(source.match(/\.bits\[[^\]]*\] \|=/g)).toHaveLength(1);
