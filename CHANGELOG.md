@@ -3,7 +3,7 @@
 ## [Unreleased]
 ### Performance Improvements
 
-* **hashline:** count occupied bits at the `setBit` seam so a full hash space answers `E_LARGE_FILE` in constant time — an entry check replaces the 14,776,336-step exhaustion sweep — while allocation order and every anchor stay byte-identical. The count rides with the per-call bitset and is seeded once with the reserved all-digit band, so the counter and the bits can never disagree.
+* **hashline:** count occupied bits at the `setBit` seam so a full hash space answers `E_LARGE_FILE` in constant time — an entry check replaces the 14,776,336-step exhaustion sweep — while allocation order and every anchor stay byte-identical. The count rides with the per-call bitset and is seeded once with the reserved all-digit band, so the counter and the bits can never disagree. (#393)
 * **hashline:** materialize anchors directly from a char-code table and drop the per-identity spelling memo, halving the hash-space-exhaustion stress test with byte-identical anchor output. One `String.fromCharCode` over four `Uint8Array` lookups replaces prepend string building, and `hashAt` computes directly instead of paying a Map hit the compute now beats; the `HASH_CACHE_MAX_ENTRIES` bound and its memo are retired. (#385)
 
 ## [2.22.3] - 2026-12-09
