@@ -25,6 +25,7 @@ This directory houses the formal engineering specifications for `pi-better-edit`
 | **[`stale-identity-reject-and-serve.md`](stale-identity-reject-and-serve.md)** | **ANALYSIS RECORD** | Detailed analysis and rationale for the Revision 25 stale identity rejection and recovery payload (normative text lives in `content-addressed-line-identity-mvcc.md` §9). Linked by [ADR-0018](../.archive_adrs/0018-region-scoped-rejection-serves.md) and [ADR-0020](../.archive_adrs/0020-unverified-range-replaces-unserved-range-boundary-rule-for-retired-identities.md). |
 | **[`mvcc-session-failure-handoff.md`](mvcc-session-failure-handoff.md)** | **TRIAGE RECORD** | Triage findings and failure handoff analysis for the Revision 25 patch (non-normative). Linked by [ADR-0018](../.archive_adrs/0018-region-scoped-rejection-serves.md) and [ADR-0020](../.archive_adrs/0020-unverified-range-replaces-unserved-range-boundary-rule-for-retired-identities.md). |
 | **[`invisible-codepoint-disclosure.md`](invisible-codepoint-disclosure.md)** | **ACTIVE** | Retirement record for the served-rows notice: the classifier layer stays as the edit-path disclosure foundation. Cited by `src/file-content/invisible.ts`.
+| **[`latency-architecture-review.md`](latency-architecture-review.md)** | **ANALYSIS RECORD** | Measured latency attribution of the large-file edit path and the model-checked simplification candidates. Backed by `formal/LineIdentityMVCC.tla`. Issues #392, #395, #396. |
 
 ---
 
