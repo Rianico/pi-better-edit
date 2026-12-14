@@ -434,6 +434,7 @@ export function upsertSnapshot(
 interface LeaseGrant {
   sessionKey: string;
   rows: ReadonlyArray<{ position: number; hash: string | null }>;
+  refreshRemaining?: boolean;
 }
 
 /**
@@ -698,7 +699,14 @@ function grantMaterializedLeases(
   snapshotHash: string,
 ): void {
   if (!leases) return;
-  grantLeasesInTransaction(db, leases.sessionKey, path, leases.rows, snapshotHash);
+  grantLeasesInTransaction(
+    db,
+    leases.sessionKey,
+    path,
+    leases.rows,
+    snapshotHash,
+    leases.refreshRemaining === true ? { refreshRemaining: true } : undefined,
+  );
 }
 
 // Ref: docs/.archive_adrs/0017-lru-vacuum-supersedes-epoch-concurrency.md

@@ -58,7 +58,7 @@ async function handleEdit(
         sessionKey: deps.sessionKeyFor(ctx),
         path: resolvedPath,
         servedRows: entry.servedRows,
-        contentHash: entry.contentHash,
+        // Ref: https://github.com/Rianico/pi-better-edit/issues/395 — materialization granted the leases; mirror-only.
         spans:
           entry.resultLineCount !== undefined && entry.resultLineCount > 0
             ? { kind: "page", lineCount: entry.resultLineCount }
@@ -94,7 +94,7 @@ async function handleEdit(
         sessionKey: deps.sessionKeyFor(ctx),
         path: resolvedPath,
         servedRows,
-        contentHash: details.contentHash ?? "",
+        // Ref: https://github.com/Rianico/pi-better-edit/issues/395 — materialization granted the leases; mirror-only.
         spans:
           details.resultLineCount !== undefined && details.resultLineCount > 0
             ? { kind: "page", lineCount: details.resultLineCount }

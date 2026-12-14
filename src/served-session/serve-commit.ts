@@ -27,7 +27,11 @@ type ServeRecorder = (input: {
   sessionKey: string;
   path: string;
   servedRows: ServedRow[];
-  contentHash: string;
+  /**
+   * Absent for an edit or undo commit: the materialization transaction already granted those
+   * leases (sparsely, #395), so the serve record is mirror-only.
+   */
+  contentHash?: string;
   resultLineCount?: number;
   firstChangedLine?: number;
   lastChangedLine?: number;
@@ -36,7 +40,7 @@ type ServeRecorder = (input: {
 interface ServeCommitInput {
   sessionKey: string;
   path: string;
-  contentHash: string;
+  contentHash?: string;
   servedRows: ServedRow[];
   spans: ServeSpanPolicy;
   source: ServedSpanNotification["source"];
@@ -48,7 +52,7 @@ interface ServeCommitInput {
 
 export const recordDiffServes: ServeRecorder = async (input) => {
   await createSessionHandle(input.sessionKey, input.path).recordDiff(input.servedRows, {
-    contentHash: input.contentHash,
+    ...(input.contentHash !== undefined ? { contentHash: input.contentHash } : {}),
     ...(input.resultLineCount !== undefined ? { resultLineCount: input.resultLineCount } : {}),
     ...(input.firstChangedLine !== undefined ? { firstChangedLine: input.firstChangedLine } : {}),
     ...(input.lastChangedLine !== undefined ? { lastChangedLine: input.lastChangedLine } : {}),
@@ -61,7 +65,7 @@ async function recordServe(input: ServeCommitInput): Promise<void> {
       sessionKey: input.sessionKey,
       path: input.path,
       servedRows: input.servedRows,
-      contentHash: input.contentHash,
+      ...(input.contentHash !== undefined ? { contentHash: input.contentHash } : {}),
       ...(input.record.resultLineCount !== undefined
         ? { resultLineCount: input.record.resultLineCount }
         : {}),

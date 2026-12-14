@@ -99,6 +99,8 @@ export interface ProcessedEditFile {
   totalAddedLines: number;
   totalRemovedLines: number;
   driftNotice: string | undefined;
+  /** Rows the drift notice showed this edit; the commit leases them alongside the diff rows. */
+  driftServedRows: ServedRow[];
   /**
    * Union of the call's edited intervals. A lone insertion publishes the zero-width inverted
    * form (`startLine = point + 1 > endLine = point`, the ticket-01 drift contract): do NOT

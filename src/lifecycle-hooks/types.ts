@@ -43,8 +43,11 @@ type RecordDiffServes = (input: {
   sessionKey: string;
   path: string;
   servedRows: ServedRow[];
-  /** Committed `file_snapshots.snapshot_hash` of the content served; binds the leases granted. */
-  contentHash: string;
+  /**
+   * Committed `file_snapshots.snapshot_hash` of the content served; binds the leases granted.
+   * Absent when the materialization transaction already granted them (#395) — mirror-only.
+   */
+  contentHash?: string;
   resultLineCount?: number;
   firstChangedLine?: number;
   lastChangedLine?: number;

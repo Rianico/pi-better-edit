@@ -348,7 +348,12 @@ async function finishCommittedFile(
       },
       {
         retireLeases: true,
-        leases: { sessionKey, rows: denseRows },
+        // Ref: https://github.com/Rianico/pi-better-edit/issues/395 — lease the served diff rows and drift-notice rows; remaining active leases are re-stamped in one UPDATE, and the served mirror stays dense.
+        leases: {
+          sessionKey,
+          rows: [...diffInfo.servedRows, ...file.driftServedRows],
+          refreshRemaining: true,
+        },
         servedMirror: {
           sessionKey,
           rows: denseRows,
