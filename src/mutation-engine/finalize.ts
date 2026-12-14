@@ -16,7 +16,7 @@ import {
 } from "../eol-config.js";
 import type { HashStore } from "../hash-store.js";
 import { lineHashes } from "../hashline/hash-identity.js";
-import type { ResolvedRange } from "../served-session/serve-render.js";
+import type { ResolvedRange, ServedRow } from "../served-session/serve-render.js";
 import { getSnapshot, snapshotHashFor, snapshotIOFor } from "../snapshot-store";
 import type { SpanMode } from "../span-mode-config.js";
 import { splitLines } from "../utils.js";
@@ -100,10 +100,11 @@ export async function finalizeMutation(input: FinalizeInput): Promise<ProcessedE
   const resultLineIds = isPreview ? [] : currentIds;
 
   let driftNotice: string | undefined;
+  let driftServedRows: ServedRow[] = [];
   if (!isPreview && state.union.startLine !== Infinity) {
     const resultLines = splitLines(result);
     try {
-      driftNotice = await scanDrift({
+      const drift = await scanDrift({
         sessionKey,
         served,
         resultHashes,
@@ -112,6 +113,10 @@ export async function finalizeMutation(input: FinalizeInput): Promise<ProcessedE
         intervals: state.editedIntervals,
         path: absolutePath,
       });
+      if (drift !== undefined) {
+        driftNotice = drift.text;
+        driftServedRows = drift.rows;
+      }
     } catch (error) {
       reportDiagnostic("mutation-engine", "Failed to compute drift notice:", error);
     }
@@ -145,6 +150,7 @@ export async function finalizeMutation(input: FinalizeInput): Promise<ProcessedE
     totalAddedLines: state.totalAddedLines,
     totalRemovedLines: state.totalRemovedLines,
     driftNotice,
+    driftServedRows,
     range: unionRange,
     editedIntervals: state.editedIntervals,
     literalDeclarations: state.literalDeclarations,

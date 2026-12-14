@@ -342,6 +342,12 @@ export function computeDrift(input: ComputeDriftInput): DriftNoticeResult | unde
   };
 }
 
+export interface DriftScan {
+  text: string;
+  /** The rows this notice showed, in file order; the commit leases them so they stay editable. */
+  rows: ServedRow[];
+}
+
 export async function scanDrift(input: {
   sessionKey: string;
   served: (string | null)[];
@@ -352,7 +358,7 @@ export async function scanDrift(input: {
   range?: ResolvedRange;
   intervals?: ResolvedRange[];
   path: string;
-}): Promise<string | undefined> {
+}): Promise<DriftScan | undefined> {
   const handle = createSessionHandle(input.sessionKey, input.path);
   const reported = await handle.driftReported();
   const servedCanonDigests = await handle.loadCanonDigests().catch(() => [] as (string | null)[]);
@@ -366,15 +372,12 @@ export async function scanDrift(input: {
     ...(input.range ? { range: input.range } : {}),
   };
   const result = computeDrift(driftInput);
-  if (!result || result.allAlreadyReported) return result?.text;
-  await handle.recordTruncated(
-    result.rows.map((row) => ({ position: row.position, hash: row.hash })),
-    input.resultLines.length,
-    undefined,
-    input.contentHash,
-  );
+  if (!result || result.allAlreadyReported)
+    return result ? { text: result.text, rows: [] } : undefined;
+  const rows = result.rows.map((row) => ({ position: row.position, hash: row.hash }));
+  await handle.recordTruncated(rows, input.resultLines.length, undefined, input.contentHash);
   await handle.markDriftReported(
     result.rows.filter((row) => row.drifted).map((row) => driftEpisodeKey(row.position)),
   );
-  return result.text;
+  return { text: result.text, rows };
 }
