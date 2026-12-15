@@ -349,6 +349,7 @@ function alpha() {
     });
   });
 
+  // Ref: https://github.com/Rianico/pi-better-edit/issues/391 — probe L alone 512-532ms idle (3 runs, no coverage); 10-run coverage max 1668ms; ceiling 10s = 18.8× alone, 6.0× coverage max.
   it("probe L: large file 30k lines with exterior insert auto-rebases via scaled budget", async () => {
     const totalLines = 30000;
     const fileContent =
@@ -386,7 +387,7 @@ function alpha() {
       expect(linesAfter[25004]).toBe("item_25000_edited");
       expect(getText(editRes)).toContain("Successfully edited");
     });
-  }, 20000);
+  }, 10_000);
 
   it("probe M: external drift + batch chained edits auto-rebases on top of shifted baseline s'", async () => {
     const fileContent = Array.from({ length: 30 }, (_, i) => `base_${i + 1}`).join("\n") + "\n";

@@ -136,19 +136,21 @@ const SYMBOLS_2 = ["A", "B"];
 const SYMBOLS_3 = ["A", "B", "C"];
 
 describe("computeLCSPaths — embedding-level uniqueness", () => {
+  // Ref: https://github.com/Rianico/pi-better-edit/issues/391 — 2-symbol oracle alone 185-188ms idle (3 runs, no coverage); 10-run coverage max 1036ms; ceiling 6s = 31.9× alone, 5.8× coverage max.
   it("agrees with the brute-force oracle for every 2-symbol pair up to length 6", () => {
     const sequences = [...allSequences(SYMBOLS_2, 6)];
     for (const prev of sequences) {
       for (const curr of sequences) expectOracleAgreement(prev, curr);
     }
-  }, 20_000);
+  }, 6_000);
 
+  // Ref: https://github.com/Rianico/pi-better-edit/issues/391 — 3-symbol oracle alone 875-885ms idle (3 runs, no coverage); 10-run coverage max 3473ms; ceiling 15s = 16.9× alone, 4.3× coverage max.
   it("agrees with the brute-force oracle for every 3-symbol pair up to length 5", () => {
     const sequences = [...allSequences(SYMBOLS_3, 5)];
     for (const prev of sequences) {
       for (const curr of sequences) expectOracleAgreement(prev, curr);
     }
-  }, 20_000);
+  }, 15_000);
 
   it("retires an interval whose single LCS string has several embeddings", () => {
     const result = computeLCSPaths(descs(["A", "A", "A"]), descs(["A", "A"]), 1, 3, 1, 2);
