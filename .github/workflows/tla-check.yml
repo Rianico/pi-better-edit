@@ -1,0 +1,71 @@
+name: TLA Check
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "formal/**"
+      - "scripts/check-tla.mjs"
+      - "package.json"
+      - ".github/workflows/tla-check.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "formal/**"
+      - "scripts/check-tla.mjs"
+      - "package.json"
+      - ".github/workflows/tla-check.yml"
+
+jobs:
+  tla:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 26
+
+      - name: Setup Java 17
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Cache tla2tools.jar (v1.7.4)
+        id: cache-tla2tools
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ~/.cache/tla2tools/tla2tools.jar
+          key: tla2tools-v1.7.4-936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+
+      - name: Fetch tla2tools.jar (v1.7.4)
+        if: steps.cache-tla2tools.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.cache/tla2tools"
+          curl --fail --silent --show-error --location --retry 3 --retry-delay 2 \
+            --output "$HOME/.cache/tla2tools/tla2tools.jar" \
+            "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar"
+
+      - name: Verify tla2tools.jar checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  $HOME/.cache/tla2tools/tla2tools.jar" \
+            | sha256sum --check --strict
+
+      - name: Run TLA+ model check
+        env:
+          TLA_REQUIRE: "1"
+        run: node scripts/check-tla.mjs

@@ -8,7 +8,7 @@
  * makes each checked invariant non-vacuous.
  *
  * Needs a JVM and `tla2tools.jar` (env `TLA2TOOLS_JAR`, else `~/.cache/tla2tools/`).
- * Missing either skips the run: this is a modelling gate, not a build dependency.
+ * Missing either skips locally; `TLA_REQUIRE=1` fails instead (CI, #398).
  * Ref: formal/README.md
  */
 import { spawnSync } from "node:child_process";
@@ -110,17 +110,23 @@ function runConfig(name, jar, java) {
   }
 }
 
+const requireRun = process.env.TLA_REQUIRE === "1";
 const jar = findJar();
 if (jar === undefined) {
-  console.log(
-    "check-tla: skipped (no tla2tools.jar; set TLA2TOOLS_JAR or fetch to ~/.cache/tla2tools)",
-  );
-  process.exit(0);
+  const missing = "no tla2tools.jar; set TLA2TOOLS_JAR or fetch to ~/.cache/tla2tools";
+  if (requireRun) fail(missing);
+  else console.log(`check-tla: skipped (${missing})`);
+  process.exit(requireRun ? 1 : 0);
 }
 const java = ["java"].concat(process.env.JAVA_HOME === undefined ? [] : []);
 const javaProbe = spawnSync("java", ["-version"], { encoding: "utf8" });
 if (javaProbe.error !== undefined) {
-  console.log("check-tla: skipped (no `java` on PATH)");
+  const missing = "no `java` on PATH";
+  if (requireRun) {
+    fail(`${missing} (TLA_REQUIRE=1)`);
+    process.exit(1);
+  }
+  console.log(`check-tla: skipped (${missing})`);
   process.exit(0);
 }
 
