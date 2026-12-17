@@ -1,5 +1,5 @@
 /**
- * Baseline generator for the comment gate (docs/agents/verification-standards.md).
+ * Baseline generator for the comment gate (scripts/comment-gate-predicate.mjs).
  *
  * `--check` recomputes every violation and reports the delta against
  * `test/arch/comment-gate-baseline.json`; `--update` rewrites that file from source. Growth is
