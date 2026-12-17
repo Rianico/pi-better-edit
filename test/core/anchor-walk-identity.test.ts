@@ -10,8 +10,10 @@ import { walkLines } from "../../src/file-content/line-walker.js";
 import { loadHashStore } from "../../src/hash-store.js";
 import {
   _lineHashesPure,
+  canonDigest,
   defaultHashIdentity,
   fileHashesFor,
+  rawDigest,
 } from "../../src/hashline/hash-identity.js";
 import { snapshotIOFor } from "../../src/snapshot-store";
 import { splitLines } from "../../src/utils.js";
@@ -111,5 +113,47 @@ describe("the walk assigns the anchors the whole-content assignment produces", (
         fileHashesFor(path, COLLIDING).slice(1, 13),
       );
     });
+  });
+});
+
+describe("the walk carries aligned line identities for snapshot materialization (#408)", () => {
+  const LINEAGE = [
+    {
+      lineNumber: 1,
+      lineId: 77,
+      anchor: "AAAA",
+      canonHash: canonDigest("alpha"),
+      rawHash: rawDigest("alpha"),
+    },
+  ];
+
+  function lineageIO(upsert?: (...args: unknown[]) => Promise<void>) {
+    return {
+      get: async () => undefined,
+      latestLineage: async () => LINEAGE,
+      upsert: upsert ?? (async () => undefined),
+    };
+  }
+
+  it("exposes the inherited ids the alignment paired, null for unpaired fresh lines", async () => {
+    const plan = await defaultHashIdentity.anchorsForWalk("head\nalpha\n", {
+      path: "/lane-i408/walk-lineids.ts",
+      persist: false,
+      snapshotIO: lineageIO(),
+    });
+    expect(plan.cached).toHaveLength(2);
+    expect(plan.lineIds).toEqual([null, 77]);
+  });
+
+  it("passes the alignment-derived ids to the snapshot upsert for the same content", async () => {
+    const captured: unknown[] = [];
+    const io = lineageIO(async (...args: unknown[]) => {
+      captured.push(args[6]);
+    });
+    await defaultHashIdentity.hashesFor("head\nalpha\n", {
+      path: "/lane-i408/upsert-lineids.ts",
+      snapshotIO: io,
+    });
+    expect(captured).toEqual([[null, 77]]);
   });
 });

@@ -71,6 +71,14 @@ export interface AnchorWalk {
    * tombstones so a later fresh allocation cannot resurrect one.
    */
   retired?: string[];
+  /**
+   * The inherited line identities the alignment paired for THIS content, in line order — entry `i` is
+   * line `i + 1`'s `line_id`, `null` for an unpaired line that materialization allocates fresh. Present
+   * only when the checksum-miss alignment ran; a store cache hit already holds committed identities and
+   * a fresh assignment has no prior to pair. Carries the same pairs `pairLineage` derived, so snapshot
+   * materialization persists them instead of pairing the same content a second time.
+   */
+  lineIds?: (number | null)[];
 }
 
 export const ANCHOR_LEN = HASH_LEN;
@@ -390,6 +398,7 @@ export class HashIdentity {
    * canon-scoped (docs/adr/0013-anchor-identity-derives-from-raw-bytes.md), so a canon-colliding survivor takes a
    * probe spelling after the miss — the accepted over-block cost. A canon seen once stays free, so a pure reorder
    * never rotates unchanged bytes; unpaired lines allocate fresh and carried reclaims keep `retiredHashes` disjoint.
+   * Returns the anchors and inherited line identities the same pairing yielded for materialization.
    */
   private alignToLatestLineage(
     content: string,
@@ -397,7 +406,7 @@ export class HashIdentity {
     pathSeed: number,
     blockedHashes?: ReadonlySet<string>,
     retiredHashes?: Set<string>,
-  ): string[] {
+  ): { hashes: string[]; lineIds: (number | null)[] } {
     const lines = splitLines(content);
     const prev: LineageLine[] = latest.map((row) => ({
       lineNumber: row.lineNumber,
@@ -412,12 +421,14 @@ export class HashIdentity {
     const pairing = pairLineage(prev, curr);
 
     const newHashes = Array.from<string>({ length: lines.length });
+    const lineIds: (number | null)[] = Array.from({ length: lines.length }, () => null);
     const byLineNumber = new Map(latest.map((row) => [row.lineNumber, row]));
     const pairedPrevLines = new Set<number>();
     for (const [prevLine, currLine] of pairing) {
       const row = byLineNumber.get(prevLine);
       if (row === undefined) continue;
       newHashes[currLine - 1] = row.anchor;
+      lineIds[currLine - 1] = row.lineId;
       pairedPrevLines.add(prevLine);
     }
 
@@ -453,7 +464,7 @@ export class HashIdentity {
         if (!liveAnchors.has(anchor)) retiredHashes.add(anchor);
       }
     }
-    return newHashes;
+    return { hashes: newHashes, lineIds };
   }
   /** Best-effort lineage read: a failed or absent store loses alignment, never correctness. */
   private async readLatestLineage(
@@ -659,7 +670,7 @@ export class HashIdentity {
         options?.blockedHashes,
         collected,
       );
-      return this.walkPlan(aligned, collected, options?.retiredHashes);
+      return this.walkPlan(aligned.hashes, collected, options?.retiredHashes, aligned.lineIds);
     }
     return {
       assign: this.newLineAssigner(options?.blockedHashes, pathSeed),
@@ -675,10 +686,12 @@ export class HashIdentity {
     cached: string[],
     collected: Set<string>,
     sink: Set<string> | undefined,
+    lineIds?: (number | null)[],
   ): AnchorWalk {
     if (sink !== undefined) for (const hash of collected) sink.add(hash);
     return {
       cached,
+      ...(lineIds !== undefined ? { lineIds } : {}),
       ...(collected.size > 0 ? { retired: [...collected] } : {}),
     };
   }
@@ -747,7 +760,7 @@ export class HashIdentity {
     }
 
     const latest = await this.readLatestLineage(snapshotIO, path);
-    const newHashes =
+    const aligned =
       latest && latest.length > 0
         ? this.alignToLatestLineage(
             content,
@@ -756,7 +769,9 @@ export class HashIdentity {
             options?.blockedHashes,
             options?.retiredHashes,
           )
-        : this.fileScopedHashes(content, pathSeed, options?.blockedHashes);
+        : undefined;
+    const newHashes =
+      aligned?.hashes ?? this.fileScopedHashes(content, pathSeed, options?.blockedHashes);
     if (persist && snapshotIO) {
       try {
         await snapshotIO.upsert(
@@ -766,6 +781,7 @@ export class HashIdentity {
           newHashes,
           content,
           upsertOptions,
+          aligned?.lineIds,
         );
       } catch (error) {
         reportDiagnostic("hashline", "Failed to persist hash snapshot:", error);

@@ -7,11 +7,13 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { loadHashStore, type HashStore } from "../../src/hash-store.js";
 import { initHasher } from "../../src/hashline/hash-identity.js";
+import { contentChecksum } from "../../src/hashline/hasher.js";
 import { leaseSpanSource } from "../../src/mutation-engine/edit-source.js";
 import {
   lineIdsByLine,
   positionsByIdentity,
   snapshotHashFor,
+  snapshotIOFor,
   upsertSnapshot,
 } from "../../src/snapshot-store";
 import { splitLines } from "../../src/utils.js";
@@ -35,14 +37,14 @@ function commit(store: HashStore, content: string, lineIds: (number | null)[]): 
   });
 }
 
-function lineageIds(store: HashStore): number[] {
+function lineageIds(store: HashStore, path = PATH): number[] {
   return (
     store.db
       .prepare(
         "SELECT ll.line_id FROM line_lineage ll JOIN file_snapshots fs ON fs.snapshot_id = ll.snapshot_id " +
           "WHERE fs.path = ? ORDER BY ll.snapshot_id ASC, ll.line_number ASC",
       )
-      .all(PATH) as unknown as { line_id: number }[]
+      .all(path) as unknown as { line_id: number }[]
   ).map((row) => row.line_id);
 }
 
@@ -113,6 +115,25 @@ describe("line identities by line (ticket #407)", () => {
       expect(source.rebasedLineOf(2)).toBe(2);
       expect(source.rebasedLineOf(3)).toBeUndefined();
       expect(lineageIds(store)).toEqual(before);
+    });
+  });
+
+  it("persists caller-supplied alignment line ids through the snapshot IO seam", async () => {
+    const path = "/line-identities/io-seam.ts";
+    const content = "io\nio\n";
+    await withTempDir("line-ids-io-lineids-", async () => {
+      const store = await loadHashStore();
+      await snapshotIOFor(store).upsert(
+        path,
+        contentChecksum(content),
+        2,
+        ["AAAA", "BBBB"],
+        content,
+        {},
+        [12, 4],
+      );
+      expect(lineageIds(store, path)).toEqual([12, 4]);
+      expect(lineIdsByLine(store, path, content)).toEqual([12, 4]);
     });
   });
 });

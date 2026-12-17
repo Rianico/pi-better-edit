@@ -16,6 +16,7 @@ import { cacheKey, getSnapshot, latestLineageFor, upsertSnapshot } from "./index
 /** One line of the newest committed lineage, as the checksum-miss alignment consumes it. */
 export interface SnapshotLineageLine {
   lineNumber: number;
+  lineId: number;
   anchor: string;
   canonHash: string;
   /**
@@ -81,6 +82,8 @@ export interface HashSnapshotUpsertOptions {
  * already has, persist the ones it derived, and read the latest committed lineage to align a checksum
  * miss against. All are best-effort at the call site (a failed persist or lineage read loses cache,
  * never correctness; a missing lineage falls back to fresh allocation), so the seam stays three methods wide.
+ * `upsert` also carries alignment-derived `lineIds`, so materialization persists the pairs the
+ * alignment already computed instead of pairing the same content a second time.
  */
 export interface HashSnapshotIO {
   get(path: string, content: string, deleteCorrupt: boolean): Promise<string[] | undefined>;
@@ -91,6 +94,7 @@ export interface HashSnapshotIO {
     hashes: string[],
     content: string,
     options?: HashSnapshotUpsertOptions,
+    lineIds?: readonly (number | null)[],
   ): Promise<void>;
   /**
    * The newest committed lineage for `path`, the evidence a checksum-miss alignment pairs against. Absent
@@ -105,10 +109,17 @@ export function snapshotIOFor(store: HashStore): HashSnapshotIO {
     async get(path, content, deleteCorrupt) {
       return getSnapshot(store, path, content, deleteCorrupt ? "delete" : "keep");
     },
-    async upsert(path, checksum, lineCount, hashes, content, options) {
+    async upsert(path, checksum, lineCount, hashes, content, options, lineIds) {
       upsertSnapshot(
         store,
-        { path, snapshotHash: cacheKey(checksum), lineCount, hashes, content },
+        {
+          path,
+          snapshotHash: cacheKey(checksum),
+          lineCount,
+          hashes,
+          content,
+          ...(lineIds !== undefined ? { lineIds } : {}),
+        },
         options,
       );
     },

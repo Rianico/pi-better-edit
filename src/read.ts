@@ -731,22 +731,27 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
             }
             if (unmatched.length > 0) {
               const enrollments = await Promise.all(
-                unmatched.map(async (entry) => ({
-                  descriptor: {
-                    path: entry.prepared.absolutePath,
-                    snapshotHash: snapshotHashFor(entry.prepared.normalized),
-                    lineCount: entry.prepared.lineTotals.split,
-                    hashes: await fullHashesFor(entry, store),
-                    content: entry.prepared.normalized,
-                  },
-                  options: {
-                    retireLeases: true,
-                    leases: { sessionKey, rows: servedRowsOf(entry) },
-                    ...(entry.prepared.statKey !== undefined
-                      ? { statKey: entry.prepared.statKey }
-                      : {}),
-                  },
-                })),
+                unmatched.map(async (entry) => {
+                  const prepared = entry.prepared;
+                  const hashes = await fullHashesFor(entry, store);
+                  return {
+                    descriptor: {
+                      path: prepared.absolutePath,
+                      snapshotHash: snapshotHashFor(prepared.normalized),
+                      lineCount: prepared.lineTotals.split,
+                      hashes,
+                      content: prepared.normalized,
+                      ...(prepared.lineIds !== undefined && hashes === prepared.fileHashes
+                        ? { lineIds: prepared.lineIds }
+                        : {}),
+                    },
+                    options: {
+                      retireLeases: true,
+                      leases: { sessionKey, rows: servedRowsOf(entry) },
+                      ...(prepared.statKey !== undefined ? { statKey: prepared.statKey } : {}),
+                    },
+                  };
+                }),
               );
               await upsertSnapshotsFor(enrollments);
             }
