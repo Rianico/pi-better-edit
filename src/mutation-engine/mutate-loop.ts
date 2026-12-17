@@ -10,7 +10,7 @@ import { DomainError, formatWarning, UNVERIFIED_HEADLINE } from "../domain-error
 import type { HashStore } from "../hash-store.js";
 import { applyEdit } from "../hashline/apply.js";
 import { HASH_LEN } from "../hashline/alphabet.js";
-import { defaultHashIdentity, hashToIndex } from "../hashline/hash-identity.js";
+import { defaultHashIdentity } from "../hashline/hash-identity.js";
 import { type HEdit, type NEdit } from "../hashline/resolve.js";
 import { runNoopPolicy } from "../noop-guard.js";
 import type { DesiredContent, NormalizedEditItem } from "../payload-contract.js";
@@ -85,35 +85,6 @@ function collectRemovedHashes(edit: HEdit, originalHashes: string[]): Set<string
     addSpan(edit.source.bounds[0].hash, edit.source.bounds[1].hash);
   }
   return removedHashes;
-}
-
-// Ref: docs/spec/content-addressed-line-identity-mvcc.md — an edit's own removed hashes are already old-hash bits in the stable map, so only the probe hint can move; detect the rare collision where that changes a fresh anchor, so finalize can adopt the old pass's exact result.
-function selfRemovedMayShiftAllocation(
-  oldHashes: string[],
-  removedHashes: ReadonlySet<string>,
-  newLineCount: number,
-): boolean {
-  if (removedHashes.size === 0) return false;
-  let survivorCount = 0;
-  let survivorMax = -1;
-  const seenRemoved = new Set<string>();
-  for (const hash of oldHashes) {
-    if (removedHashes.has(hash)) {
-      seenRemoved.add(hash);
-      continue;
-    }
-    survivorCount += 1;
-    const index = hashToIndex(hash);
-    if (index > survivorMax) survivorMax = index;
-  }
-  if (seenRemoved.size !== removedHashes.size) return true;
-  if (newLineCount <= survivorCount) return false;
-  let removedMax = -1;
-  for (const hash of removedHashes) {
-    const index = hashToIndex(hash);
-    if (index > removedMax) removedMax = index;
-  }
-  return removedMax > survivorMax;
 }
 
 function countLineChanges(
@@ -616,10 +587,11 @@ export async function runMutateLoop(input: MutateLoopInput): Promise<MutateLoopS
   let resultHashes = currentHashes;
   if (
     lastApplied &&
-    selfRemovedMayShiftAllocation(
+    defaultHashIdentity.removedHashesMayShiftAllocation(
+      lastApplied.content,
       lastApplied.hashes,
+      currentContent,
       lastApplied.removedHashes,
-      currentHashes.length,
     )
   ) {
     // Ref: docs/spec/content-addressed-line-identity-mvcc.md — the rare removed-hash probe-hint collision: derive the finalize-authoritative anchors once, with the batch's removals blocked exactly as finalize used to.

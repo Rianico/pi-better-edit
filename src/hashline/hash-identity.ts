@@ -209,7 +209,7 @@ export function rawDigest(line: string): string {
   return String(xxh32(line));
 }
 
-export function hashToIndex(hash: string): number {
+function hashToIndex(hash: string): number {
   let idx = 0;
   for (let j = 0; j < HASH_LEN; j++) {
     const charIdx = ALPHA.indexOf(hash[j]!);
@@ -626,6 +626,69 @@ export class HashIdentity {
     return newHashes;
   }
 
+  /**
+   * Whether adding an edit's own `removedHashes` to `blockedHashes` alongside `mapStableHashes` can
+   * change the anchors `hashesFor` assigns for `newContent` from the same `prior`.
+   *
+   * `mapStableHashes` already marks every old anchor used, so a removed hash present in the prior
+   * hash list only raises the probe hint; it can move a fresh anchor only when that hint outranks
+   * every reused survivor and the first fresh anchor probes an already-used base index. Conservative:
+   * `true` tells the caller to recompute with the authoritative blocked set; `false` guarantees the
+   * single pass produced the same anchors.
+   */
+  removedHashesMayShiftAllocation(
+    oldContent: string,
+    oldHashes: readonly string[],
+    newContent: string,
+    removedHashes: ReadonlySet<string>,
+  ): boolean {
+    if (removedHashes.size === 0) return false;
+    const newLines = splitLines(newContent);
+    if (newLines.length === 0) return false;
+    const oldLines = splitLines(oldContent);
+    if (oldLines.length !== oldHashes.length) return true;
+    const oldHashIndex = new Map<string, number>();
+    for (let i = 0; i < oldHashes.length; i++) oldHashIndex.set(oldHashes[i]!, i);
+    const removedIndexes = new Set<number>();
+    let removedMax = -1;
+    for (const hash of removedHashes) {
+      const idx = hashToIndex(hash);
+      if (idx >= 0 && idx > removedMax) removedMax = idx;
+      const oldIdx = oldHashIndex.get(hash);
+      if (oldIdx === undefined) {
+        // Ref: docs/spec/content-addressed-line-identity-mvcc.md — the authoritative pass marks a hash the prior does not hold, changing the used bitset.
+        if (idx >= 0) return true;
+        continue;
+      }
+      removedIndexes.add(oldIdx);
+    }
+    if (removedMax < 0) return false;
+    const survivorCounts = new Map<string, number>();
+    for (let i = 0; i < oldHashes.length; i++) {
+      if (removedIndexes.has(i)) continue;
+      const line = oldLines[i]!;
+      survivorCounts.set(line, (survivorCounts.get(line) ?? 0) + 1);
+    }
+    const newCounts = new Map<string, number>();
+    for (const line of newLines) newCounts.set(line, (newCounts.get(line) ?? 0) + 1);
+    let freshExists = false;
+    for (const [line, count] of newCounts) {
+      if (count > (survivorCounts.get(line) ?? 0)) {
+        freshExists = true;
+        break;
+      }
+    }
+    if (!freshExists) return false;
+    for (let i = 0; i < oldHashes.length; i++) {
+      if (removedIndexes.has(i)) continue;
+      const idx = hashToIndex(oldHashes[i]!);
+      if (idx < removedMax) continue;
+      const line = oldLines[i]!;
+      // Ref: docs/spec/content-addressed-line-identity-mvcc.md — every survivor of a content whose new count covers its survivor count is reused, so its markHashUsed raises the single-pass hint at least to the blocked removed hash's hint.
+      if ((survivorCounts.get(line) ?? 0) <= (newCounts.get(line) ?? 0)) return false;
+    }
+    return true;
+  }
   /**
    * The anchor assignment for a content whose lines the caller is about to walk themselves.
    *
