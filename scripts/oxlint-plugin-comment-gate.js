@@ -7,7 +7,7 @@
  * Allowed: SAFETY:, TODO(#<issue>):, HACK:, `Ref: docs/<repo-path>` or `Ref: <link>`, strict Gherkin,
  * and `/** *\/` documentation at module scope within 12 lines. `Ref:` is the only citation tag and it
  * takes a target; a block carrying a retired tag token is prose, as are an in-body block, an over-cap
- * block, and a `SAFETY:` run that guards nothing. Provenance: docs/agents/verification-standards.md.
+ * block, and a `SAFETY:` run that guards nothing. Grammar: scripts/comment-gate-predicate.mjs.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
@@ -91,7 +91,7 @@ const rule = {
   meta: {
     type: "problem",
     docs: {
-      description: "enforce the settled comment grammar (docs/agents/verification-standards.md)",
+      description: "enforce the settled comment grammar (scripts/comment-gate-predicate.mjs)",
       url: "https://github.com/Rianico/pi-better-edit/blob/main/scripts/oxlint-plugin-comment-gate.js",
     },
     schema: [],
