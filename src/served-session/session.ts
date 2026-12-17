@@ -18,7 +18,7 @@ import { vacuumSnapshots } from "../snapshot-store";
 import type { ServedRow } from "./serve-render.js";
 import type { OutlineFoldRange } from "../hashline/resolve.js";
 import type { ServeRecordPolicy, ServedEntry } from "./types.js";
-import { clearPath, clearSession, recordAnchorLine, retireAnchorLine } from "./anchor-line-map.js";
+import { clearPath, clearSession, retireAnchorLine } from "./anchor-line-map.js";
 import { reportDiagnostic } from "../diagnostics.js";
 
 export function sessionKeyFor(ctx?: { sessionManager?: { getSessionId(): string } }): string {
@@ -795,9 +795,6 @@ export function grantLeasesInTransaction(
       });
     }
     stmts.leaseUpsertMany(sessionKey, path, snapshot.snapshot_hash, now, [...grants.values()]);
-    for (const grant of grants.values()) {
-      recordAnchorLine(sessionKey, path, grant.anchor, grant.lineNumber, snapshot.snapshot_hash);
-    }
   }
   if (refreshRemaining) {
     stmts.leaseRefreshSnapshotHash(sessionKey, path, snapshot.snapshot_hash, now);

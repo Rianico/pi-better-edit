@@ -36,6 +36,7 @@ import { formatPageHeader } from "./file-content/served-header.js";
 import { toCwd } from "./paths.js";
 import { DomainError, withPayloadSubject } from "./domain-errors.js";
 import { notifyServedSpans, servedRowsToSpans } from "./served-spans.js";
+import { recordAnchorLine } from "./served-session/anchor-line-map.js";
 import { fileSnap } from "./file-reader.js";
 import {
   adoptStatSnapshotFor,
@@ -769,6 +770,18 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
                 ? { blockedHashes: entry.prepared.retiredHashes }
                 : {}),
             });
+            const snapshot = snapshotHashFor(entry.prepared.normalized);
+            for (const row of servedRowsOf(entry)) {
+              if (row.hash !== null) {
+                recordAnchorLine(
+                  sessionKey,
+                  entry.prepared.absolutePath,
+                  row.hash,
+                  row.position + 1,
+                  snapshot,
+                );
+              }
+            }
             if (isFullRead) await session.clearDrift();
             if (entry.mode === "outline") {
               const servedLines = servedRowsOf(entry)

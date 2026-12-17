@@ -12,6 +12,7 @@ import {
 } from "../../src/payload-contract";
 import { createEditTool } from "../../src/edit-tool";
 import { execute as engineExecute } from "../../src/mutation-engine/engine";
+import { commitServe } from "../../src/served-session/serve-commit.js";
 import {
   clearPath,
   clearSession,
@@ -77,6 +78,10 @@ describe("edit range evidence — per-item range resolution", () => {
   it("sends null for a map miss", () => {
     seed("aA1x", 2);
     expect(ranges([{ anchor_from: "aA1x", anchor_to: "bB2y", text: "X" }])).toEqual([null]);
+  });
+
+  it("sends null when neither anchor has a map entry", () => {
+    expect(ranges([{ anchor_from: "zZ9z", anchor_to: "yY8y", text: "X" }])).toEqual([null]);
   });
 
   it("sends null for anchors from different snapshots", () => {
@@ -167,6 +172,22 @@ describe("edit range evidence — per-item range resolution", () => {
 
     seed("aA1x", 2);
     clearSession(KEY);
+    expect(lookupAnchorLine(KEY, TARGET_PATH, "aA1x")).toBeUndefined();
+  });
+
+  it("leaves no map entry for a text-less serve commit", async () => {
+    const recorder = async (): Promise<void> => {};
+    await commitServe({
+      sessionKey: KEY,
+      path: TARGET_PATH,
+      servedRows: [{ position: 0, hash: "aA1x" }],
+      contentHash: "snap-a",
+      spans: { kind: "rows" },
+      source: "diff",
+      record: { kind: "diff" },
+      recorder,
+    });
+
     expect(lookupAnchorLine(KEY, TARGET_PATH, "aA1x")).toBeUndefined();
   });
 });

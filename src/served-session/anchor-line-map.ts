@@ -1,14 +1,10 @@
 /**
  * SAFETY: AnchorLineMap — in-memory anchor line hint for the resolved edit range (#377).
- *
- * Shape: sessionKey -> absolute path -> anchor -> { line, snapshot }. No SQL, no I/O, no async.
- * The writer is the lease grant: `LeaseGrant.lineNumber` is the served line (`ServedLease.
- * served_line_number`), never the index of a sparse serve batch.
- *
- * A stale entry is a hint only. Nothing is admitted from this map: the engine still verifies
- * bytes and refuses a stale anchor, and the read guard re-checks the reported range against its
- * read record. A miss, a retired anchor, or two anchors from different snapshots yields no
- * signal (null), never a guess.
+ * Shape: sessionKey -> path -> anchor -> { line, snapshot }. No SQL, no I/O, no async.
+ * ONLY a content-bearing serve (read, auto-read, write) feeds it; text-less diff/reject
+ * serves are excluded: the read guard's coverage rule needs the served bytes.
+ * A stale entry is a hint only: the engine verifies bytes and the read guard re-checks the
+ * range. A miss, a retired anchor, or mixed snapshots yields null, never a guess.
  */
 export type AnchorLine = { line: number; snapshot: string };
 
