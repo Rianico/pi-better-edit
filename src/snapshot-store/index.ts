@@ -379,6 +379,7 @@ export function latestLineageFor(
   const latest = stmts.latestSnapshot(path);
   if (!latest) return undefined;
   const rows = stmts.lineageEntries(latest.snapshot_id);
+  if (rows.length === 0) return undefined;
   return rows.map((row) => ({
     lineNumber: row.line_number,
     lineId: row.line_id,
