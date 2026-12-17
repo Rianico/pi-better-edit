@@ -2,7 +2,8 @@ import { describe, expect, it, vi, beforeAll } from "vitest";
 import { mkdtemp, rm, writeFile, readFile } from "fs/promises";
 import { join } from "path";
 
-import { loadHashStore, shutdownHashStore } from "../../src/hash-store";
+import { hashStorePath, loadHashStore, shutdownHashStore } from "../../src/hash-store";
+import { DatabaseSync } from "node:sqlite";
 import { snapshotHashFor, upsertSnapshotFor } from "../../src/snapshot-store";
 import {
   createSessionHandle,
@@ -471,7 +472,7 @@ describe("sequential edits — an unevidenced rotation is reported, never suppre
       });
       const rotated = dupPositions.slice(-3);
       const fresh = ["q011", "q022", "q033"];
-      rotated.forEach((position, i) => {
+      rotated.forEach((_position, i) => {
         expect(curHashes).not.toContain(fresh[i]!);
       });
       upsertServed(
@@ -835,6 +836,59 @@ describe("serve hooks grant served_leases (issue #81)", () => {
       expect(
         reServed.every((lease) => lease.served_snapshot_hash === snapshotHashFor(contentA)),
       ).toBe(true);
+    });
+  });
+});
+describe("served mirror cache — external corruption fails closed", () => {
+  it("drops a mirror corrupted after a warm read and refuses an edit with a previously served anchor", async () => {
+    await withTempHome(async (home) => {
+      const store = await loadHashStore();
+      const content = "alpha\nbravo\ncharlie\n";
+      const path = join(home, "cached.ts");
+      await writeFile(path, content, "utf-8");
+      const seed = await readNormFile("cached.ts", home, { store });
+      const sessionKey = "s-cache";
+      const handle = createSessionHandle(sessionKey, seed.absolutePath, store);
+      await handle.recordEpoch({
+        rows: seed.fileHashes.map((hash, position) => ({ position, hash })),
+        lineCount: seed.fileHashes.length,
+        fullReadHashes: seed.fileHashes,
+        isFullRead: true,
+        contentHash: snapshotHashFor(content),
+      });
+      expect(loadLeases(store, sessionKey, seed.absolutePath)).toHaveLength(3);
+      expect(await handle.load()).toEqual(seed.fileHashes);
+      expect(await handle.loadCanonDigests()).toEqual([
+        canonDigest("alpha"),
+        canonDigest("bravo"),
+        canonDigest("charlie"),
+      ]);
+
+      const db = new DatabaseSync(hashStorePath(), { defensive: false } as any);
+      db.prepare(
+        "UPDATE served_session_meta SET hashes = ? WHERE session_id = ? AND file_path = ?",
+      ).run("not json", sessionKey, seed.absolutePath);
+      db.close();
+
+      await expect(
+        apply(
+          req({
+            file: "cached.ts",
+            edits: [
+              {
+                anchor_from: seed.fileHashes[0]!,
+                anchor_to: seed.fileHashes[0]!,
+                text: "ALPHA",
+              },
+            ],
+          }),
+          home,
+          { store, sessionKey },
+        ),
+      ).rejects.toThrow(/\[E_(UNKNOWN|STALE)_ANCHOR\]/);
+      expect(await readFile(seed.absolutePath, "utf-8")).toBe(content);
+      expect(loadLeases(store, sessionKey, seed.absolutePath)).toEqual([]);
+      expect(await handle.load()).toEqual([]);
     });
   });
 });
