@@ -10,7 +10,7 @@
 
 ### Features
 
-* **pi-lens:** report each edit item's resolved served line range as `edits[].range` so the read guard can re-check an anchor edit on a >3,000-line file: a serve-time anchor→line map feeds `prepareArguments`, reversed anchors heal to min/max, `before`/`after` sends the boundary line, a same-file `cut` covers the retired source span, and a miss, mixed snapshot or dry run sends `null`. Ranges come only from content-bearing serves. The field is stripped before admission and never reaches the engine. (#377)
+* **pi-lens:** report each edit item's resolved served line range as `edits[].range` so the read guard can re-check an anchor edit on a >3,000-line file: a serve-time anchor→line map feeds `prepareArguments`, reversed anchors heal to min/max, `before`/`after` sends the boundary line, a same-file `cut` covers the retired source span, and a miss, mixed snapshot or dry run sends `null`. Ranges come only from content-bearing serves. The field is stripped before admission and never reaches the engine.
 
 ## [2.22.3] - 2026-12-09
 
