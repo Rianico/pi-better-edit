@@ -1,7 +1,7 @@
 /**
- * SAFETY: Finalize-and-drift owner — the EOL rewrite disclosure, the dense working-buffer
- * hash recompute with committed-snapshot adoption, the interval-aware drift scan, and the
- * plan envelope the Persist phase writes. Serves the Finalize and Drift phases.
+ * SAFETY: Finalize-and-drift owner — the EOL rewrite disclosure, the working-buffer anchors
+ * with committed-snapshot adoption, the interval-aware drift scan, and the plan envelope the
+ * Persist phase writes. Serves the Finalize and Drift phases.
  */
 
 import { reportDiagnostic } from "../diagnostics.js";
@@ -15,12 +15,10 @@ import {
   terminatorKindsUsed,
 } from "../eol-config.js";
 import type { HashStore } from "../hash-store.js";
-import { lineHashes } from "../hashline/hash-identity.js";
 import type { ResolvedRange, ServedRow } from "../served-session/serve-render.js";
-import { getSnapshot, snapshotHashFor, snapshotIOFor } from "../snapshot-store";
+import { getSnapshot, lineIdsByLine, snapshotHashFor } from "../snapshot-store";
 import type { SpanMode } from "../span-mode-config.js";
 import { splitLines } from "../utils.js";
-import { workingBufferIds } from "./batch-span-gate.js";
 import type { MutateLoopState } from "./mutate-loop.js";
 import type { ForeignCutRecord, ProcessedEditFile } from "./types.js";
 
@@ -74,27 +72,16 @@ export async function finalizeMutation(input: FinalizeInput): Promise<ProcessedE
   let currentIds: (number | null)[] = state.lineIds;
   const result = state.content;
   let resultHashes = state.hashes;
-  const lastApplied = state.lastApplied;
-  if (state.appliedCount > 0 && lastApplied) {
-    resultHashes = await lineHashes(
-      result,
-      absolutePath,
-      {
-        content: lastApplied.content,
-        hashes: lastApplied.hashes,
-        removedHashes: lastApplied.removedHashes,
-      },
-      snapshotIOFor(store),
-      false,
-      state.blockedHashes,
-    );
+  if (state.appliedCount > 0 && state.lastApplied) {
+    // Ref: docs/spec/content-addressed-line-identity-mvcc.md — the mutate loop already derived the anchors finalize commits, including the rare removed-hash probe-hint variant, so no second full-file pass runs here (#406).
+    resultHashes = state.lastApplied.resultHashes;
     // Ref: docs/spec/content-addressed-line-identity-mvcc.md — the snapshot committed for this exact content is the identity every read serves, so it outranks an anchor a tombstone just forced away from.
     // Ref: docs/spec/content-addressed-line-identity-mvcc.md — a preview reads the same identity but never cleans up: the corrupt-row policy is "keep", so an unpersisted turn cannot delete a row it never owned.
     const committed = getSnapshot(store, absolutePath, result, isPreview ? "keep" : "delete");
     if (committed !== undefined && committed.length === resultHashes.length) {
       resultHashes = committed;
-      // Ref: docs/spec/content-addressed-line-identity-mvcc.md — the identity names the ADOPTED snapshot, not the working buffer's spliced ids, because downstream leases and undo claims read `line_id` against the committed rows. `workingBufferIds` IS the `positionsByIdentity` inversion.
-      currentIds = workingBufferIds(store, absolutePath, result);
+      // Ref: docs/spec/content-addressed-line-identity-mvcc.md — the identity names the ADOPTED snapshot, not the working buffer's spliced ids, because downstream leases and undo claims read `line_id` against the committed rows; `lineIdsByLine` reads that snapshot's identity rows directly.
+      currentIds = lineIdsByLine(store, absolutePath, result);
     }
   }
   const resultLineIds = isPreview ? [] : currentIds;

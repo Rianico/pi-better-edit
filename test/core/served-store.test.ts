@@ -22,7 +22,7 @@ import {
   wipeServed,
   ensureServedSchema,
 } from "../../src/served-session/index.js";
-import { loadLease, loadLeases } from "../../src/served-session/session.js";
+import { createSessionHandle, loadLease, loadLeases } from "../../src/served-session/session.js";
 import {
   pruneMissing,
   upsertSnapshot,
@@ -34,14 +34,27 @@ import { upsertUndo, getUndoEntry } from "../../src/undo-store";
 import { SERVED_TTL_MS } from "../../src/constants";
 import { HASH_STORE_VERSION } from "../../src/store-kernel/index.js";
 import { initHasher } from "../../src/hashline/hasher";
+import { canonDigest } from "../../src/hashline/hash-identity.js";
 import { getWritableTempRoot, materializedLineHashes } from "../support/fixtures";
 
 const SESSION = "fixture-session";
-
 let tmpHome: string;
 beforeAll(async () => {
   await initHasher();
 });
+
+async function overwriteServedHashes(
+  home: string,
+  sessionKey: string,
+  path: string,
+  value: string | null,
+): Promise<void> {
+  const db = new DatabaseSync(sqlitePath(home), { defensive: false } as any);
+  db.prepare(
+    "UPDATE served_session_meta SET hashes = ? WHERE session_id = ? AND file_path = ?",
+  ).run(value, sessionKey, path);
+  db.close();
+}
 
 describe("hash-store — served state (issue #2)", () => {
   it("round-trips served entries per file and position", async () => {
@@ -326,6 +339,154 @@ describe("served mirror — served_session_meta exposure facts (ticket #307)", (
 
       expect(getServed(store, "sessionA", "/p.ts")).toEqual(["abcc", null, null, "deff"]);
       expect(loadLeases(store, "sessionA", "/p.ts")).toEqual([]);
+    });
+  });
+});
+describe("hash-store — served mirror cache freshness", () => {
+  it("sees a mirror written by another connection after a warm read and patches against it", async () => {
+    await withTempHome(async (home) => {
+      const store = await loadHashStore();
+      const path = "/cross-connection.ts";
+      const sessionKey = "sessionA";
+      upsertServed(store, sessionKey, path, [{ position: 0, hash: "AAAA" }]);
+      const handle = createSessionHandle(sessionKey, path, store);
+      expect(await handle.load()).toEqual(["AAAA"]);
+      expect(await handle.loadCanonDigests()).toEqual([]);
+
+      await overwriteServedHashes(home, sessionKey, path, JSON.stringify(["BBBB", null, "CCCC"]));
+
+      expect(await handle.load()).toEqual(["BBBB", null, "CCCC"]);
+      expect(getServed(store, sessionKey, path)).toEqual(["BBBB", null, "CCCC"]);
+      upsertServed(store, sessionKey, path, [{ position: 1, hash: "DDDD" }]);
+      expect(await handle.load()).toEqual(["BBBB", "DDDD", "CCCC"]);
+    });
+  });
+
+  it("drops a row corrupted by another connection after a warm read", async () => {
+    await withTempHome(async (home) => {
+      const store = await loadHashStore();
+      const path = "/corrupt-warm.ts";
+      const sessionKey = "sessionA";
+      const hashes = await materializedLineHashes("alpha\n", path);
+      const handle = createSessionHandle(sessionKey, path, store);
+      await handle.recordLeases([{ position: 0, hash: hashes[0]! }], snapshotHashFor("alpha\n"));
+      upsertServed(store, sessionKey, path, [{ position: 0, hash: hashes[0]! }]);
+      addReported(store, sessionKey, path, [hashes[0]!]);
+      expect(await handle.load()).toEqual([hashes[0]]);
+      expect(await handle.loadCanonDigests()).toEqual([canonDigest("alpha")]);
+      expect(loadLease(store, sessionKey, path, hashes[0]!)).toBeDefined();
+
+      await overwriteServedHashes(home, sessionKey, path, "not json");
+
+      expect(await handle.load()).toEqual([]);
+      expect(getServed(store, sessionKey, path)).toEqual([]);
+      expect(loadLeases(store, sessionKey, path)).toEqual([]);
+      expect(getReported(store, sessionKey, path)).toEqual(new Set());
+      const check = new DatabaseSync(sqlitePath(home), { defensive: false } as any);
+      const remaining = check
+        .prepare(
+          "SELECT COUNT(*) AS n FROM served_session_meta WHERE session_id = ? AND file_path = ?",
+        )
+        .get(sessionKey, path) as { n: number };
+      check.close();
+      expect(remaining.n).toBe(0);
+    });
+  });
+
+  it("drops malformed hashes written after a warm read", async () => {
+    await withTempHome(async (home) => {
+      const store = await loadHashStore();
+      const path = "/invalid-warm.ts";
+      const sessionKey = "sessionA";
+      upsertServed(store, sessionKey, path, [{ position: 0, hash: "AAAA" }]);
+      const handle = createSessionHandle(sessionKey, path, store);
+      expect(await handle.load()).toEqual(["AAAA"]);
+
+      await overwriteServedHashes(home, sessionKey, path, '["ZZ", "AAAA"]');
+
+      expect(await handle.load()).toEqual([]);
+      expect(getServed(store, sessionKey, path)).toEqual([]);
+      const check = new DatabaseSync(sqlitePath(home), { defensive: false } as any);
+      const remaining = check
+        .prepare(
+          "SELECT COUNT(*) AS n FROM served_session_meta WHERE session_id = ? AND file_path = ?",
+        )
+        .get(sessionKey, path) as { n: number };
+      check.close();
+      expect(remaining.n).toBe(0);
+    });
+  });
+
+  it("hands out independent arrays so caller mutation cannot poison a warm cache", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      upsertServed(store, "sessionA", "/p.ts", [
+        { position: 0, hash: "AAAA" },
+        { position: 2, hash: "BBBB" },
+      ]);
+      const handle = createSessionHandle("sessionA", "/p.ts", store);
+      const first = await handle.load();
+      first[0] = "CCCC";
+      first.push("DDDD");
+      expect(await handle.load()).toEqual(["AAAA", null, "BBBB"]);
+      const fromStore = getServed(store, "sessionA", "/p.ts");
+      fromStore.pop();
+      expect(await handle.load()).toEqual(["AAAA", null, "BBBB"]);
+    });
+  });
+
+  it("keeps duplicate anchors, null gaps and canon digests stable across warm reads", async () => {
+    await withTempHome(async (home) => {
+      const store = await loadHashStore();
+      const path = "/dup-mirror.ts";
+      const sessionKey = "sessionA";
+      const content = "alpha\nbravo\n";
+      const hashes = await materializedLineHashes(content, path);
+      const handle = createSessionHandle(sessionKey, path, store);
+      upsertServed(
+        store,
+        sessionKey,
+        path,
+        hashes.map((hash, position) => ({ position, hash })),
+      );
+      await handle.recordLeases(
+        hashes.map((hash, position) => ({ position, hash })),
+        snapshotHashFor(content),
+      );
+      const duplicateMirror = [hashes[0]!, null, hashes[0]!, hashes[1]!];
+      await overwriteServedHashes(home, sessionKey, path, JSON.stringify(duplicateMirror));
+      const expectedDigests = [
+        canonDigest("alpha"),
+        null,
+        canonDigest("alpha"),
+        canonDigest("bravo"),
+      ];
+
+      expect(await handle.load()).toEqual(duplicateMirror);
+      expect(await handle.loadCanonDigests()).toEqual(expectedDigests);
+      expect(getServed(store, sessionKey, path)).toEqual(duplicateMirror);
+      expect(await handle.load()).toEqual(duplicateMirror);
+      expect(await handle.loadCanonDigests()).toEqual(expectedDigests);
+    });
+  });
+
+  it("sees local metadata writes after a warm read without stale rows", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const path = "/local-mirror.ts";
+      const handle = createSessionHandle("sessionA", path, store);
+      upsertServed(store, "sessionA", path, [{ position: 0, hash: "AAAA" }]);
+      expect(await handle.load()).toEqual(["AAAA"]);
+      upsertServed(store, "sessionA", path, [{ position: 1, hash: "BBBB" }]);
+      expect(await handle.load()).toEqual(["AAAA", "BBBB"]);
+      recordServesTruncated(store, "sessionA", path, [{ position: 0, hash: "CCCC" }], 1);
+      expect(await handle.load()).toEqual(["CCCC"]);
+      deleteServed(store, "sessionA", path);
+      expect(await handle.load()).toEqual([]);
+      upsertServed(store, "sessionA", "/other.ts", [{ position: 0, hash: "DDDD" }]);
+      expect(getServed(store, "sessionA", "/other.ts")).toEqual(["DDDD"]);
+      wipeServed(store, "sessionA");
+      expect(await createSessionHandle("sessionA", "/other.ts", store).load()).toEqual([]);
     });
   });
 });

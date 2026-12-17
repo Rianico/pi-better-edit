@@ -341,4 +341,48 @@ describe("stat-identity snapshot adoption (ADR-0043)", () => {
       ]);
     });
   });
+
+  it("falls back from a lying stat identity to alignment identities for the current content", async () => {
+    const contentA = "keep\nold\nline\n";
+    const contentB = "keep\nnew\nline\n";
+    await withTempFile("stat-lineids.txt", contentA, async ({ cwd, path }) => {
+      const { ctx, readTool } = setupIntegrationTest(cwd);
+      const canonicalPath = await canonical(path);
+      await readTool.execute("r0", { file: "stat-lineids.txt" }, undefined, undefined, ctx);
+      const before = await stat(canonicalPath);
+      await writeFile(path, contentB, "utf-8");
+      await utimes(canonicalPath, before.atime, before.mtime);
+      const lyingKey = statKeyOf(await stat(canonicalPath));
+      const store = await loadHashStore();
+      store.db
+        .prepare("UPDATE file_snapshots SET stat_key = ? WHERE path = ? AND snapshot_hash = ?")
+        .run(lyingKey, canonicalPath, snapshotHashFor(contentA));
+
+      const prepared = await prepareFile(path, cwd, {
+        store,
+        noPersist: true,
+        render: "served",
+      });
+      expect(prepared.statAdoption).toBeUndefined();
+      // Ref: docs/spec/content-addressed-line-identity-mvcc.md — keep->1, new unpaired, line->3.
+      expect(prepared.lineIds).toEqual([1, null, 3]);
+
+      const second = await readTool.execute(
+        "r1",
+        { file: "stat-lineids.txt" },
+        undefined,
+        undefined,
+        ctx,
+      );
+      expect(getText(second)).toContain("new");
+      const row = store.db
+        .prepare("SELECT snapshot_id FROM file_snapshots WHERE path = ? AND snapshot_hash = ?")
+        .get(canonicalPath, snapshotHashFor(contentB)) as { snapshot_id: number } | undefined;
+      expect(row).toBeDefined();
+      const lineage = store.db
+        .prepare("SELECT line_id FROM line_lineage WHERE snapshot_id = ? ORDER BY line_number ASC")
+        .all(row!.snapshot_id) as unknown as { line_id: number }[];
+      expect(lineage.map((entry) => entry.line_id)).toEqual([1, 4, 3]);
+    });
+  });
 });

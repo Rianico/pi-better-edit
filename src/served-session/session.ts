@@ -183,6 +183,31 @@ function servedStmts(db: DatabaseSync): ServedStmts {
   return getCached(db, stmtsCache, buildStmts);
 }
 
+interface CachedServedMirror {
+  readonly raw: string;
+  readonly values: readonly (string | null)[];
+}
+
+/**
+ * Hits are validated against the exact stored raw string, which determines both JSON.parse and
+ * isValidServedList, so a hit is valid by construction across turns, connections and processes.
+ * Every hashes-column write clears this bounded map as well.
+ */
+const SERVED_MIRROR_CACHE_MAX_ENTRIES = 8;
+const servedMirrorCaches = new WeakMap<DatabaseSync, Map<string, CachedServedMirror>>();
+
+function servedMirrorCache(db: DatabaseSync): Map<string, CachedServedMirror> {
+  return getCached(db, servedMirrorCaches, () => new Map());
+}
+
+function servedMirrorCacheKey(sessionKey: string, path: string): string {
+  return JSON.stringify([sessionKey, path]);
+}
+
+function invalidateServedMirrorCache(db: DatabaseSync): void {
+  servedMirrorCaches.get(db)?.clear();
+}
+
 function buildStmts(db: DatabaseSync): ServedStmts {
   const metaGetHashesStmt = db.prepare(
     "SELECT hashes FROM served_session_meta WHERE session_id = ? AND file_path = ?",
@@ -318,9 +343,13 @@ function buildStmts(db: DatabaseSync): ServedStmts {
     metaGetHashes: (...params) =>
       metaGetHashesStmt.get(...params) as { hashes: string | null } | undefined,
     metaUpsertHashes: (sessionKey, path, hashes, updatedAt) => {
-      withBusyRetry(() => {
-        metaUpsertHashesStmt.run(sessionKey, path, hashes, updatedAt);
-      });
+      try {
+        withBusyRetry(() => {
+          metaUpsertHashesStmt.run(sessionKey, path, hashes, updatedAt);
+        });
+      } finally {
+        invalidateServedMirrorCache(db);
+      }
     },
     // SAFETY: `node:sqlite` returns untyped rows; the SELECT above lists exactly `blocked_hashes`.
     metaGetBlocked: (...params) =>
@@ -344,9 +373,13 @@ function buildStmts(db: DatabaseSync): ServedStmts {
       });
     },
     metaPruneHashesOlderThan: (updatedBefore) => {
-      withBusyRetry(() => {
-        metaPruneHashesOlderThanStmt.run(updatedBefore);
-      });
+      try {
+        withBusyRetry(() => {
+          metaPruneHashesOlderThanStmt.run(updatedBefore);
+        });
+      } finally {
+        invalidateServedMirrorCache(db);
+      }
     },
     metaExpiredHashesExist: (updatedBefore) =>
       metaExpiredHashesExistStmt.get(updatedBefore) !== undefined,
@@ -433,14 +466,22 @@ function buildStmts(db: DatabaseSync): ServedStmts {
       });
     },
     metaDelete: (sessionKey, path) => {
-      withBusyRetry(() => {
-        metaDeleteStmt.run(sessionKey, path);
-      });
+      try {
+        withBusyRetry(() => {
+          metaDeleteStmt.run(sessionKey, path);
+        });
+      } finally {
+        invalidateServedMirrorCache(db);
+      }
     },
     metaDeletePath: (path) => {
-      withBusyRetry(() => {
-        metaDeletePathStmt.run(path);
-      });
+      try {
+        withBusyRetry(() => {
+          metaDeletePathStmt.run(path);
+        });
+      } finally {
+        invalidateServedMirrorCache(db);
+      }
     },
     // SAFETY: `node:sqlite` returns untyped rows; the SELECT above lists exactly `outline_folds`.
     metaGetOutlineFolds: (...params) =>
@@ -451,9 +492,13 @@ function buildStmts(db: DatabaseSync): ServedStmts {
       });
     },
     metaWipe: (sessionKey) => {
-      withBusyRetry(() => {
-        metaWipeStmt.run(sessionKey);
-      });
+      try {
+        withBusyRetry(() => {
+          metaWipeStmt.run(sessionKey);
+        });
+      } finally {
+        invalidateServedMirrorCache(db);
+      }
     },
   };
 }
@@ -602,18 +647,75 @@ function dropServedState(store: HashStore, sessionKey: string, path: string): vo
   clearPath(sessionKey, path);
 }
 
-function getServedInner(store: HashStore, sessionKey: string, path: string): (string | null)[] {
+const EMPTY_SERVED_MIRROR: readonly (string | null)[] = Object.freeze([]);
+
+function cachedServedMirror(
+  db: DatabaseSync,
+  sessionKey: string,
+  path: string,
+  raw: string,
+): readonly (string | null)[] | undefined {
+  const cache = servedMirrorCache(db);
+  const key = servedMirrorCacheKey(sessionKey, path);
+  const entry = cache.get(key);
+  if (entry === undefined) return undefined;
+  if (entry.raw !== raw) {
+    cache.delete(key);
+    return undefined;
+  }
+  cache.delete(key);
+  cache.set(key, entry);
+  return entry.values;
+}
+
+function rememberServedMirror(
+  db: DatabaseSync,
+  sessionKey: string,
+  path: string,
+  raw: string,
+  values: readonly (string | null)[],
+): void {
+  const cache = servedMirrorCache(db);
+  const key = servedMirrorCacheKey(sessionKey, path);
+  cache.delete(key);
+  cache.set(key, { raw, values });
+  while (cache.size > SERVED_MIRROR_CACHE_MAX_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
+
+/**
+ * Validated served mirror for internal readers as a frozen view. Callers that hand an array
+ * outside the module use `getServedInner`, which returns a fresh copy.
+ */
+function readServedMirror(
+  store: HashStore,
+  sessionKey: string,
+  path: string,
+): readonly (string | null)[] {
   const row = servedStmts(store.db).metaGetHashes(sessionKey, path);
-  if (!row || row.hashes === null) return [];
+  if (!row || row.hashes === null) return EMPTY_SERVED_MIRROR;
+  const cached = cachedServedMirror(store.db, sessionKey, path, row.hashes);
+  if (cached !== undefined) return cached;
   try {
-    const parsed = JSON.parse(row.hashes);
-    if (isValidServedList(parsed)) return parsed;
+    const parsed: unknown = JSON.parse(row.hashes);
+    if (isValidServedList(parsed)) {
+      const values = Object.freeze(parsed);
+      rememberServedMirror(store.db, sessionKey, path, row.hashes, values);
+      return values;
+    }
     dropServedState(store, sessionKey, path);
-    return [];
+    return EMPTY_SERVED_MIRROR;
   } catch {
     dropServedState(store, sessionKey, path);
-    return [];
+    return EMPTY_SERVED_MIRROR;
   }
+}
+
+function getServedInner(store: HashStore, sessionKey: string, path: string): (string | null)[] {
+  return [...readServedMirror(store, sessionKey, path)];
 }
 
 function upsertServedInner(
@@ -624,7 +726,7 @@ function upsertServedInner(
 ): void {
   if (entries.length === 0) return;
   withStore(() => {
-    const updated = [...getServedInner(store, sessionKey, path)];
+    const updated = [...readServedMirror(store, sessionKey, path)];
     patchServed(updated, entries);
     servedStmts(store.db).metaUpsertHashes(sessionKey, path, JSON.stringify(updated), Date.now());
   });
@@ -662,7 +764,7 @@ function writeServeMirrorInner(
   rows: ReadonlyArray<{ position: number; hash: string | null }>,
   shape?: TruncatedServeShape,
 ): void {
-  const before = getServedInner(store, sessionKey, path);
+  const before = readServedMirror(store, sessionKey, path);
   const updated = shape ? shapeMirror(before, shape) : [...before];
   patchServed(updated, rows);
   const isNoOp = before.length === updated.length && before.every((v, i) => v === updated[i]);
@@ -971,7 +1073,7 @@ function getCanonDigestsInner(
   sessionKey: string,
   path: string,
 ): (string | null)[] {
-  const served = getServedInner(store, sessionKey, path);
+  const served = readServedMirror(store, sessionKey, path);
   if (served.length === 0) return [];
   const byAnchor = new Map<string, string>();
   for (const lease of servedStmts(store.db).leaseCanonHashes(sessionKey, path)) {
@@ -1162,7 +1264,7 @@ export function createSessionHandle(
             (row, index) => row.position === index && row.hash === input.fullReadHashes![index],
           ));
       withStore(() => {
-        const current = getServedInner(store, sessionKey, path);
+        const current = readServedMirror(store, sessionKey, path);
         const updated = [...current];
         if (input.rows.length > 0) {
           if (input.lineCount !== undefined && updated.length > input.lineCount)

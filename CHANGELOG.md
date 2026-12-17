@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Performance Improvements
+
+* **edit:** reuse the mutate loop's working-buffer anchors in finalize instead of recomputing the stable-anchor map for the applied result, removing one full-file hash pass per edit. When an edit's own removed hashes would shift a colliding fresh allocation, the loop derives that finalize-authoritative map once so anchors, committed-snapshot adoption, removed/blocked handling and duplicate-line identity stay byte-identical. (#411)
+* **store:** read compact `(line_number, line_id)` lineage rows for working-buffer identity setup and lease position lookup, and build the by-line identity array directly instead of inverting an intermediate map; pairing reads only the four columns it uses. Duplicate-line identity, preview/no-persist pairing fallback, drift rebases and lease resolution stay unchanged. (#411)
+* **edit:** carry the checksum-miss alignment's inherited line identities through edit-load snapshot upserts and served-read enrollment into snapshot materialization, so drifted content is paired once instead of twice. Pairing results, homogeneous-run ordinal carry, duplicate-line identities, lineage rows, leases, drift notices, preview/no-persist and stat-adoption fallback stay unchanged. (#411)
+* **served:** cache each JSON-parsed, validated served mirror against the exact stored `hashes` string, so repeated phases of one read/edit turn reuse it while every hashes-column write clears the bounded map and a changed row, including another connection's, still reparses. Internal readers share a frozen view and module boundaries return fresh copies; corrupt-row drop, null gaps, duplicate anchors, truncation and canon digests stay unchanged. (#411)
+* **bench:** add a reproducible dev-only large-file benchmark that drives the registered read and edit tools in fresh sandboxed processes, verifies post-edit bytes and reports median/range, CPU/wall limiter, failures and host load across clean, drift, 3k, 100k, batch and cold/warm read scenarios; record the before/after attribution, dense-mirror parse measurement and remaining lineage-persistence, hashing and drift-alignment bottlenecks in `docs/analysis/large-file-edit-benchmark.md`. (#411)
+
 ## [2.23.0] - 2026-12-17
 
 ### Performance Improvements

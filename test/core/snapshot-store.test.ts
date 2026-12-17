@@ -10,6 +10,7 @@ import {
   upsertSnapshotFor,
   snapshotHashFor,
   pruneMissing,
+  latestLineageFor,
 } from "../../src/snapshot-store";
 import { upsertUndo, getUndoEntry } from "../../src/undo-store";
 import { initHasher, contentChecksum, xxh32 } from "../../src/hashline/hasher";
@@ -364,6 +365,22 @@ describe("snapshot-store — normalized CAS snapshot get / upsert", () => {
       expect(snapshotRows(after, "/p.ts").length).toBe(beforeRows);
       after.close();
       expect(getSnapshot(store, "/p.ts", content)).toEqual(["AAAA"]);
+    });
+  });
+
+  it("returns undefined when the latest snapshot has an empty lineage", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      upsertSnapshot(store, {
+        path: "/empty.ts",
+        snapshotHash: standardizedHash(""),
+        lineCount: 0,
+        hashes: [],
+        content: "",
+      });
+
+      expect(latestLineageFor(store, "/empty.ts")).toBeUndefined();
+      expect(latestLineageFor(store, "/missing.ts")).toBeUndefined();
     });
   });
 });

@@ -94,6 +94,14 @@ export interface PrepareResult {
    */
   retiredHashes?: string[];
   /**
+   * The inherited line identities the checksum-miss alignment paired for this page's `normalized`
+   * content (see `AnchorWalk.lineIds`), in line order with `null` for an unpaired line. Present only
+   * when this read ran an alignment — a stat-adopted page's anchors name a committed snapshot, not a
+   * fresh pairing — so read enrollment carries these to materialization only for the content they
+   * paired.
+   */
+  lineIds?: (number | null)[];
+  /**
    * The terminator counts over the WHOLE file's raw bytes, whatever window this page shows. Present
    * for text and absent for the directory, binary and image early returns, which decode no text.
    */
@@ -238,6 +246,7 @@ export async function prepareFile(
     }
   }
   let retiredHashes: string[] | undefined;
+  let alignedLineIds: (number | null)[] | undefined;
   if (preview === undefined) {
     let anchors: RenderAnchors = [];
     if (!verbatim) {
@@ -247,6 +256,7 @@ export async function prepareFile(
       });
       anchors = plan;
       retiredHashes = plan.retired;
+      alignedLineIds = plan.lineIds;
     }
     preview = await fmtReadPreview(
       norm.normalized,
@@ -286,6 +296,7 @@ export async function prepareFile(
     ...(statKey !== undefined ? { statKey } : {}),
     ...(statAdoption !== undefined ? { statAdoption } : {}),
     ...(retiredHashes !== undefined ? { retiredHashes } : {}),
+    ...(alignedLineIds !== undefined ? { lineIds: alignedLineIds } : {}),
     endingCounts: norm.endingCounts,
   };
 }
