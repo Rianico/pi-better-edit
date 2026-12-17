@@ -1,6 +1,9 @@
 # Changelog
 
 ## [Unreleased]
+
+## [2.23.0] - 2026-12-17
+
 ### Performance Improvements
 
 * **hashline:** count occupied bits at the `setBit` seam so a full hash space answers `E_LARGE_FILE` in constant time — an entry check replaces the 14,776,336-step exhaustion sweep — while allocation order and every anchor stay byte-identical. The count rides with the per-call bitset and is seeded once with the reserved all-digit band, so the counter and the bits can never disagree. (#393)
