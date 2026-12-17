@@ -16,10 +16,9 @@ import {
 } from "../eol-config.js";
 import type { HashStore } from "../hash-store.js";
 import type { ResolvedRange, ServedRow } from "../served-session/serve-render.js";
-import { getSnapshot, snapshotHashFor } from "../snapshot-store";
+import { getSnapshot, lineIdsByLine, snapshotHashFor } from "../snapshot-store";
 import type { SpanMode } from "../span-mode-config.js";
 import { splitLines } from "../utils.js";
-import { workingBufferIds } from "./batch-span-gate.js";
 import type { MutateLoopState } from "./mutate-loop.js";
 import type { ForeignCutRecord, ProcessedEditFile } from "./types.js";
 
@@ -81,8 +80,8 @@ export async function finalizeMutation(input: FinalizeInput): Promise<ProcessedE
     const committed = getSnapshot(store, absolutePath, result, isPreview ? "keep" : "delete");
     if (committed !== undefined && committed.length === resultHashes.length) {
       resultHashes = committed;
-      // Ref: docs/spec/content-addressed-line-identity-mvcc.md — the identity names the ADOPTED snapshot, not the working buffer's spliced ids, because downstream leases and undo claims read `line_id` against the committed rows. `workingBufferIds` IS the `positionsByIdentity` inversion.
-      currentIds = workingBufferIds(store, absolutePath, result);
+      // Ref: docs/spec/content-addressed-line-identity-mvcc.md — the identity names the ADOPTED snapshot, not the working buffer's spliced ids, because downstream leases and undo claims read `line_id` against the committed rows; `lineIdsByLine` reads that snapshot's identity rows directly.
+      currentIds = lineIdsByLine(store, absolutePath, result);
     }
   }
   const resultLineIds = isPreview ? [] : currentIds;

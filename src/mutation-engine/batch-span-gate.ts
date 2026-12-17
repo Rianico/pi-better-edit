@@ -9,7 +9,6 @@
 
 import { DomainError } from "../domain-errors.js";
 import { splitLines } from "../utils.js";
-import type { HashStore } from "../hash-store.js";
 import { resolveLeasedEdit, type LeasedEditResolution } from "../hashline/lease-resolve.js";
 import { swapReversedRanges, type HEdit, type LeaseSpanSource } from "../hashline/resolve.js";
 import type { SpanMode } from "../span-mode-config.js";
@@ -18,7 +17,6 @@ import {
   fmtServedRows,
   type ServedRow,
 } from "../served-session/serve-render.js";
-import { positionsByIdentity } from "../snapshot-store";
 function serveRowsForEdit(edit: HEdit, originalHashes: string[]): ServedRow[] | undefined {
   const startHash = edit.hash_bounds[0].hash;
   const endHash = edit.hash_bounds[1].hash;
@@ -26,31 +24,6 @@ function serveRowsForEdit(edit: HEdit, originalHashes: string[]): ServedRow[] | 
   const e = originalHashes.indexOf(endHash);
   if (s < 0 || e < 0) return undefined;
   return buildRangeServeRows(Math.min(s, e) + 1, Math.max(s, e) + 1, originalHashes);
-}
-
-/**
- * The in-memory working buffer's identity starting point: every line of the loaded content that
- * `line_lineage(content)` already names keeps that `line_id`, and a line no committed snapshot names
- * enters as `null` ("created by this batch"). Built through the same `positionsByIdentity` seam the
- * edit resolution uses, so the identity an edit resolves through and the identity the commit persists
- * can never disagree.
- */
-export function workingBufferIds(
-  store: HashStore,
-  absolutePath: string,
-  content: string,
-): (number | null)[] {
-  const byLine = new Map<number, number>();
-  for (const [lineId, lineNumber] of positionsByIdentity(store, absolutePath, content)) {
-    byLine.set(lineNumber, lineId);
-  }
-  const ids: (number | null)[] = Array.from<number | null>({
-    length: splitLines(content).length,
-  }).fill(null);
-  for (const [lineNumber, lineId] of byLine) {
-    if (lineNumber >= 1 && lineNumber <= ids.length) ids[lineNumber - 1] = lineId;
-  }
-  return ids;
 }
 
 /**

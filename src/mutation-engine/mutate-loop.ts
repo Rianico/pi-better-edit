@@ -16,10 +16,10 @@ import { runNoopPolicy } from "../noop-guard.js";
 import type { DesiredContent, NormalizedEditItem } from "../payload-contract.js";
 import { buildNeverServedEditHint, type ResolvedRange } from "../served-session/serve-render.js";
 import { createSessionHandle } from "../served-session/session.js";
-import { snapshotHashFor } from "../snapshot-store";
+import { lineIdsByLine, snapshotHashFor } from "../snapshot-store";
 import type { SpanMode } from "../span-mode-config.js";
 import { abortIf, assertNever, splitLines } from "../utils.js";
-import { spliceWorkingBufferIds, workingBufferIds } from "./batch-span-gate.js";
+import { spliceWorkingBufferIds } from "./batch-span-gate.js";
 import { throwBatchRejection } from "./batch-rejection.js";
 import { leaseSpanSource } from "./edit-source.js";
 import type { ParsedItem } from "./types.js";
@@ -426,7 +426,7 @@ export async function runMutateLoop(input: MutateLoopInput): Promise<MutateLoopS
   let currentHashes = originalHashes;
   let currentIds: (number | null)[] = isPreview
     ? []
-    : workingBufferIds(store, absolutePath, originalNormalized);
+    : lineIdsByLine(store, absolutePath, originalNormalized);
   const baselineLineById = new Map<number, number>();
   currentIds.forEach((id, i) => {
     if (id !== null) baselineLineById.set(id, i + 1);

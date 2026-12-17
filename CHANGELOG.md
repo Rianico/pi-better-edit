@@ -8,6 +8,7 @@
 * **store:** write a snapshot's lineage in 500-row multi-row `INSERT` chunks instead of one prepared statement per line, cutting the lineage write of a 30k-line edit from 65-91 ms to 40-60 ms. Line order, the caller's transaction and the returned snapshot id are unchanged. (#394)
 * **store:** grant leases only for the served diff rows a committed edit already knows, then re-stamp the remaining active leases' snapshot hash in one UPDATE inside the same transaction, so the uniform fast path still selects served coordinates. The served mirror stays dense and retirement is unchanged; the edit/undo lifecycle hook records the mirror only because materialization already granted the leases. (#400)
 * **edit:** reuse the mutate loop's working-buffer anchors in finalize instead of recomputing the stable-anchor map for the applied result, removing one full-file hash pass per edit. When an edit's own removed hashes would shift a colliding fresh allocation, the loop derives that finalize-authoritative map once so anchors, committed-snapshot adoption, removed/blocked handling and duplicate-line identity stay byte-identical. (#406)
+* **store:** read compact `(line_number, line_id)` lineage rows for working-buffer identity setup and lease position lookup, and build the by-line identity array directly instead of inverting an intermediate map; pairing reads only the four columns it uses. Duplicate-line identity, preview/no-persist pairing fallback, drift rebases and lease resolution stay unchanged. (#407)
 
 ## [2.22.3] - 2026-12-09
 

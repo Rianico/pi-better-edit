@@ -76,7 +76,17 @@ interface SnapshotStmts {
   ) => { line_number: number; anchor: string; canon_hash: string }[];
   setSnapshotStatKey: (snapshotId: number, statKey: string) => void;
   latestSnapshot: (path: string) => { snapshot_id: number } | undefined;
-  lineageIdentities: (snapshotId: number) => {
+  lineageLineIds: (snapshotId: number) => {
+    line_number: number;
+    line_id: number;
+  }[];
+  lineagePairing: (snapshotId: number) => {
+    line_number: number;
+    line_id: number;
+    canon_hash: string;
+    raw_hash: string | null;
+  }[];
+  lineageEntries: (snapshotId: number) => {
     line_number: number;
     line_id: number;
     canon_hash: string;
@@ -135,7 +145,15 @@ function buildStmts(db: DatabaseSync): SnapshotStmts {
     "SELECT snapshot_id FROM file_snapshots WHERE path = ? AND committed = 1 AND anchor_generation = ? " +
       "AND snapshot_hash LIKE ? ORDER BY created_at DESC, snapshot_id DESC LIMIT 1",
   );
-  const lineageIdentitiesStmt = db.prepare(
+  const lineageLineIdsStmt = db.prepare(
+    "SELECT line_number, line_id FROM line_lineage " +
+      "WHERE snapshot_id = ? ORDER BY line_number ASC",
+  );
+  const lineagePairingStmt = db.prepare(
+    "SELECT line_number, line_id, canon_hash, raw_hash FROM line_lineage " +
+      "WHERE snapshot_id = ? ORDER BY line_number ASC",
+  );
+  const lineageEntriesStmt = db.prepare(
     "SELECT line_number, line_id, canon_hash, anchor, raw_hash FROM line_lineage " +
       "WHERE snapshot_id = ? ORDER BY line_number ASC",
   );
@@ -196,9 +214,23 @@ function buildStmts(db: DatabaseSync): SnapshotStmts {
         canon_hash: string;
       }[],
     setSnapshotStatKey: (snapshotId, statKey) => setStatKeyStmt.run(statKey, snapshotId),
-    // SAFETY: `node:sqlite` rows are untyped; `lineageIdentitiesStmt` selects exactly these five columns.
-    lineageIdentities: (...params) =>
-      lineageIdentitiesStmt.all(...params) as unknown as {
+    // SAFETY: `node:sqlite` rows are untyped; `lineageLineIdsStmt` selects exactly these two columns.
+    lineageLineIds: (...params) =>
+      lineageLineIdsStmt.all(...params) as unknown as {
+        line_number: number;
+        line_id: number;
+      }[],
+    // SAFETY: `node:sqlite` rows are untyped; `lineagePairingStmt` selects exactly these four columns.
+    lineagePairing: (...params) =>
+      lineagePairingStmt.all(...params) as unknown as {
+        line_number: number;
+        line_id: number;
+        canon_hash: string;
+        raw_hash: string | null;
+      }[],
+    // SAFETY: `node:sqlite` rows are untyped; `lineageEntriesStmt` selects exactly these five columns.
+    lineageEntries: (...params) =>
+      lineageEntriesStmt.all(...params) as unknown as {
         line_number: number;
         line_id: number;
         canon_hash: string;
@@ -259,6 +291,18 @@ export function snapshotHashFor(content: string): string {
   return cacheKey(contentChecksum(content));
 }
 
+/** The compact committed lineage rows of `content`'s snapshot, or `undefined` on a cache miss or
+ * a foreign-generation row. Reads only `(line_number, line_id)`, the identity consumers' shape. */
+function committedLineIdRows(
+  stmts: SnapshotStmts,
+  path: string,
+  content: string,
+): { line_number: number; line_id: number }[] | undefined {
+  const row = stmts.findSnapshot(path, cacheKey(contentChecksum(content)));
+  if (!row || row.anchor_generation !== ANCHOR_GENERATION) return undefined;
+  return stmts.lineageLineIds(row.snapshot_id);
+}
+
 /**
  * `line_id` -> current line coordinate for the content being edited (spec §3.1.1 steps 2-4).
  *
@@ -272,25 +316,40 @@ export function positionsByIdentity(
   path: string,
   content: string,
 ): Map<number, number> {
-  const stmts = snapshotStmts(store.db);
-  const row = stmts.findSnapshot(path, cacheKey(contentChecksum(content)));
-  if (row && row.anchor_generation === ANCHOR_GENERATION) {
-    const map = new Map<number, number>();
-    for (const entry of stmts.lineageIdentities(row.snapshot_id)) {
-      map.set(entry.line_id, entry.line_number);
-    }
+  const map = new Map<number, number>();
+  const committed = committedLineIdRows(snapshotStmts(store.db), path, content);
+  if (committed !== undefined) {
+    for (const entry of committed) map.set(entry.line_id, entry.line_number);
     return map;
   }
-  const latest = stmts.latestSnapshot(path);
-  if (!latest) return new Map();
-  const previous = stmts.lineageIdentities(latest.snapshot_id);
-  if (previous.length === 0) return new Map();
   const byCurrLine = pairAgainstLatest(store, path, splitLines(content)).inherited;
-  const map = new Map<number, number>();
-  for (const [currLine, lineId] of byCurrLine) {
-    map.set(lineId, currLine);
-  }
+  for (const [currLine, lineId] of byCurrLine) map.set(lineId, currLine);
   return map;
+}
+
+/**
+ * The line identities of `content` by 1-based line number: entry `i` is the `line_id` line `i + 1`
+ * holds in the committed `line_lineage(C)` when C has been materialized, else the id pairing
+ * `S_latest` against `content` inherits (the preview/no-persist fallback). A line no committed
+ * snapshot names is `null`. Same identity resolution as `positionsByIdentity`, built directly into
+ * the working buffer's by-line array without an intermediate `line_id` map.
+ */
+export function lineIdsByLine(store: HashStore, path: string, content: string): (number | null)[] {
+  const lines = splitLines(content);
+  const ids: (number | null)[] = Array.from<number | null>({ length: lines.length }).fill(null);
+  const committed = committedLineIdRows(snapshotStmts(store.db), path, content);
+  if (committed !== undefined) {
+    for (const entry of committed) {
+      if (entry.line_number >= 1 && entry.line_number <= ids.length) {
+        ids[entry.line_number - 1] = entry.line_id;
+      }
+    }
+    return ids;
+  }
+  for (const [lineNumber, lineId] of pairAgainstLatest(store, path, lines).inherited) {
+    if (lineNumber >= 1 && lineNumber <= ids.length) ids[lineNumber - 1] = lineId;
+  }
+  return ids;
 }
 
 /**
@@ -319,8 +378,7 @@ export function latestLineageFor(
   const stmts = snapshotStmts(store.db);
   const latest = stmts.latestSnapshot(path);
   if (!latest) return undefined;
-  const rows = stmts.lineageIdentities(latest.snapshot_id);
-  if (rows.length === 0) return undefined;
+  const rows = stmts.lineageEntries(latest.snapshot_id);
   return rows.map((row) => ({
     lineNumber: row.line_number,
     lineId: row.line_id,
@@ -641,7 +699,7 @@ function pairAgainstLatest(store: HashStore, path: string, lines: string[]): Inh
   const stmts = snapshotStmts(store.db);
   const latest = stmts.latestSnapshot(path);
   if (!latest) return { inherited };
-  const previous = stmts.lineageIdentities(latest.snapshot_id);
+  const previous = stmts.lineagePairing(latest.snapshot_id);
   if (previous.length === 0) return { inherited };
   const prev: LineageLine[] = previous.map((row) => ({
     lineNumber: row.line_number,
