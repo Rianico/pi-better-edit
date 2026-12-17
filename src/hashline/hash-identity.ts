@@ -201,7 +201,7 @@ export function rawDigest(line: string): string {
   return String(xxh32(line));
 }
 
-function hashToIndex(hash: string): number {
+export function hashToIndex(hash: string): number {
   let idx = 0;
   for (let j = 0; j < HASH_LEN; j++) {
     const charIdx = ALPHA.indexOf(hash[j]!);

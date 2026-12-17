@@ -51,6 +51,19 @@ describe("batch legacy blocked-hashes atomicity (#117)", () => {
 
       const after = await createSessionHandle(sessionKey, path, store).loadBlockedHashes();
       expect([...after].sort()).toEqual([...before].sort());
+
+      const retry = await editTool.execute(
+        "e2",
+        {
+          file: "legacy-fail.txt",
+          edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ALPHA" }],
+        },
+        undefined,
+        undefined,
+        ctx,
+      );
+      expect(getText(retry)).toContain("Successfully edited");
+      expect(await readFile(path, "utf-8")).toBe("ALPHA\nbeta\ngamma\n");
     });
   });
 
@@ -84,6 +97,69 @@ describe("batch legacy blocked-hashes atomicity (#117)", () => {
       const blockedHashes = await createSessionHandle(sessionKey, path, store).loadBlockedHashes();
       expect(blockedHashes.has(removedFirst)).toBe(true);
       expect(blockedHashes.has(removedLast)).toBe(true);
+    });
+  });
+
+  it("a batch over duplicate lines keeps the surviving twin's anchor and blocks the removed one", async () => {
+    const content = "dup\nmid\ndup\n";
+    await withTempFile("legacy-dup.txt", content, async ({ cwd, path }) => {
+      const { ctx, readTool, editTool } = setupIntegrationTest(cwd);
+      const [removedDup, removedMid, survivingDup] = await servedHashes(
+        ctx,
+        readTool,
+        "legacy-dup.txt",
+      );
+      expect(removedDup).not.toBe(survivingDup);
+
+      await editTool.execute(
+        "e1",
+        {
+          file: "legacy-dup.txt",
+          edits: [
+            { anchor_from: removedDup!, anchor_to: removedDup!, text: "" },
+            { anchor_from: removedMid!, anchor_to: removedMid!, text: "MID" },
+          ],
+        },
+        undefined,
+        undefined,
+        ctx,
+      );
+
+      expect(await readFile(path, "utf-8")).toBe("MID\ndup\n");
+      const store = await loadHashStore();
+      const sessionKey = sessionKeyFor(
+        ctx as unknown as { sessionManager?: { getSessionId(): string } },
+      );
+      const blockedHashes = await createSessionHandle(sessionKey, path, store).loadBlockedHashes();
+      expect(blockedHashes.has(removedDup!)).toBe(true);
+      expect(blockedHashes.has(removedMid!)).toBe(true);
+
+      const readBack = await readTool.execute(
+        "r2",
+        { file: "legacy-dup.txt" },
+        undefined,
+        undefined,
+        ctx,
+      );
+      const rows = getText(readBack)
+        .split("\n")
+        .filter((line) => /^[A-Za-z0-9]{4}│/.test(line))
+        .map((line) => ({ hash: extractHash(line), text: line.slice(5) }));
+      expect(rows.find((row) => row.text === "dup")?.hash).toBe(survivingDup);
+      expect(rows.find((row) => row.text === "MID")?.hash).not.toBe(removedMid);
+      await expect(
+        editTool.execute(
+          "e2",
+          {
+            file: "legacy-dup.txt",
+            edits: [{ anchor_from: removedDup!, anchor_to: removedDup!, text: "REVIVED" }],
+          },
+          undefined,
+          undefined,
+          ctx,
+        ),
+      ).rejects.toThrow(/E_TARGET_LOST/);
+      expect(await readFile(path, "utf-8")).toBe("MID\ndup\n");
     });
   });
 });

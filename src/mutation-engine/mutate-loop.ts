@@ -10,13 +10,13 @@ import { DomainError, formatWarning, UNVERIFIED_HEADLINE } from "../domain-error
 import type { HashStore } from "../hash-store.js";
 import { applyEdit } from "../hashline/apply.js";
 import { HASH_LEN } from "../hashline/alphabet.js";
-import { defaultHashIdentity } from "../hashline/hash-identity.js";
+import { defaultHashIdentity, hashToIndex } from "../hashline/hash-identity.js";
 import { type HEdit, type NEdit } from "../hashline/resolve.js";
 import { runNoopPolicy } from "../noop-guard.js";
 import type { DesiredContent, NormalizedEditItem } from "../payload-contract.js";
 import { buildNeverServedEditHint, type ResolvedRange } from "../served-session/serve-render.js";
 import { createSessionHandle } from "../served-session/session.js";
-import { snapshotHashFor, snapshotIOFor } from "../snapshot-store";
+import { snapshotHashFor } from "../snapshot-store";
 import type { SpanMode } from "../span-mode-config.js";
 import { abortIf, assertNever, splitLines } from "../utils.js";
 import { spliceWorkingBufferIds, workingBufferIds } from "./batch-span-gate.js";
@@ -53,7 +53,15 @@ export interface MutateLoopState {
   literalDeclarations: number;
   union: { startLine: number; endLine: number; startHash: string; endHash: string };
   editedIntervals: ResolvedRange[];
-  lastApplied: { content: string; hashes: string[]; removedHashes: Set<string> } | undefined;
+  lastApplied:
+    | {
+        content: string;
+        hashes: string[];
+        removedHashes: Set<string>;
+        /** The anchors finalize commits for `state.content`: the working-buffer hashes, or the blocked-removal variant derived once when a removed hash could shift a fresh allocation. */
+        resultHashes: string[];
+      }
+    | undefined;
   blockedHashes: Set<string>;
   removedHashes: Set<string>;
 }
@@ -77,6 +85,35 @@ function collectRemovedHashes(edit: HEdit, originalHashes: string[]): Set<string
     addSpan(edit.source.bounds[0].hash, edit.source.bounds[1].hash);
   }
   return removedHashes;
+}
+
+// Ref: docs/spec/content-addressed-line-identity-mvcc.md — an edit's own removed hashes are already old-hash bits in the stable map, so only the probe hint can move; detect the rare collision where that changes a fresh anchor, so finalize can adopt the old pass's exact result.
+function selfRemovedMayShiftAllocation(
+  oldHashes: string[],
+  removedHashes: ReadonlySet<string>,
+  newLineCount: number,
+): boolean {
+  if (removedHashes.size === 0) return false;
+  let survivorCount = 0;
+  let survivorMax = -1;
+  const seenRemoved = new Set<string>();
+  for (const hash of oldHashes) {
+    if (removedHashes.has(hash)) {
+      seenRemoved.add(hash);
+      continue;
+    }
+    survivorCount += 1;
+    const index = hashToIndex(hash);
+    if (index > survivorMax) survivorMax = index;
+  }
+  if (seenRemoved.size !== removedHashes.size) return true;
+  if (newLineCount <= survivorCount) return false;
+  let removedMax = -1;
+  for (const hash of removedHashes) {
+    const index = hashToIndex(hash);
+    if (index > removedMax) removedMax = index;
+  }
+  return removedMax > survivorMax;
 }
 
 function countLineChanges(
@@ -218,16 +255,12 @@ async function applyOneEdit(input: ApplyOneEditInput): Promise<ApplyOneEditOutco
       cause: "never-served",
     });
   const removedHashes = collectRemovedHashes(input.edit, input.hashes);
-  // SAFETY: the options object is typed by HashIdentity's internal parameter shape, which the
-  // SAFETY: caller never sees; every field above is already typed, so the cast widens nothing.
   const nextHashes = await defaultHashIdentity.hashesFor(nextContent, {
     path: input.absolutePath,
     prior: { content: input.content, hashes: input.hashes, removedHashes },
     persist: false,
-    snapshotIO: snapshotIOFor(input.store),
-    // SAFETY: blockedHashes passed as ReadonlySet via unknown for HashIdentity compatibility — input.blockedHashes is already typed, cast preserves immutability
-    blockedHashes: input.blockedHashes as unknown as ReadonlySet<string> | undefined,
-  } as unknown as Parameters<typeof defaultHashIdentity.hashesFor>[1]);
+    ...(input.blockedHashes !== undefined ? { blockedHashes: input.blockedHashes } : {}),
+  });
   return {
     kind: "applied",
     content: nextContent,
@@ -580,6 +613,24 @@ export async function runMutateLoop(input: MutateLoopInput): Promise<MutateLoopS
     pushAppliedWarnings(outcome.anchorWarnings, outcome.neverServedCount);
   }
 
+  let resultHashes = currentHashes;
+  if (
+    lastApplied &&
+    selfRemovedMayShiftAllocation(
+      lastApplied.hashes,
+      lastApplied.removedHashes,
+      currentHashes.length,
+    )
+  ) {
+    // Ref: docs/spec/content-addressed-line-identity-mvcc.md — the rare removed-hash probe-hint collision: derive the finalize-authoritative anchors once, with the batch's removals blocked exactly as finalize used to.
+    resultHashes = await defaultHashIdentity.hashesFor(currentContent, {
+      path: absolutePath,
+      prior: lastApplied,
+      persist: false,
+      blockedHashes: batchBlockedHashes,
+    });
+  }
+
   if (neverServedTotal > 0) {
     warnings.push(buildNeverServedEditHint({ count: neverServedTotal }));
   }
@@ -600,7 +651,7 @@ export async function runMutateLoop(input: MutateLoopInput): Promise<MutateLoopS
       endHash: unionEndHash,
     },
     editedIntervals,
-    lastApplied,
+    lastApplied: lastApplied === undefined ? undefined : { ...lastApplied, resultHashes },
     blockedHashes: batchBlockedHashes,
     removedHashes: accumulatedRemoved,
   };
