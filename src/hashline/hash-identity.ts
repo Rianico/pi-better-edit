@@ -71,6 +71,14 @@ export interface AnchorWalk {
    * tombstones so a later fresh allocation cannot resurrect one.
    */
   retired?: string[];
+  /**
+   * The inherited line identities the alignment paired for THIS content, in line order — entry `i` is
+   * line `i + 1`'s `line_id`, `null` for an unpaired line that materialization allocates fresh. Present
+   * only when the checksum-miss alignment ran; a store cache hit already holds committed identities and
+   * a fresh assignment has no prior to pair. Carries the same pairs `pairLineage` derived, so snapshot
+   * materialization persists them instead of pairing the same content a second time.
+   */
+  lineIds?: (number | null)[];
 }
 
 export const ANCHOR_LEN = HASH_LEN;
@@ -390,6 +398,7 @@ export class HashIdentity {
    * canon-scoped (docs/adr/0013-anchor-identity-derives-from-raw-bytes.md), so a canon-colliding survivor takes a
    * probe spelling after the miss — the accepted over-block cost. A canon seen once stays free, so a pure reorder
    * never rotates unchanged bytes; unpaired lines allocate fresh and carried reclaims keep `retiredHashes` disjoint.
+   * Returns the anchors and inherited line identities the same pairing yielded for materialization.
    */
   private alignToLatestLineage(
     content: string,
@@ -397,7 +406,7 @@ export class HashIdentity {
     pathSeed: number,
     blockedHashes?: ReadonlySet<string>,
     retiredHashes?: Set<string>,
-  ): string[] {
+  ): { hashes: string[]; lineIds: (number | null)[] } {
     const lines = splitLines(content);
     const prev: LineageLine[] = latest.map((row) => ({
       lineNumber: row.lineNumber,
@@ -412,12 +421,14 @@ export class HashIdentity {
     const pairing = pairLineage(prev, curr);
 
     const newHashes = Array.from<string>({ length: lines.length });
+    const lineIds: (number | null)[] = Array.from({ length: lines.length }, () => null);
     const byLineNumber = new Map(latest.map((row) => [row.lineNumber, row]));
     const pairedPrevLines = new Set<number>();
     for (const [prevLine, currLine] of pairing) {
       const row = byLineNumber.get(prevLine);
       if (row === undefined) continue;
       newHashes[currLine - 1] = row.anchor;
+      lineIds[currLine - 1] = row.lineId;
       pairedPrevLines.add(prevLine);
     }
 
@@ -453,7 +464,7 @@ export class HashIdentity {
         if (!liveAnchors.has(anchor)) retiredHashes.add(anchor);
       }
     }
-    return newHashes;
+    return { hashes: newHashes, lineIds };
   }
   /** Best-effort lineage read: a failed or absent store loses alignment, never correctness. */
   private async readLatestLineage(
@@ -616,6 +627,69 @@ export class HashIdentity {
   }
 
   /**
+   * Whether adding an edit's own `removedHashes` to `blockedHashes` alongside `mapStableHashes` can
+   * change the anchors `hashesFor` assigns for `newContent` from the same `prior`.
+   *
+   * `mapStableHashes` already marks every old anchor used, so a removed hash present in the prior
+   * hash list only raises the probe hint; it can move a fresh anchor only when that hint outranks
+   * every reused survivor and the first fresh anchor probes an already-used base index. Conservative:
+   * `true` tells the caller to recompute with the authoritative blocked set; `false` guarantees the
+   * single pass produced the same anchors.
+   */
+  removedHashesMayShiftAllocation(
+    oldContent: string,
+    oldHashes: readonly string[],
+    newContent: string,
+    removedHashes: ReadonlySet<string>,
+  ): boolean {
+    if (removedHashes.size === 0) return false;
+    const newLines = splitLines(newContent);
+    if (newLines.length === 0) return false;
+    const oldLines = splitLines(oldContent);
+    if (oldLines.length !== oldHashes.length) return true;
+    const oldHashIndex = new Map<string, number>();
+    for (let i = 0; i < oldHashes.length; i++) oldHashIndex.set(oldHashes[i]!, i);
+    const removedIndexes = new Set<number>();
+    let removedMax = -1;
+    for (const hash of removedHashes) {
+      const idx = hashToIndex(hash);
+      if (idx >= 0 && idx > removedMax) removedMax = idx;
+      const oldIdx = oldHashIndex.get(hash);
+      if (oldIdx === undefined) {
+        // Ref: docs/spec/content-addressed-line-identity-mvcc.md — the authoritative pass marks a hash the prior does not hold, changing the used bitset.
+        if (idx >= 0) return true;
+        continue;
+      }
+      removedIndexes.add(oldIdx);
+    }
+    if (removedMax < 0) return false;
+    const survivorCounts = new Map<string, number>();
+    for (let i = 0; i < oldHashes.length; i++) {
+      if (removedIndexes.has(i)) continue;
+      const line = oldLines[i]!;
+      survivorCounts.set(line, (survivorCounts.get(line) ?? 0) + 1);
+    }
+    const newCounts = new Map<string, number>();
+    for (const line of newLines) newCounts.set(line, (newCounts.get(line) ?? 0) + 1);
+    let freshExists = false;
+    for (const [line, count] of newCounts) {
+      if (count > (survivorCounts.get(line) ?? 0)) {
+        freshExists = true;
+        break;
+      }
+    }
+    if (!freshExists) return false;
+    for (let i = 0; i < oldHashes.length; i++) {
+      if (removedIndexes.has(i)) continue;
+      const idx = hashToIndex(oldHashes[i]!);
+      if (idx < removedMax) continue;
+      const line = oldLines[i]!;
+      // Ref: docs/spec/content-addressed-line-identity-mvcc.md — every survivor of a content whose new count covers its survivor count is reused, so its markHashUsed raises the single-pass hint at least to the blocked removed hash's hint.
+      if ((survivorCounts.get(line) ?? 0) <= (newCounts.get(line) ?? 0)) return false;
+    }
+    return true;
+  }
+  /**
    * The anchor assignment for a content whose lines the caller is about to walk themselves.
    *
    * The served read walks the text once — assigning an anchor AND keeping the page — which a
@@ -659,7 +733,7 @@ export class HashIdentity {
         options?.blockedHashes,
         collected,
       );
-      return this.walkPlan(aligned, collected, options?.retiredHashes);
+      return this.walkPlan(aligned.hashes, collected, options?.retiredHashes, aligned.lineIds);
     }
     return {
       assign: this.newLineAssigner(options?.blockedHashes, pathSeed),
@@ -675,10 +749,12 @@ export class HashIdentity {
     cached: string[],
     collected: Set<string>,
     sink: Set<string> | undefined,
+    lineIds?: (number | null)[],
   ): AnchorWalk {
     if (sink !== undefined) for (const hash of collected) sink.add(hash);
     return {
       cached,
+      ...(lineIds !== undefined ? { lineIds } : {}),
       ...(collected.size > 0 ? { retired: [...collected] } : {}),
     };
   }
@@ -747,7 +823,7 @@ export class HashIdentity {
     }
 
     const latest = await this.readLatestLineage(snapshotIO, path);
-    const newHashes =
+    const aligned =
       latest && latest.length > 0
         ? this.alignToLatestLineage(
             content,
@@ -756,7 +832,9 @@ export class HashIdentity {
             options?.blockedHashes,
             options?.retiredHashes,
           )
-        : this.fileScopedHashes(content, pathSeed, options?.blockedHashes);
+        : undefined;
+    const newHashes =
+      aligned?.hashes ?? this.fileScopedHashes(content, pathSeed, options?.blockedHashes);
     if (persist && snapshotIO) {
       try {
         await snapshotIO.upsert(
@@ -766,6 +844,7 @@ export class HashIdentity {
           newHashes,
           content,
           upsertOptions,
+          aligned?.lineIds,
         );
       } catch (error) {
         reportDiagnostic("hashline", "Failed to persist hash snapshot:", error);

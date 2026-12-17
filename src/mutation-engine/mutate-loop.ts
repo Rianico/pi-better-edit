@@ -16,10 +16,10 @@ import { runNoopPolicy } from "../noop-guard.js";
 import type { DesiredContent, NormalizedEditItem } from "../payload-contract.js";
 import { buildNeverServedEditHint, type ResolvedRange } from "../served-session/serve-render.js";
 import { createSessionHandle } from "../served-session/session.js";
-import { snapshotHashFor, snapshotIOFor } from "../snapshot-store";
+import { lineIdsByLine, snapshotHashFor } from "../snapshot-store";
 import type { SpanMode } from "../span-mode-config.js";
 import { abortIf, assertNever, splitLines } from "../utils.js";
-import { spliceWorkingBufferIds, workingBufferIds } from "./batch-span-gate.js";
+import { spliceWorkingBufferIds } from "./batch-span-gate.js";
 import { throwBatchRejection } from "./batch-rejection.js";
 import { leaseSpanSource } from "./edit-source.js";
 import type { ParsedItem } from "./types.js";
@@ -53,7 +53,15 @@ export interface MutateLoopState {
   literalDeclarations: number;
   union: { startLine: number; endLine: number; startHash: string; endHash: string };
   editedIntervals: ResolvedRange[];
-  lastApplied: { content: string; hashes: string[]; removedHashes: Set<string> } | undefined;
+  lastApplied:
+    | {
+        content: string;
+        hashes: string[];
+        removedHashes: Set<string>;
+        /** The anchors finalize commits for `state.content`: the working-buffer hashes, or the blocked-removal variant derived once when a removed hash could shift a fresh allocation. */
+        resultHashes: string[];
+      }
+    | undefined;
   blockedHashes: Set<string>;
   removedHashes: Set<string>;
 }
@@ -218,16 +226,12 @@ async function applyOneEdit(input: ApplyOneEditInput): Promise<ApplyOneEditOutco
       cause: "never-served",
     });
   const removedHashes = collectRemovedHashes(input.edit, input.hashes);
-  // SAFETY: the options object is typed by HashIdentity's internal parameter shape, which the
-  // SAFETY: caller never sees; every field above is already typed, so the cast widens nothing.
   const nextHashes = await defaultHashIdentity.hashesFor(nextContent, {
     path: input.absolutePath,
     prior: { content: input.content, hashes: input.hashes, removedHashes },
     persist: false,
-    snapshotIO: snapshotIOFor(input.store),
-    // SAFETY: blockedHashes passed as ReadonlySet via unknown for HashIdentity compatibility — input.blockedHashes is already typed, cast preserves immutability
-    blockedHashes: input.blockedHashes as unknown as ReadonlySet<string> | undefined,
-  } as unknown as Parameters<typeof defaultHashIdentity.hashesFor>[1]);
+    ...(input.blockedHashes !== undefined ? { blockedHashes: input.blockedHashes } : {}),
+  });
   return {
     kind: "applied",
     content: nextContent,
@@ -393,7 +397,7 @@ export async function runMutateLoop(input: MutateLoopInput): Promise<MutateLoopS
   let currentHashes = originalHashes;
   let currentIds: (number | null)[] = isPreview
     ? []
-    : workingBufferIds(store, absolutePath, originalNormalized);
+    : lineIdsByLine(store, absolutePath, originalNormalized);
   const baselineLineById = new Map<number, number>();
   currentIds.forEach((id, i) => {
     if (id !== null) baselineLineById.set(id, i + 1);
@@ -580,6 +584,25 @@ export async function runMutateLoop(input: MutateLoopInput): Promise<MutateLoopS
     pushAppliedWarnings(outcome.anchorWarnings, outcome.neverServedCount);
   }
 
+  let resultHashes = currentHashes;
+  if (
+    lastApplied &&
+    defaultHashIdentity.removedHashesMayShiftAllocation(
+      lastApplied.content,
+      lastApplied.hashes,
+      currentContent,
+      lastApplied.removedHashes,
+    )
+  ) {
+    // Ref: docs/spec/content-addressed-line-identity-mvcc.md — the rare removed-hash probe-hint collision: derive the finalize-authoritative anchors once, with the batch's removals blocked exactly as finalize used to.
+    resultHashes = await defaultHashIdentity.hashesFor(currentContent, {
+      path: absolutePath,
+      prior: lastApplied,
+      persist: false,
+      blockedHashes: batchBlockedHashes,
+    });
+  }
+
   if (neverServedTotal > 0) {
     warnings.push(buildNeverServedEditHint({ count: neverServedTotal }));
   }
@@ -600,7 +623,7 @@ export async function runMutateLoop(input: MutateLoopInput): Promise<MutateLoopS
       endHash: unionEndHash,
     },
     editedIntervals,
-    lastApplied,
+    lastApplied: lastApplied === undefined ? undefined : { ...lastApplied, resultHashes },
     blockedHashes: batchBlockedHashes,
     removedHashes: accumulatedRemoved,
   };

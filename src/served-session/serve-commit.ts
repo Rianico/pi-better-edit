@@ -6,6 +6,7 @@ import {
 } from "../served-spans.js";
 import { reportDiagnostic } from "../diagnostics.js";
 import type { ServedRow } from "./serve-render.js";
+import { recordAnchorLine } from "./anchor-line-map.js";
 import { createSessionHandle } from "./session.js";
 
 /**
@@ -97,6 +98,19 @@ export async function commitServe(input: ServeCommitInput): Promise<void> {
   if (input.servedRows.length > 0) {
     try {
       await recordServe(input);
+      if (input.content !== undefined && input.contentHash !== undefined) {
+        for (const row of input.servedRows) {
+          if (row.hash !== null) {
+            recordAnchorLine(
+              input.sessionKey,
+              input.path,
+              row.hash,
+              row.position + 1,
+              input.contentHash,
+            );
+          }
+        }
+      }
     } catch (error) {
       if (input.onRecordFailure === "propagate") throw error;
       reportDiagnostic("served-session", "Failed to record served rows:", error);

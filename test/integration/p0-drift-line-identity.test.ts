@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { readFile, writeFile } from "fs/promises";
+import { describe, expect, it, vi } from "vitest";
+import { readFile, realpath, writeFile } from "fs/promises";
 import {
   withTempFile,
   setupIntegrationTest,
@@ -7,7 +7,10 @@ import {
   extractHash,
   anchorRows,
 } from "../support/fixtures";
-import { loadBlockedHashes, sessionKeyFor } from "../../src/served-session/session.js";
+import { loadBlockedHashes, loadLeases, sessionKeyFor } from "../../src/served-session/session.js";
+import { loadHashStore } from "../../src/hash-store.js";
+import { defaultHashIdentity } from "../../src/hashline/hash-identity.js";
+import { snapshotHashFor, upsertSnapshotFor } from "../../src/snapshot-store";
 
 const SMALL_CPP = `int f1(int x) {
 \tif (x > 0) {
@@ -911,6 +914,159 @@ describe("T3 — homogeneous lineage carry, tombstones, and driftNotice shape (#
 
       expect(getText(e2)).toContain("Successfully edited");
       expect(await readFile(path, "utf-8")).toBe("head\n  } // first\n  } // second\ntail\n");
+    });
+  });
+});
+
+async function committedLineIds(path: string, content: string): Promise<number[]> {
+  const store = await loadHashStore();
+  const rows = store.db
+    .prepare(
+      "SELECT ll.line_id FROM line_lineage ll JOIN file_snapshots fs ON fs.snapshot_id = ll.snapshot_id " +
+        "WHERE fs.path = ? AND fs.snapshot_hash = ? ORDER BY ll.line_number ASC",
+    )
+    .all(path, snapshotHashFor(content)) as unknown as { line_id: number }[];
+  return rows.map((row) => row.line_id);
+}
+
+describe("aligned identities carried into snapshot materialization (#408)", () => {
+  it("materializes a drifted read with the alignment's identities, not a second pairing against a newer snapshot", async () => {
+    const original = "alpha\nbravo\ncharlie\n";
+    const drifted = "head\nalpha\nbravo\ncharlie\n";
+    const concurrent = "omega\npartial\n";
+    await withTempFile("concurrent.txt", original, async ({ cwd, path }) => {
+      const { ctx, readTool } = setupIntegrationTest(cwd);
+      const canonicalPath = await realpath(path);
+      await readTool.execute("r0", { file: "concurrent.txt" }, undefined, undefined, ctx);
+      await writeFile(path, drifted, "utf-8");
+
+      const originalWalk = defaultHashIdentity.anchorsForWalk.bind(defaultHashIdentity);
+      const spy = vi
+        .spyOn(defaultHashIdentity, "anchorsForWalk")
+        .mockImplementation(async (content, options) => {
+          const plan = await originalWalk(content, options);
+          await upsertSnapshotFor({
+            path: canonicalPath,
+            snapshotHash: snapshotHashFor(concurrent),
+            lineCount: 2,
+            hashes: ["AAAA", "BBBB"],
+            content: concurrent,
+            lineIds: [90, 91],
+          });
+          return plan;
+        });
+      try {
+        const readRes = await readTool.execute(
+          "r1",
+          { file: "concurrent.txt" },
+          undefined,
+          undefined,
+          ctx,
+        );
+        expect(anchorRows(getText(readRes))).toHaveLength(4);
+      } finally {
+        spy.mockRestore();
+      }
+
+      // Ref: docs/spec/content-addressed-line-identity-mvcc.md — counter advanced to 4 after r0; the aligned drift adds one fresh line and inherits 1-3.
+      expect(await committedLineIds(canonicalPath, drifted)).toEqual([4, 1, 2, 3]);
+    });
+  });
+
+  it("materializes an externally drifted edit-load snapshot with aligned duplicate identities and a drift notice", async () => {
+    const original = "x\na\ny\na\nz\n";
+    const drifted = "x\ny\na\nz\n";
+    await withTempFile("edit-drift-ids.txt", original, async ({ cwd, path }) => {
+      const { ctx, readTool, editTool } = setupIntegrationTest(cwd);
+      const canonicalPath = await realpath(path);
+      const r1 = await readTool.execute(
+        "r1",
+        { file: "edit-drift-ids.txt" },
+        undefined,
+        undefined,
+        ctx,
+      );
+      const survivor = extractHash(anchorRows(getText(r1))[3]!);
+      await writeFile(path, drifted, "utf-8");
+
+      const editRes = await editTool.execute(
+        "e1",
+        {
+          file: "edit-drift-ids.txt",
+          edits: [{ anchor_from: survivor, anchor_to: survivor, text: "A" }],
+        },
+        undefined,
+        undefined,
+        ctx,
+      );
+
+      expect(await readFile(path, "utf-8")).toBe("x\ny\nA\nz\n");
+      expect(getText(editRes)).toContain("Successfully edited");
+      const notice = (editRes as { details?: { driftNotice?: unknown } }).details?.driftNotice;
+      expect(typeof notice).toBe("string");
+      expect((notice as string).length).toBeGreaterThan(0);
+      // Ref: docs/spec/content-addressed-line-identity-mvcc.md
+      expect(await committedLineIds(canonicalPath, drifted)).toEqual([1, 3, 4, 5]);
+    });
+  });
+
+  it("materializes a drifted duplicate-line read with inherited ids, mirrored leases, and tombstones", async () => {
+    const original = "x\na\ny\na\nz\n";
+    const drifted = "head\nx\ny\na\nz\n";
+    await withTempFile("read-drift-ids.txt", original, async ({ cwd, path }) => {
+      const { ctx, readTool } = setupIntegrationTest(cwd);
+      const canonicalPath = await realpath(path);
+      const sessionKey = sessionKeyFor(ctx);
+      const r1 = await readTool.execute(
+        "r1",
+        { file: "read-drift-ids.txt" },
+        undefined,
+        undefined,
+        ctx,
+      );
+      const deleted = extractHash(anchorRows(getText(r1))[1]!);
+      await writeFile(path, drifted, "utf-8");
+
+      const r2 = await readTool.execute(
+        "r2",
+        { file: "read-drift-ids.txt" },
+        undefined,
+        undefined,
+        ctx,
+      );
+      expect(anchorRows(getText(r2))).toHaveLength(5);
+      expect([...(await loadBlockedHashes(sessionKey, path))]).toContain(deleted);
+      // Ref: docs/spec/content-addressed-line-identity-mvcc.md
+      expect(await committedLineIds(canonicalPath, drifted)).toEqual([6, 1, 3, 4, 5]);
+      const store = await loadHashStore();
+      const leases = loadLeases(store, sessionKey, canonicalPath)
+        .filter(
+          (lease) =>
+            lease.retired_at === null && lease.served_snapshot_hash === snapshotHashFor(drifted),
+        )
+        .sort((left, right) => left.served_line_number - right.served_line_number);
+      expect(leases.map((lease) => lease.line_id)).toEqual([6, 1, 3, 4, 5]);
+    });
+  });
+
+  it("materializes a homogeneous-run shrink read with the ordinal-carried identities", async () => {
+    const original = "head\n  }\n  }\n  }\n  }\ntail\n";
+    const drifted = "head\n  }\n  }\ntail\n";
+    await withTempFile("run-shrink-ids.txt", original, async ({ cwd, path }) => {
+      const { ctx, readTool } = setupIntegrationTest(cwd);
+      const canonicalPath = await realpath(path);
+      await readTool.execute("r1", { file: "run-shrink-ids.txt" }, undefined, undefined, ctx);
+      await writeFile(path, drifted, "utf-8");
+      const r2 = await readTool.execute(
+        "r2",
+        { file: "run-shrink-ids.txt" },
+        undefined,
+        undefined,
+        ctx,
+      );
+      expect(anchorRows(getText(r2))).toHaveLength(4);
+      // Ref: docs/spec/content-addressed-line-identity-mvcc.md
+      expect(await committedLineIds(canonicalPath, drifted)).toEqual([1, 2, 3, 6]);
     });
   });
 });

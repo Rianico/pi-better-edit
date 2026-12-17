@@ -36,6 +36,7 @@ import { formatPageHeader } from "./file-content/served-header.js";
 import { toCwd } from "./paths.js";
 import { DomainError, withPayloadSubject } from "./domain-errors.js";
 import { notifyServedSpans, servedRowsToSpans } from "./served-spans.js";
+import { recordAnchorLine } from "./served-session/anchor-line-map.js";
 import { fileSnap } from "./file-reader.js";
 import {
   adoptStatSnapshotFor,
@@ -731,22 +732,27 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
             }
             if (unmatched.length > 0) {
               const enrollments = await Promise.all(
-                unmatched.map(async (entry) => ({
-                  descriptor: {
-                    path: entry.prepared.absolutePath,
-                    snapshotHash: snapshotHashFor(entry.prepared.normalized),
-                    lineCount: entry.prepared.lineTotals.split,
-                    hashes: await fullHashesFor(entry, store),
-                    content: entry.prepared.normalized,
-                  },
-                  options: {
-                    retireLeases: true,
-                    leases: { sessionKey, rows: servedRowsOf(entry) },
-                    ...(entry.prepared.statKey !== undefined
-                      ? { statKey: entry.prepared.statKey }
-                      : {}),
-                  },
-                })),
+                unmatched.map(async (entry) => {
+                  const prepared = entry.prepared;
+                  const hashes = await fullHashesFor(entry, store);
+                  return {
+                    descriptor: {
+                      path: prepared.absolutePath,
+                      snapshotHash: snapshotHashFor(prepared.normalized),
+                      lineCount: prepared.lineTotals.split,
+                      hashes,
+                      content: prepared.normalized,
+                      ...(prepared.lineIds !== undefined && hashes === prepared.fileHashes
+                        ? { lineIds: prepared.lineIds }
+                        : {}),
+                    },
+                    options: {
+                      retireLeases: true,
+                      leases: { sessionKey, rows: servedRowsOf(entry) },
+                      ...(prepared.statKey !== undefined ? { statKey: prepared.statKey } : {}),
+                    },
+                  };
+                }),
               );
               await upsertSnapshotsFor(enrollments);
             }
@@ -769,6 +775,18 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
                 ? { blockedHashes: entry.prepared.retiredHashes }
                 : {}),
             });
+            const snapshot = snapshotHashFor(entry.prepared.normalized);
+            for (const row of servedRowsOf(entry)) {
+              if (row.hash !== null) {
+                recordAnchorLine(
+                  sessionKey,
+                  entry.prepared.absolutePath,
+                  row.hash,
+                  row.position + 1,
+                  snapshot,
+                );
+              }
+            }
             if (isFullRead) await session.clearDrift();
             if (entry.mode === "outline") {
               const servedLines = servedRowsOf(entry)

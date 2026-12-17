@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { loadHashStore } from "../../src/hash-store.js";
 import { prepareFile } from "../../src/file-content/index.js";
 import { contentChecksum } from "../../src/hashline/hasher.js";
-import { snapshotIOFor } from "../../src/snapshot-store";
+import { snapshotHashFor, snapshotIOFor } from "../../src/snapshot-store";
 import { withTempFile } from "../support/fixtures.js";
 
 describe("FileContent — deep seam", () => {
@@ -70,6 +70,33 @@ describe("FileContent — deep seam", () => {
       );
       const res = await prepareFile("cache.txt", cwd, { store, noPersist: true });
       expect(res.fileHashes).toEqual(["ZZZZ"]);
+    });
+  });
+
+  it("carries the alignment's inherited line identities for drifted content without persisting", async () => {
+    const prior = "alpha\nbravo\ncharlie\n";
+    const drifted = "head1\nhead2\nalpha\nbravo\ncharlie\n";
+    await withTempFile("drift.txt", drifted, async ({ cwd, path }) => {
+      const store = await loadHashStore();
+      await snapshotIOFor(store).upsert(
+        join(cwd, "drift.txt"),
+        contentChecksum(prior),
+        3,
+        ["AAAA", "BBBB", "CCCC"],
+        prior,
+        {},
+      );
+      const res = await prepareFile("drift.txt", cwd, {
+        store,
+        noPersist: true,
+        render: "served",
+      });
+      expect(res.fileHashes).toHaveLength(5);
+      expect(res.lineIds).toEqual([null, null, 1, 2, 3]);
+      const committed = store.db
+        .prepare("SELECT COUNT(*) AS n FROM file_snapshots WHERE path = ? AND snapshot_hash = ?")
+        .get(path, snapshotHashFor(drifted)) as { n: number };
+      expect(committed.n).toBe(0);
     });
   });
 });

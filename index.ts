@@ -8,6 +8,7 @@ import { registerSearchHook } from "./src/search-hook.js";
 import { createLifecycleHooks } from "./src/lifecycle-hooks/index.js";
 import { registerLensCommand } from "./src/integrations/pi-lens/command.js";
 import { attachIOBridgeAdapter } from "./src/integrations/pi-lens/io-bridge-adapter.js";
+import { createEditRangeFloorWarning } from "./src/integrations/pi-lens/edit-range-floor.js";
 import { registerJanitorHooks } from "./src/store-janitor.js";
 import { registerRefusalTallyRelease } from "./src/served-session/refusal-tally.js";
 import { createReadSpanProvider } from "./src/read-expansion/read-provider.js";
@@ -38,7 +39,11 @@ export default function (pi: ExtensionAPI): void {
   const hooks = createLifecycleHooks();
 
   const session = createStoreSession();
-  pi.on("session_start", () => session.attach());
+  const warnEditRangeFloors = createEditRangeFloorWarning();
+  pi.on("session_start", () => {
+    session.attach();
+    warnEditRangeFloors();
+  });
 
   // SAFETY: pi.on is typed for known lifecycle events only — string key widening needed to register lifecycle hooks whose contract is validated by createLifecycleHooks and matches runtime pi.on behavior.
   (pi as unknown as { on: (e: string, h: unknown) => void }).on(
