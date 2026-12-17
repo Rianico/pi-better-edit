@@ -22,10 +22,19 @@ type SpanRef = {
 };
 
 /**
+ * Resolved edit line range reported to the upstream read guard (issue #377): 1-based inclusive lines
+ * in the coordinates of the read snapshot the item's anchors belong to. `null` means no signal.
+ */
+type EditRange = { from: number; to: number };
+
+/**
  * Wire item (ticket-04): exactly one payload per item — `text` or `text_ref` — over the inclusive
  * anchor pair, with optional `at` placement. There is no `op` field and no verbs: the key set IS
  * the vocabulary; content comes from the copy of another served file, which the wire expresses as
  * `text_ref.file` (docs/.archive_adrs/0007-merged-edit-payload-hoisted-path.md).
+ *
+ * `range` is producer metadata, not model input: `prepareArguments` deletes any supplied value and
+ * sets the resolved range (or null), and `normalizedItemFrom` drops it before the engine shape.
  */
 export type EditItem = {
   anchor_from: string;
@@ -33,6 +42,7 @@ export type EditItem = {
   at?: "in-place" | "before" | "after";
   text?: string;
   text_ref?: SpanRef;
+  range?: EditRange | null;
 };
 
 type EditMode = "general" | "literal";
@@ -158,6 +168,16 @@ export const editItemSchema = Type.Object(
       ]),
     ),
     text_ref: Type.Optional(Type.Union([textRefSchema, Type.Null()])),
+    // Ref: docs/.archive_adrs/0036-optional-wire-fields-declared-nullable.md
+    range: Type.Optional(
+      Type.Union([
+        Type.Object(
+          { from: Type.Integer({ minimum: 1 }), to: Type.Integer({ minimum: 1 }) },
+          { additionalProperties: false },
+        ),
+        Type.Null(),
+      ]),
+    ),
   },
   {
     additionalProperties: false,
@@ -262,8 +282,12 @@ function sanitizePath(value: unknown): string | null {
 const ITEM_KEY_SETS: readonly (readonly string[])[] = [
   ["anchor_from", "anchor_to", "text"],
   ["anchor_from", "anchor_to", "at", "text"],
+  ["anchor_from", "anchor_to", "text", "range"],
+  ["anchor_from", "anchor_to", "at", "text", "range"],
   ["anchor_from", "anchor_to", "text_ref"],
   ["anchor_from", "anchor_to", "at", "text_ref"],
+  ["anchor_from", "anchor_to", "text_ref", "range"],
+  ["anchor_from", "anchor_to", "at", "text_ref", "range"],
 ];
 
 function keySetEquals(keys: Set<string>, shape: readonly string[]): boolean {
@@ -288,7 +312,7 @@ function isAbsentValue(value: unknown): value is null | undefined {
  */
 function foldAbsentSlots(item: Record<string, unknown>): Record<string, unknown> {
   const folded: Record<string, unknown> = { ...item };
-  for (const key of ["text", "text_ref", "at"] as const) {
+  for (const key of ["text", "text_ref", "at", "range"] as const) {
     if (isAbsentValue(folded[key])) delete folded[key];
   }
   if (isRec(folded.text_ref)) {
@@ -313,7 +337,7 @@ function analyzeItem(value: unknown, index: number): string | undefined {
         `Choice B (copy/cut served span): keep "text_ref" and delete "text" from the JSON object.`
       );
     }
-    const payloadKeys = new Set(["anchor_from", "anchor_to", "at", "text", "text_ref"]);
+    const payloadKeys = new Set(["anchor_from", "anchor_to", "at", "text", "text_ref", "range"]);
     const offending = [...keys].filter((key) => !payloadKeys.has(key));
     const missing = ["anchor_from", "anchor_to"].filter((key) => !keys.has(key));
     const clauses: string[] = [];
@@ -328,7 +352,7 @@ function analyzeItem(value: unknown, index: number): string | undefined {
     }
     return `edit[${index}] has ${clauses.join(";")} (${ITEM_SHAPE}).`;
   }
-  const { anchor_from, anchor_to, at, text, text_ref } = value;
+  const { anchor_from, anchor_to, at, text, text_ref, range } = value;
   if (typeof anchor_from !== "string" || typeof anchor_to !== "string") {
     return `edit[${index}] "anchor_from"/"anchor_to" must be bare ${HASH_LEN}-char hash anchor strings copied from served output (before │): both anchors are required, so null is not a value here.`;
   }
@@ -340,6 +364,30 @@ function analyzeItem(value: unknown, index: number): string | undefined {
       return `edit[${index}] "at" must be "in-place", "before" or "after" when present.`;
     }
   }
+  if (!isAbsentValue(range)) {
+    if (!isRec(range)) {
+      return `edit[${index}] "range" must be { from, to } with 1-based inclusive integers, or null.`;
+    }
+    const rangeOffending = Object.keys(range).filter((key) => key !== "from" && key !== "to");
+    if (rangeOffending.length > 0) {
+      return `edit[${index}] "range" has unsupported field(s) ${quoted(rangeOffending)}; it is { from, to }.`;
+    }
+    const { from, to } = range;
+    if (
+      typeof from !== "number" ||
+      typeof to !== "number" ||
+      !Number.isInteger(from) ||
+      !Number.isInteger(to) ||
+      from < 1 ||
+      to < 1
+    ) {
+      return `edit[${index}] "range" must carry 1-based inclusive integer "from" and "to" lines.`;
+    }
+    if (from > to) {
+      return `edit[${index}] "range" must satisfy "from" <= "to" (reversed anchors are healed before the range is reported).`;
+    }
+  }
+
   if (hasText) {
     if (typeof text !== "string") {
       return `edit[${index}] "text" must be a string with \\n line separators, not an array. An empty string deletes the range.`;
@@ -516,6 +564,23 @@ export function getPreviewInput(args: unknown): { file: string; edits: EditItem[
   return req;
 }
 
+/**
+ * Defense in depth for direct engine callers: the producer-only `range` metadata never crosses the
+ * admission boundary. `prepareArguments` sets it; `normReq` drops it from the normalized item, and
+ * this keeps a caller that skipped `prepareArguments` from carrying it inward at all.
+ */
+export function stripEditRanges(input: unknown): RawPayload {
+  if (!isRec(input) || !Array.isArray(input.edits)) return input as RawPayload;
+  let changed = false;
+  const edits = input.edits.map((item) => {
+    if (!isRec(item) || !("range" in item)) return item;
+    changed = true;
+    const copy = { ...item };
+    delete copy.range;
+    return copy;
+  });
+  return (changed ? { ...input, edits } : input) as RawPayload;
+}
 const ROOT_KS = new Set(["file", "edits", "mode", "dry_run"]);
 
 const PLACEMENTS = ["in-place", "before", "after"] as const satisfies readonly Placement[];

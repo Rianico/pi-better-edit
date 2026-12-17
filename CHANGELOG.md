@@ -8,6 +8,10 @@
 * **store:** write a snapshot's lineage in 500-row multi-row `INSERT` chunks instead of one prepared statement per line, cutting the lineage write of a 30k-line edit from 65-91 ms to 40-60 ms. Line order, the caller's transaction and the returned snapshot id are unchanged. (#394)
 * **store:** grant leases only for the served diff rows a committed edit already knows, then re-stamp the remaining active leases' snapshot hash in one UPDATE inside the same transaction, so the uniform fast path still selects served coordinates. The served mirror stays dense and retirement is unchanged; the edit/undo lifecycle hook records the mirror only because materialization already granted the leases. (#400)
 
+### Features
+
+* **pi-lens:** report each edit item's resolved served line range as `edits[].range` so the read guard can re-check an anchor edit on a >3,000-line file: a serve-time anchor→line map feeds `prepareArguments`, reversed anchors heal to min/max, `before`/`after` sends the boundary line, a same-file `cut` covers the retired source span, and a miss, mixed snapshot or dry run sends `null`. Ranges come only from content-bearing serves. The field is stripped before admission and never reaches the engine. (#404)
+
 ## [2.22.3] - 2026-12-09
 
 ### Bug Fixes
