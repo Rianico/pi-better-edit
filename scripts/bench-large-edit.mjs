@@ -31,9 +31,45 @@ function argValue(flag) {
   return undefined;
 }
 
+function parseOnlySelection(args, scenarios) {
+  let present = false;
+  let value;
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (arg === "--only") {
+      present = true;
+      const next = args[index + 1];
+      value = next === undefined || next.startsWith("--") ? undefined : next;
+      if (value !== undefined) index += 1;
+    } else if (arg.startsWith("--only=")) {
+      present = true;
+      value = arg.slice("--only=".length);
+    }
+  }
+  if (!present) return { ok: true, only: undefined };
+  if (value === undefined || value.length === 0) {
+    return { ok: false, message: "--only requires a non-empty comma-separated scenario list" };
+  }
+  const tokens = value.split(",");
+  if (tokens.some((slug) => slug.length === 0)) {
+    return {
+      ok: false,
+      message: `--only contains an empty scenario slug in ${JSON.stringify(value)}`,
+    };
+  }
+  const valid = scenarios.map((scenario) => scenario.slug);
+  const validSet = new Set(valid);
+  const unknown = tokens.filter((slug) => !validSet.has(slug));
+  if (unknown.length > 0) {
+    return {
+      ok: false,
+      message: `unknown scenario ${unknown.map((slug) => JSON.stringify(slug)).join(", ")}`,
+    };
+  }
+  return { ok: true, only: new Set(tokens) };
+}
+
 const jsonOut = argValue("--json");
-const onlyArg = argValue("--only");
-const only = onlyArg === undefined ? undefined : new Set(onlyArg.split(",").filter(Boolean));
 const fragmentPaths = [];
 let exitCode = 0;
 
@@ -54,81 +90,113 @@ try {
     logLevel: "warning",
   });
 
-  const listed = execFileSync(process.execPath, [bundle, "--list-scenarios"], {
-    cwd: root,
-    encoding: "utf-8",
-  });
-  const scenarios = JSON.parse(listed.trim());
-  const selected = scenarios.filter((scenario) => only === undefined || only.has(scenario.slug));
+  const probeDir = await mkdtemp(join(tmpdir(), "pi-bench-large-probe-"));
+  let scenarios;
+  try {
+    const listed = execFileSync(process.execPath, [bundle, "--list-scenarios"], {
+      cwd: root,
+      encoding: "utf-8",
+      env: { ...process.env, ...sandboxEnv(probeDir) },
+    });
+    scenarios = JSON.parse(listed.trim());
+  } finally {
+    await rm(probeDir, { recursive: true, force: true });
+  }
 
-  console.log("pi-better-edit large-file benchmark (dev-only, registered read/edit tools)");
-  console.log(
-    `host: ${process.platform}/${process.arch}, ${availableParallelism()} logical CPUs, Node ${process.version}`,
-  );
-  console.log(
-    "isolation: fresh process + fresh sandbox store per scenario; fresh fixture path + fresh session key per run",
-  );
-
-  const reports = [];
-  for (const scenario of selected) {
-    const storeDir = await mkdtemp(join(tmpdir(), "pi-bench-large-store-"));
-    const fragmentPath = join(work, `.bench-large-edit-${scenario.slug}.json`);
-    fragmentPaths.push(fragmentPath);
-    try {
-      const result = spawnSync(
-        process.execPath,
-        [bundle, "--worker", "--only", scenario.slug, "--store", storeDir, "--json", fragmentPath],
-        {
-          cwd: root,
-          encoding: "utf-8",
-          env: { ...process.env, ...sandboxEnv(storeDir) },
-        },
+  const selection = parseOnlySelection(process.argv.slice(2), scenarios);
+  if (!selection.ok) {
+    console.error(
+      `bench: ${selection.message}. Valid scenarios: ${scenarios.map((scenario) => scenario.slug).join(", ")}`,
+    );
+    exitCode = 1;
+  } else {
+    const only = selection.only;
+    const selected = scenarios.filter((scenario) => only === undefined || only.has(scenario.slug));
+    if (selected.length === 0) {
+      console.error(
+        `bench: scenario selection matched no scenarios. Valid scenarios: ${scenarios.map((scenario) => scenario.slug).join(", ")}`,
       );
-      if (result.stdout) process.stdout.write(result.stdout);
-      if (result.stderr) process.stderr.write(result.stderr);
-      if (result.error) throw result.error;
-      if (result.status !== 0) {
-        exitCode = result.status ?? 1;
+      exitCode = 1;
+    } else {
+      console.log("pi-better-edit large-file benchmark (dev-only, registered read/edit tools)");
+      console.log(
+        `host: ${process.platform}/${process.arch}, ${availableParallelism()} logical CPUs, Node ${process.version}`,
+      );
+      console.log(
+        "isolation: fresh process + fresh sandbox store per scenario; fresh fixture path + fresh session key per run",
+      );
+
+      const reports = [];
+      for (const scenario of selected) {
+        const storeDir = await mkdtemp(join(tmpdir(), "pi-bench-large-store-"));
+        const fragmentPath = join(work, `.bench-large-edit-${scenario.slug}.json`);
+        fragmentPaths.push(fragmentPath);
+        try {
+          const result = spawnSync(
+            process.execPath,
+            [
+              bundle,
+              "--worker",
+              "--only",
+              scenario.slug,
+              "--store",
+              storeDir,
+              "--json",
+              fragmentPath,
+            ],
+            {
+              cwd: root,
+              encoding: "utf-8",
+              env: { ...process.env, ...sandboxEnv(storeDir) },
+            },
+          );
+          if (result.stdout) process.stdout.write(result.stdout);
+          if (result.stderr) process.stderr.write(result.stderr);
+          if (result.error) throw result.error;
+          if (result.status !== 0) {
+            exitCode = result.status ?? 1;
+          }
+          try {
+            const fragment = JSON.parse(await readFile(fragmentPath, "utf-8"));
+            for (const report of fragment.scenarios) reports.push(report);
+          } catch {
+            console.error(`bench: scenario ${scenario.slug} produced no JSON report`);
+            exitCode = exitCode === 0 ? 1 : exitCode;
+          }
+        } finally {
+          await rm(storeDir, { recursive: true, force: true });
+        }
       }
-      try {
-        const fragment = JSON.parse(await readFile(fragmentPath, "utf-8"));
-        for (const report of fragment.scenarios) reports.push(report);
-      } catch {
-        console.error(`bench: scenario ${scenario.slug} produced no JSON report`);
-        exitCode = exitCode === 0 ? 1 : exitCode;
+
+      const totalErrors = reports.reduce((sum, report) => sum + report.errors, 0);
+      const startLoad = reports.length > 0 ? reports[0].loadavg.start : loadavg();
+      const endLoad = reports.length > 0 ? reports[reports.length - 1].loadavg.end : loadavg();
+
+      console.log("");
+      console.log(`loadavg end:   ${endLoad.map((value) => value.toFixed(2)).join(" ")}`);
+      console.log(`total failures across scenarios: ${totalErrors}`);
+
+      if (jsonOut !== undefined) {
+        const payload = {
+          host: {
+            node: process.version,
+            platform: process.platform,
+            arch: process.arch,
+            cpus: availableParallelism(),
+          },
+          loadavg: { start: startLoad, end: endLoad },
+          isolation:
+            "fresh process + fresh sandbox store per scenario; fresh fixture path + fresh session key per run",
+          totalErrors,
+          scenarios: reports,
+        };
+        await writeFile(jsonOut, `${JSON.stringify(payload, null, 2)}\n`, "utf-8");
+        console.log(`json written: ${jsonOut}`);
       }
-    } finally {
-      await rm(storeDir, { recursive: true, force: true });
+
+      if (totalErrors > 0) exitCode = exitCode === 0 ? 1 : exitCode;
     }
   }
-
-  const totalErrors = reports.reduce((sum, report) => sum + report.errors, 0);
-  const startLoad = reports.length > 0 ? reports[0].loadavg.start : loadavg();
-  const endLoad = reports.length > 0 ? reports[reports.length - 1].loadavg.end : loadavg();
-
-  console.log("");
-  console.log(`loadavg end:   ${endLoad.map((value) => value.toFixed(2)).join(" ")}`);
-  console.log(`total failures across scenarios: ${totalErrors}`);
-
-  if (jsonOut !== undefined) {
-    const payload = {
-      host: {
-        node: process.version,
-        platform: process.platform,
-        arch: process.arch,
-        cpus: availableParallelism(),
-      },
-      loadavg: { start: startLoad, end: endLoad },
-      isolation:
-        "fresh process + fresh sandbox store per scenario; fresh fixture path + fresh session key per run",
-      totalErrors,
-      scenarios: reports,
-    };
-    await writeFile(jsonOut, `${JSON.stringify(payload, null, 2)}\n`, "utf-8");
-    console.log(`json written: ${jsonOut}`);
-  }
-
-  if (totalErrors > 0) exitCode = exitCode === 0 ? 1 : exitCode;
 } catch (error) {
   console.error(error);
   exitCode = 1;

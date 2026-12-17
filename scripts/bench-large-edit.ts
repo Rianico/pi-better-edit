@@ -81,8 +81,9 @@ function resultText(result: { content: Array<{ text?: string }> }, label: string
 function scanReadRows(
   text: string,
   wanted: ReadonlySet<string>,
-): { rowCount: number; anchors: Map<string, string> } {
+): { rowCount: number; anchors: Map<string, string>; contents: string[] } {
   const anchors = new Map<string, string>();
+  const contents: string[] = [];
   let rowCount = 0;
   let start = 0;
   while (start <= text.length) {
@@ -94,20 +95,36 @@ function scanReadRows(
       if (/^[A-Za-z0-9]{4}$/.test(hash)) {
         rowCount++;
         const content = row.slice(5);
+        contents.push(content);
         if (wanted.has(content)) anchors.set(content, hash);
       }
     }
     if (nl === -1) break;
     start = nl + 1;
   }
-  return { rowCount, anchors };
+  return { rowCount, anchors, contents };
 }
 
-function verifyReadResult(text: string, expectedLines: number, targetLine: string): boolean {
-  const { rowCount, anchors } = scanReadRows(text, new Set([targetLine]));
-  // Ref: docs/analysis/large-file-edit-benchmark.md — reads are byte-budgeted, so verify rows and target
-
-  return rowCount > 0 && rowCount <= expectedLines && anchors.has(targetLine);
+function verifyReadResult(
+  text: string,
+  expectedLines: number,
+  readWindow: { offset: number; limit: number } | undefined,
+  targetLine: string,
+): boolean {
+  const { rowCount, anchors, contents } = scanReadRows(text, new Set([targetLine]));
+  if (rowCount === 0 || rowCount > expectedLines) return false;
+  if (readWindow === undefined) return anchors.has(targetLine);
+  const expectedCount = Math.min(readWindow.limit, expectedLines - readWindow.offset + 1);
+  if (rowCount > expectedCount) return false;
+  const truncated =
+    /stopped at|\[Window does not fit|\[Read budget exhausted|\[Line \d+: .*not shown\.\]/.test(
+      text,
+    );
+  if (!truncated && rowCount !== expectedCount) return false;
+  for (let index = 0; index < rowCount; index++) {
+    if (contents[index] !== `item_${readWindow.offset + index}`) return false;
+  }
+  return anchors.has(targetLine);
 }
 
 type BaseCacheEntry = { lines: string[]; content: string };
@@ -357,7 +374,7 @@ async function runReadSample(
     if (spec.kind === "warmRead") {
       const warmup = await invokeTool(readTool, readParams, ctx);
       const warmupText = resultText(warmup, `${spec.slug} warmup read`);
-      if (!verifyReadResult(warmupText, spec.lines, targetLine)) {
+      if (!verifyReadResult(warmupText, spec.lines, spec.readWindow, targetLine)) {
         throw new Error(`warmup read verification failed for ${spec.lines} lines`);
       }
     }
@@ -370,7 +387,7 @@ async function runReadSample(
           outcome.value as { content: Array<{ text?: string }> },
           `${spec.slug} timed read`,
         );
-        verified = verifyReadResult(text, spec.lines, targetLine);
+        verified = verifyReadResult(text, spec.lines, spec.readWindow, targetLine);
         if (!verified) {
           failure = new Error(`timed read verification failed for ${spec.lines} lines`);
         }
@@ -417,10 +434,44 @@ function flagValue(argv: readonly string[], flag: string): string | undefined {
   return undefined;
 }
 
-function parseOnlyArg(argv: readonly string[]): Set<string> | undefined {
-  const value = flagValue(argv, "--only");
-  if (value === undefined) return undefined;
-  return new Set(value.split(",").filter((slug) => slug.length > 0));
+type OnlySelection = { ok: true; only: Set<string> | undefined } | { ok: false; message: string };
+
+function parseOnlyArg(argv: readonly string[]): OnlySelection {
+  let present = false;
+  let value: string | undefined;
+  for (let index = 0; index < argv.length; index++) {
+    const arg = argv[index]!;
+    if (arg === "--only") {
+      present = true;
+      const next = argv[index + 1];
+      value = next === undefined || next.startsWith("--") ? undefined : next;
+      if (value !== undefined) index += 1;
+    } else if (arg.startsWith("--only=")) {
+      present = true;
+      value = arg.slice("--only=".length);
+    }
+  }
+  if (!present) return { ok: true, only: undefined };
+  if (value === undefined || value.length === 0) {
+    return { ok: false, message: "--only requires a non-empty comma-separated scenario list" };
+  }
+  const tokens = value.split(",");
+  if (tokens.some((slug) => slug.length === 0)) {
+    return {
+      ok: false,
+      message: `--only contains an empty scenario slug in ${JSON.stringify(value)}`,
+    };
+  }
+  const valid = SCENARIOS.map((spec) => spec.slug);
+  const validSet = new Set(valid);
+  const unknown = tokens.filter((slug) => !validSet.has(slug));
+  if (unknown.length > 0) {
+    return {
+      ok: false,
+      message: `unknown scenario ${unknown.map((slug) => JSON.stringify(slug)).join(", ")}`,
+    };
+  }
+  return { ok: true, only: new Set(tokens) };
 }
 
 const SCENARIOS: ScenarioSpec[] = [
@@ -491,6 +542,14 @@ if (argv.includes("--list-scenarios")) {
   process.exit(0);
 }
 
+const onlySelection = parseOnlyArg(argv);
+if (!onlySelection.ok) {
+  console.error(
+    `bench: ${onlySelection.message}. Valid scenarios: ${SCENARIOS.map((spec) => spec.slug).join(", ")}`,
+  );
+  process.exit(1);
+}
+const only = onlySelection.only;
 const storeArg = flagValue(argv, "--store");
 const ownsSandbox = storeArg === undefined;
 const sandboxDir = storeArg ?? (await mkdtemp(join(tmpdir(), "pi-bench-large-store-")));
@@ -511,8 +570,6 @@ const reports: ScenarioReport[] = [];
 try {
   await initHasher();
   const { readTool, editTool } = makeRegistry();
-  const only = parseOnlyArg(argv);
-
   if (!worker) {
     console.log("pi-better-edit large-file benchmark (dev-only, registered read/edit tools)");
     console.log(
