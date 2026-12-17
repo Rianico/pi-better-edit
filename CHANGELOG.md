@@ -1,6 +1,9 @@
 # Changelog
 
 ## [Unreleased]
+
+## [2.23.0] - 2026-12-17
+
 ### Performance Improvements
 
 * **hashline:** count occupied bits at the `setBit` seam so a full hash space answers `E_LARGE_FILE` in constant time — an entry check replaces the 14,776,336-step exhaustion sweep — while allocation order and every anchor stay byte-identical. The count rides with the per-call bitset and is seeded once with the reserved all-digit band, so the counter and the bits can never disagree. (#393)
@@ -12,6 +15,10 @@
 * **edit:** carry the checksum-miss alignment's inherited line identities through edit-load snapshot upserts and served-read enrollment into snapshot materialization, so drifted content is paired once instead of twice. Pairing results, homogeneous-run ordinal carry, duplicate-line identities, lineage rows, leases, drift notices, preview/no-persist and stat-adoption fallback stay unchanged. (#408)
 * **served:** cache each JSON-parsed, validated served mirror against the exact stored `hashes` string, so repeated phases of one read/edit turn reuse it while every hashes-column write clears the bounded map and a changed row, including another connection's, still reparses. Internal readers share a frozen view and module boundaries return fresh copies; corrupt-row drop, null gaps, duplicate anchors, truncation and canon digests stay unchanged. (#409)
 * **bench:** add a reproducible dev-only large-file benchmark that drives the registered read and edit tools in fresh sandboxed processes, verifies post-edit bytes and reports median/range, CPU/wall limiter, failures and host load across clean, drift, 3k, 100k, batch and cold/warm read scenarios; record the before/after attribution, dense-mirror parse measurement and remaining lineage-persistence, hashing and drift-alignment bottlenecks in `docs/analysis/large-file-edit-benchmark.md`. (#410)
+
+### Features
+
+* **pi-lens:** report each edit item's resolved served line range as `edits[].range` so the read guard can re-check an anchor edit on a >3,000-line file: a serve-time anchor→line map feeds `prepareArguments`, reversed anchors heal to min/max, `before`/`after` sends the boundary line, a same-file `cut` covers the retired source span, and a miss, mixed snapshot or dry run sends `null`. Ranges come only from content-bearing serves. The field is stripped before admission and never reaches the engine. (#404)
 
 ## [2.22.3] - 2026-12-09
 

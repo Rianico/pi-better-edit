@@ -99,6 +99,7 @@ describe("lens bridge boundary", () => {
     expect(walkSources(INTEGRATION_DIR).sort()).toEqual([
       join(INTEGRATION_DIR, "command.ts"),
       join(INTEGRATION_DIR, "config.ts"),
+      join(INTEGRATION_DIR, "edit-range-floor.ts"),
       join(INTEGRATION_DIR, "io-bridge-adapter.ts"),
       join(INTEGRATION_DIR, "io-bridge.ts"),
       join(INTEGRATION_DIR, "settings-overlay.ts"),

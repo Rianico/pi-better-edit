@@ -12,7 +12,12 @@
 
 import { constants } from "node:fs";
 import { sessionKeyFor } from "./served-session/session.js";
-import { normReq, assertReq, type NormalizedEditRequest } from "./payload-contract.js";
+import {
+  normReq,
+  assertReq,
+  stripEditRanges,
+  type NormalizedEditRequest,
+} from "./payload-contract.js";
 import { execute as engineExecute, preview as enginePreview } from "./mutation-engine/engine.js";
 import { isMutationSuccess } from "./mutation-engine/types.js";
 import { attachEnvelope } from "./error-envelope.js";
@@ -45,7 +50,7 @@ export interface EditTool {
 export function createEditTool(): EditTool {
   return {
     async execute(params, signal, ctx) {
-      const canonical = normReq(params);
+      const canonical = normReq(stripEditRanges(params));
       assertReq(canonical);
       // SAFETY: ctx is untyped at pi boundary — cast validated by pi's runtime context shape (cwd + sessionManager)
       const sessionKey = sessionKeyFor(
@@ -78,7 +83,7 @@ export function createEditTool(): EditTool {
     },
     async preview(request, cwd, ctx) {
       try {
-        const normalized = normReq(request);
+        const normalized = normReq(stripEditRanges(request));
         assertReq(normalized);
         // SAFETY: normalized is validated NormalizedEditRequest after assertReq
         const result = await enginePreview(normalized as NormalizedEditRequest, cwd, {

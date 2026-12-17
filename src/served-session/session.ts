@@ -18,6 +18,7 @@ import { vacuumSnapshots } from "../snapshot-store";
 import type { ServedRow } from "./serve-render.js";
 import type { OutlineFoldRange } from "../hashline/resolve.js";
 import type { ServeRecordPolicy, ServedEntry } from "./types.js";
+import { clearPath, clearSession, retireAnchorLine } from "./anchor-line-map.js";
 import { reportDiagnostic } from "../diagnostics.js";
 
 export function sessionKeyFor(ctx?: { sessionManager?: { getSessionId(): string } }): string {
@@ -643,6 +644,7 @@ function dropServedState(store: HashStore, sessionKey: string, path: string): vo
   const inTransaction = (store.db as unknown as { isTransaction?: boolean }).isTransaction === true;
   if (inTransaction) drop();
   else withStore(drop);
+  clearPath(sessionKey, path);
 }
 
 const EMPTY_SERVED_MIRROR: readonly (string | null)[] = Object.freeze([]);
@@ -1140,6 +1142,7 @@ async function retireAnchorsInner(
   withStore(() => {
     addRetiredAnchors(store, sessionKey, path, additions);
   });
+  for (const anchor of additions) retireAnchorLine(sessionKey, path, anchor);
 }
 
 export function planServeRecording(input: {
@@ -1418,6 +1421,7 @@ export function wipeServed(store: HashStore, sessionKey: string): void {
   const stmts = servedStmts(store.db);
   stmts.metaWipe(sessionKey);
   stmts.leaseWipe(sessionKey);
+  clearSession(sessionKey);
 }
 
 export function recordServes(
