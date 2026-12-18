@@ -134,6 +134,7 @@ export interface PrepareOptions {
   store?: import("../hash-store.js").HashStore;
   noPersist?: boolean;
   preloadedFile?: LFile;
+  leadingHeader?: string;
 }
 
 export async function prepareFile(
@@ -210,6 +211,7 @@ export async function prepareFile(
     ...(options?.noteClauses !== undefined ? { noteClauses: options.noteClauses } : {}),
     ...(options?.render !== undefined ? { render: options.render } : {}),
     ...(options?.derivedWindows === true ? { derivedWindows: true } : {}),
+    ...(options?.leadingHeader !== undefined ? { leadingHeader: options.leadingHeader } : {}),
   };
   const maxLineBytes = options?.maxLineBytes;
   const maxTruncLines = options?.maxTruncLines ?? AUTO_READ_MAX;

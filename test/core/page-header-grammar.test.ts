@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { formatPageHeader, formatSectionHeader } from "../../src/file-content/served-header.js";
+import type { OutlineSymbol } from "../../src/read-expansion/ast-provider.js";
+import {
+  formatOutlineRowDescription,
+  formatOutlineRowHeader,
+} from "../../src/read-expansion/outline-row-header.js";
 import { setupReadTest, withTempFile } from "../support/fixtures";
 
 /**
@@ -125,6 +130,99 @@ describe("page chrome grammar (spec §4.4)", () => {
     expect(
       formatSectionHeader(10, 25, undefined, "; starts in class Foo > method bar (L8-40)"),
     ).toBe("[L10-25 · starts in class Foo > method bar (L8-40)]");
+  });
+});
+
+describe("outline row header grammar", () => {
+  const level = (
+    name: string,
+    kind: OutlineSymbol["kind"],
+    startLine: number,
+    endLine: number,
+    exported = false,
+  ) => ({ name, kind, startLine, endLine, exported });
+  const row = (
+    parts: Partial<OutlineSymbol> &
+      Pick<OutlineSymbol, "name" | "kind" | "line" | "startLine" | "endLine" | "chain">,
+  ): OutlineSymbol => ({
+    exported: false,
+    ...parts,
+  });
+
+  it("renders a top-level multi-line symbol with its span", () => {
+    expect(
+      formatOutlineRowHeader(
+        row({
+          name: "isRecord",
+          kind: "function",
+          line: 52,
+          startLine: 52,
+          endLine: 54,
+          chain: [level("isRecord", "function", 52, 54)],
+        }),
+      ),
+    ).toBe("[L52 · function isRecord (52-54)]");
+  });
+
+  it("omits the span for a one-line symbol and renders type aliases as type", () => {
+    expect(
+      formatOutlineRowHeader(
+        row({
+          name: "RangeBox",
+          kind: "typeAlias",
+          line: 48,
+          startLine: 48,
+          endLine: 48,
+          exported: true,
+          chain: [level("RangeBox", "typeAlias", 48, 48, true)],
+        }),
+      ),
+    ).toBe("[L48 · export type RangeBox]");
+  });
+
+  it("renders visibility and an enclosing chain outermost to innermost", () => {
+    const build = level("buildToolDef", "function", 160, 217, true);
+    expect(
+      formatOutlineRowHeader(
+        row({
+          name: "execute",
+          kind: "method",
+          line: 196,
+          startLine: 196,
+          endLine: 215,
+          chain: [build, level("execute", "method", 196, 215)],
+        }),
+      ),
+    ).toBe("[L196 · export function buildToolDef > method execute (196-215)]");
+  });
+
+  it("annotates a multi-line re-export with its span and name count", () => {
+    const reexport = row({
+      name: "",
+      kind: "re-export",
+      line: 38,
+      startLine: 38,
+      endLine: 45,
+      exported: true,
+      nameCount: 6,
+      chain: [level("", "re-export", 38, 45, true)],
+    });
+    expect(formatOutlineRowDescription(reexport)).toBe("export re-export (38-45; 6 names)");
+    expect(formatOutlineRowHeader(reexport)).toBe("[L38 · export re-export (38-45; 6 names)]");
+    expect(
+      formatOutlineRowHeader(
+        row({
+          name: "",
+          kind: "re-export",
+          line: 46,
+          startLine: 46,
+          endLine: 46,
+          exported: true,
+          nameCount: 2,
+          chain: [level("", "re-export", 46, 46, true)],
+        }),
+      ),
+    ).toBe("[L46 · export re-export]");
   });
 });
 

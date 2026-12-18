@@ -25,7 +25,23 @@ function request(windows?: readonly RawWindow[], mode?: RenderMode): AdmittedReq
 }
 
 function symbol(line: number): OutlineSymbol {
-  return { name: `symbol${line}`, kind: "function", line };
+  const name = `symbol${line}`;
+  const level = {
+    name,
+    kind: "function" as const,
+    startLine: line,
+    endLine: line,
+    exported: false,
+  };
+  return {
+    name,
+    kind: "function",
+    line,
+    startLine: line,
+    endLine: line,
+    exported: false,
+    chain: [level],
+  };
 }
 
 function planOf(input: ReadPlanInput): ReadPlan {

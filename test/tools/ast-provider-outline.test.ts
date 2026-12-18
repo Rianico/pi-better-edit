@@ -52,6 +52,9 @@ function node(spec: FakeSpec): MutableNode {
 
 const reader = (text: string) => async () => text;
 
+function outlineSummary(rows: readonly OutlineSymbol[]) {
+  return rows.map(({ name, kind, line }) => ({ name, kind, line }));
+}
 function primeAllGrammars(): void {
   for (const language of ["typescript", "tsx", "go", "python", "rust"] as const) {
     primeGrammarForTests(
@@ -237,7 +240,7 @@ describe("ast outline: TypeScript declaration lines", () => {
   it("lists mixed symbols at their physical declaration lines", async () => {
     await withTempFile("app.ts", "", async ({ path }) => {
       primeAllGrammars();
-      expect(await fakeProvider(typescriptRoot()).outline(path)).toEqual([
+      expect(outlineSummary(await fakeProvider(typescriptRoot()).outline(path))).toEqual([
         { name: "VERSION", kind: "constant", line: 2 },
         { name: "Shapes", kind: "namespace", line: 4 },
         { name: "Box", kind: "interface", line: 5 },
@@ -248,13 +251,14 @@ describe("ast outline: TypeScript declaration lines", () => {
         { name: "area", kind: "method", line: 11 },
         { name: "Kind", kind: "enum", line: 14 },
         { name: "create", kind: "function", line: 18 },
+        { name: "Alias", kind: "typeAlias", line: 20 },
         { name: "T", kind: "typeParameter", line: 20 },
         { name: "main", kind: "function", line: 23 },
         { name: "handler", kind: "constant", line: 24 },
         { name: "setup", kind: "function", line: 25 },
         { name: "outer", kind: "function", line: 27 },
         { name: "nested", kind: "function", line: 29 },
-      ] satisfies readonly OutlineSymbol[]);
+      ]);
     });
   });
 
@@ -277,7 +281,7 @@ describe("ast outline: TypeScript declaration lines", () => {
     const root = node({ type: "program", start: 0, end: 2, children: [namespace] });
     await withTempFile("app.ts", "", async ({ path }) => {
       primeAllGrammars();
-      expect(await fakeProvider(root).outline(path)).toEqual([
+      expect(outlineSummary(await fakeProvider(root).outline(path))).toEqual([
         { name: "N", kind: "namespace", line: 1 },
         { name: "FLAG", kind: "constant", line: 2 },
       ]);
@@ -325,7 +329,7 @@ describe("ast outline: Go, Rust, and Python declaration lines", () => {
     });
     await withTempFile("shapes.go", "", async ({ path }) => {
       primeAllGrammars();
-      expect(await fakeProvider(root).outline(path)).toEqual([
+      expect(outlineSummary(await fakeProvider(root).outline(path))).toEqual([
         { name: "Point", kind: "struct", line: 3 },
         { name: "Shape", kind: "interface", line: 6 },
         { name: "Version", kind: "constant", line: 10 },
@@ -370,7 +374,7 @@ describe("ast outline: Go, Rust, and Python declaration lines", () => {
     });
     await withTempFile("shapes.rs", "", async ({ path }) => {
       primeAllGrammars();
-      expect(await fakeProvider(root).outline(path)).toEqual([
+      expect(outlineSummary(await fakeProvider(root).outline(path))).toEqual([
         { name: "Point", kind: "struct", line: 2 },
         { name: "VERSION", kind: "constant", line: 4 },
         { name: "new", kind: "method", line: 8 },
@@ -405,7 +409,7 @@ describe("ast outline: Go, Rust, and Python declaration lines", () => {
     });
     await withTempFile("shapes.py", "", async ({ path }) => {
       primeAllGrammars();
-      expect(await fakeProvider(root).outline(path)).toEqual([
+      expect(outlineSummary(await fakeProvider(root).outline(path))).toEqual([
         { name: "Rectangle", kind: "class", line: 5 },
         { name: "__init__", kind: "method", line: 8 },
         { name: "area", kind: "method", line: 11 },
@@ -420,7 +424,7 @@ describe("ast outline: empty-list fallback", () => {
     await withTempFile("rows.csv", "a,b\n1,2\n", async ({ path }) => {
       primeAllGrammars();
       const provider = fakeProvider(node({ type: "program", start: 0, children: [] }));
-      expect(await provider.outline(path)).toEqual([]);
+      expect(outlineSummary(await provider.outline(path))).toEqual([]);
     });
     const unreadable = createAstSpanProvider({
       loadGrammar: async () => undefined,
@@ -444,7 +448,7 @@ describe("ast outline: empty-list fallback", () => {
         end: 0,
         children: [node({ type: "comment", start: 0, text: "// nothing here" })],
       });
-      expect(await fakeProvider(commentOnly).outline(path)).toEqual([]);
+      expect(outlineSummary(await fakeProvider(commentOnly).outline(path))).toEqual([]);
 
       const nullParse: GrammarHandle = { parse: () => null };
       const nullProvider = createAstSpanProvider({
@@ -452,7 +456,7 @@ describe("ast outline: empty-list fallback", () => {
         runtimeAvailable: async () => true,
         readTextFile: reader("export class A {}"),
       });
-      expect(await nullProvider.outline(path)).toEqual([]);
+      expect(outlineSummary(await nullProvider.outline(path))).toEqual([]);
 
       const recovered = node({
         type: "program",
@@ -461,7 +465,7 @@ describe("ast outline: empty-list fallback", () => {
         error: true,
         children: [node({ type: "function_declaration", start: 1, end: 2, name: "ok" })],
       });
-      expect(await fakeProvider(recovered).outline(path)).toEqual([
+      expect(outlineSummary(await fakeProvider(recovered).outline(path))).toEqual([
         { name: "ok", kind: "function", line: 2 },
       ]);
     });
@@ -507,7 +511,7 @@ export default function main(): void {}
         ),
       );
       const provider = createAstSpanProvider({ readTextFile: reader(source) });
-      expect(await provider.outline(path)).toEqual([
+      expect(outlineSummary(await provider.outline(path))).toEqual([
         { name: "VERSION", kind: "constant", line: 2 },
         { name: "Shapes", kind: "namespace", line: 4 },
         { name: "Box", kind: "interface", line: 5 },
@@ -518,8 +522,84 @@ export default function main(): void {}
         { name: "area", kind: "method", line: 11 },
         { name: "Kind", kind: "enum", line: 16 },
         { name: "create", kind: "function", line: 20 },
+        { name: "Alias", kind: "typeAlias", line: 24 },
         { name: "T", kind: "typeParameter", line: 24 },
         { name: "main", kind: "function", line: 27 },
+      ]);
+    });
+  });
+  it("pins type aliases, re-exports, visibility, spans, and chains end to end", async () => {
+    const source = `type Internal = number;
+export type Public = number;
+export {
+  alpha,
+  beta,
+} from "./dep.js";
+export interface Shape {
+  /** Draw it. */
+  draw(): void;
+}
+`;
+    await withTempFile("app.ts", source, async ({ path }) => {
+      primeGrammarForTests(
+        "typescript",
+        gunzipSync(
+          readFileSync(join("test", "fixtures", "grammars", "tree-sitter-typescript.wasm.gz")),
+        ),
+      );
+      const provider = createAstSpanProvider({ readTextFile: reader(source) });
+      expect(await provider.outline(path)).toEqual([
+        {
+          name: "Internal",
+          kind: "typeAlias",
+          line: 1,
+          startLine: 1,
+          endLine: 1,
+          exported: false,
+          chain: [
+            { name: "Internal", kind: "typeAlias", startLine: 1, endLine: 1, exported: false },
+          ],
+        },
+        {
+          name: "Public",
+          kind: "typeAlias",
+          line: 2,
+          startLine: 2,
+          endLine: 2,
+          exported: true,
+          chain: [{ name: "Public", kind: "typeAlias", startLine: 2, endLine: 2, exported: true }],
+        },
+        {
+          name: "",
+          kind: "re-export",
+          line: 3,
+          startLine: 3,
+          endLine: 6,
+          exported: true,
+          nameCount: 2,
+          chain: [{ name: "", kind: "re-export", startLine: 3, endLine: 6, exported: true }],
+        },
+        {
+          name: "Shape",
+          kind: "interface",
+          line: 7,
+          startLine: 7,
+          endLine: 10,
+          exported: true,
+          chain: [{ name: "Shape", kind: "interface", startLine: 7, endLine: 10, exported: true }],
+        },
+        {
+          name: "draw",
+          kind: "method",
+          line: 9,
+          startLine: 8,
+          endLine: 9,
+          exported: false,
+          chain: [
+            { name: "Shape", kind: "interface", startLine: 7, endLine: 10, exported: true },
+            { name: "draw", kind: "method", startLine: 8, endLine: 9, exported: false },
+          ],
+        },
       ]);
     });
   });
@@ -558,7 +638,7 @@ func run() {
         gunzipSync(readFileSync(join("test", "fixtures", "grammars", "tree-sitter-go.wasm.gz"))),
       );
       const provider = createAstSpanProvider({ readTextFile: reader(source) });
-      expect(await provider.outline(path)).toEqual([
+      expect(outlineSummary(await provider.outline(path))).toEqual([
         { name: "Point", kind: "struct", line: 4 },
         { name: "Shape", kind: "interface", line: 8 },
         { name: "Version", kind: "constant", line: 14 },
@@ -604,7 +684,7 @@ pub type Alias = i32;
         gunzipSync(readFileSync(join("test", "fixtures", "grammars", "tree-sitter-rust.wasm.gz"))),
       );
       const provider = createAstSpanProvider({ readTextFile: reader(source) });
-      expect(await provider.outline(path)).toEqual([
+      expect(outlineSummary(await provider.outline(path))).toEqual([
         { name: "Point", kind: "struct", line: 2 },
         { name: "VERSION", kind: "constant", line: 6 },
         { name: "new", kind: "method", line: 9 },
@@ -642,7 +722,7 @@ def create():
         ),
       );
       const provider = createAstSpanProvider({ readTextFile: reader(source) });
-      expect(await provider.outline(path)).toEqual([
+      expect(outlineSummary(await provider.outline(path))).toEqual([
         { name: "Rectangle", kind: "class", line: 6 },
         { name: "__init__", kind: "method", line: 9 },
         { name: "area", kind: "method", line: 12 },

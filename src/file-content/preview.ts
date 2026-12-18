@@ -627,6 +627,7 @@ export async function fmtReadPreview(
     noteClauses?: readonly (string | undefined)[];
     render?: "served" | "verbatim";
     derivedWindows?: boolean;
+    leadingHeader?: string;
   },
   anchors?: RenderAnchors,
   path?: string,
@@ -785,8 +786,9 @@ export async function fmtReadPreview(
     selectedHashes,
     verbatim,
   });
+  const leading = options.leadingHeader === undefined ? "" : `${options.leadingHeader}\n`;
   return {
-    text: normal.preview,
+    text: `${leading}${normal.preview}`,
     ...(normal.truncation.truncated ? { truncation: normal.truncation } : {}),
     ...(normal.nextOffset !== undefined ? { nextOffset: normal.nextOffset } : {}),
     served: normal.served,

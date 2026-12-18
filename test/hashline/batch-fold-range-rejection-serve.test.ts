@@ -50,12 +50,16 @@ function tail() {
 }
 export const END = 0;
 `;
+function outlineSymbol(name: string, kind: OutlineSymbol["kind"], line: number): OutlineSymbol {
+  const level = { name, kind, startLine: line, endLine: line, exported: false };
+  return { name, kind, line, startLine: line, endLine: line, exported: false, chain: [level] };
+}
 const SYMBOLS: readonly OutlineSymbol[] = [
-  { name: "A", kind: "constant", line: 1 },
-  { name: "first", kind: "function", line: 2 },
-  { name: "render", kind: "function", line: 5 },
-  { name: "tail", kind: "function", line: 9 },
-  { name: "END", kind: "constant", line: 14 },
+  outlineSymbol("A", "constant", 1),
+  outlineSymbol("first", "function", 2),
+  outlineSymbol("render", "function", 5),
+  outlineSymbol("tail", "function", 9),
+  outlineSymbol("END", "constant", 14),
 ];
 const LINES = SAMPLE.split("\n");
 const GROWN = "const A = 1;\n// a\n// b\n// c\n// d";

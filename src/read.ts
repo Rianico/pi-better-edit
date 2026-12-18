@@ -70,6 +70,10 @@ function outlineFoldRanges(servedLines: readonly number[]): OutlineFoldRange[] {
 }
 import type { OutlineSymbol } from "./read-expansion/ast-provider.js";
 import {
+  formatOutlineRowDescription,
+  formatOutlineRowHeader,
+} from "./read-expansion/outline-row-header.js";
+import {
   selectionRangeNote,
   type SelectionRangeNote,
 } from "./read-expansion/selection-range-note.js";
@@ -388,11 +392,21 @@ type ReadPageOutcome =
   | { readonly kind: "image"; readonly absolutePath: string }
   | { readonly kind: "entry"; readonly entry: PreparedTarget };
 
+function outlineRowsByLine(
+  symbols: readonly OutlineSymbol[] | undefined,
+): ReadonlyMap<number, OutlineSymbol> | undefined {
+  if (symbols === undefined) return undefined;
+  const rows = new Map<number, OutlineSymbol>();
+  for (const symbol of symbols) if (!rows.has(symbol.line)) rows.set(symbol.line, symbol);
+  return rows;
+}
+
 interface ReadPageInput {
   readonly request: AdmittedRequest;
   readonly cwd: string;
   readonly plan: ReadPlan;
   readonly note: SelectionRangeNote | undefined;
+  readonly outlineRowByLine: ReadonlyMap<number, OutlineSymbol> | undefined;
   readonly store: HashStore | undefined;
   readonly signal: AbortSignal | undefined;
 }
@@ -401,6 +415,21 @@ async function prepareReadPage(input: ReadPageInput): Promise<ReadPageOutcome> {
   const request = input.request;
   const plan = input.plan;
   const windows = plan.windows.windows;
+  const outlineRows = input.outlineRowByLine;
+  const rowClauses =
+    outlineRows !== undefined
+      ? windows?.map((window) => {
+          const symbol = outlineRows.get(window.offset);
+          return symbol === undefined ? undefined : formatOutlineRowDescription(symbol);
+        })
+      : input.note?.clauses;
+  const singleOutlineHeader =
+    outlineRows !== undefined && plan.singlePage !== undefined
+      ? (() => {
+          const symbol = outlineRows.get(plan.singlePage.offset);
+          return symbol === undefined ? undefined : formatOutlineRowHeader(symbol);
+        })()
+      : undefined;
   const prepared = await prepareFile(request.file, input.cwd, {
     ...(input.signal !== undefined ? { signal: input.signal } : {}),
     ...(plan.singlePage !== undefined
@@ -409,9 +438,10 @@ async function prepareReadPage(input: ReadPageInput): Promise<ReadPageOutcome> {
         ? { windows }
         : {}),
     maxLines: SERVED_MAX_LINES,
-    ...(windows !== undefined && windows.length > 1 && input.note !== undefined
-      ? { noteClauses: input.note.clauses }
+    ...(windows !== undefined && windows.length > 1 && rowClauses !== undefined
+      ? { noteClauses: rowClauses }
       : {}),
+    ...(singleOutlineHeader !== undefined ? { leadingHeader: singleOutlineHeader } : {}),
     ...(plan.mode !== "verbatim" && input.store !== undefined ? { store: input.store } : {}),
     noPersist: true,
     render: plan.mode === "verbatim" ? "verbatim" : "served",
@@ -576,7 +606,7 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
                 reportWarning("read-expansion", reason),
               )
             : undefined;
-          const wantsNote = noteWanted(plan, noteMode);
+          const wantsNote = mode !== "outline" && noteWanted(plan, noteMode);
           if (wantsNote) {
             preloaded ??= await loadFileKindAndText(toCwd(request.file, cwd), {
               ...cap,
@@ -623,7 +653,15 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
               noteMode.source,
             );
           }
-          const page = await prepareReadPage({ request, cwd, plan, note, store, signal });
+          const page = await prepareReadPage({
+            request,
+            cwd,
+            plan,
+            note,
+            outlineRowByLine: outlineRowsByLine(outlineSymbols),
+            store,
+            signal,
+          });
           if (page.kind === "image") {
             const imageResult = await readImageViaBuiltin(page.absolutePath);
             return "structuredContent" in imageResult && imageResult.structuredContent !== undefined

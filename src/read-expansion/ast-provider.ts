@@ -47,16 +47,33 @@ export const LANGUAGES: Readonly<Record<string, LanguageScope>> = {
   rust: { decorate: createScopeDecorator(RUST_DECORATION), kinds: RUST_DECORATION.kinds },
 };
 
+/** The outline kind set: existing span kinds plus the TypeScript `re-export` row. */
+export type OutlineKind = SpanKind | "re-export";
+
+/** One enclosing symbol on an outline row's chain, outermost first, decorated. */
+export interface OutlineChainLevel {
+  readonly name: string;
+  readonly kind: OutlineKind;
+  readonly startLine: number;
+  readonly endLine: number;
+  readonly exported: boolean;
+}
+
 /**
- * One outline row: a named symbol and its 1-indexed physical declaration line. The line is the
- * scope node's own start row, never the decorated span start, so leading documentation and
- * decorators never move the row and no text beyond the name is pulled. Tranche 2 derives point
- * anchors from these raw lines (docs/adr/0013-anchor-identity-derives-from-raw-bytes.md).
+ * One outline row: its declaration line and decorated span, visibility, and enclosing chain. The
+ * declaration line is the scope node's own start row, never the decorated span start, so leading
+ * documentation and decorators never move the row and no text beyond the name is pulled. Tranche 2
+ * derives point anchors from these raw lines (docs/adr/0013-anchor-identity-derives-from-raw-bytes.md).
  */
 export interface OutlineSymbol {
   readonly name: string;
-  readonly kind: SpanKind;
+  readonly kind: OutlineKind;
   readonly line: number;
+  readonly startLine: number;
+  readonly endLine: number;
+  readonly exported: boolean;
+  readonly chain: readonly OutlineChainLevel[];
+  readonly nameCount?: number;
 }
 
 /**
@@ -69,12 +86,11 @@ export interface AstSpanProvider extends SpanProvider {
 }
 
 /**
- * The tranche-1 outline vocabulary, in LSP `SymbolKind` terms: containers, executable
- * definitions, top-level constants, and type parameters. Anything else the tables produce
- * (`arrow`, `impl`, `trait`, `typeAlias`) is a real scope but not an outline row. `module`
- * stays out: LSP vocabulary no tranche-1 table emits, so no row can pin it.
+ * The outline vocabulary, in LSP `SymbolKind` terms plus the TypeScript `typeAlias` and `re-export`
+ * rows: containers, executable definitions, top-level constants, type parameters, TypeScript type
+ * aliases, and re-export statements. `module` stays out: LSP vocabulary no current table emits.
  */
-const OUTLINE_KINDS: ReadonlySet<SpanKind> = new Set<SpanKind>([
+const OUTLINE_KINDS: ReadonlySet<OutlineKind> = new Set<OutlineKind>([
   "class",
   "interface",
   "struct",
@@ -85,6 +101,14 @@ const OUTLINE_KINDS: ReadonlySet<SpanKind> = new Set<SpanKind>([
   "constructor",
   "constant",
   "typeParameter",
+  "typeAlias",
+  "re-export",
+]);
+
+/** TypeScript-only outline kinds; other languages keep their existing rows. */
+const TYPESCRIPT_ONLY_OUTLINE_KINDS: ReadonlySet<OutlineKind> = new Set<OutlineKind>([
+  "typeAlias",
+  "re-export",
 ]);
 
 /** Wrappers a TypeScript top-level declaration may hide behind (`export`, `declare`). */
@@ -156,17 +180,69 @@ function isTopLevelGoConst(node: SyntaxNodeLike): boolean {
   const scope = declaration.parent;
   return scope !== null && scope !== undefined && scope.type === "source_file";
 }
+function isTypeScriptOutlineLanguage(language: string): boolean {
+  return language === "typescript" || language === "tsx";
+}
+
+const TS_EXPORT_CLIMB_TYPES: ReadonlySet<string> = new Set([
+  "export_statement",
+  "ambient_declaration",
+  "lexical_declaration",
+  "variable_declaration",
+  "variable_declarator",
+]);
+
+function isExportedTypeScriptNode(node: SyntaxNodeLike): boolean {
+  if (node.type === "export_statement") return true;
+  let current = node;
+  while (current.parent !== null && current.parent !== undefined) {
+    const parent = current.parent;
+    if (parent.type === "export_statement") return true;
+    if (!TS_EXPORT_CLIMB_TYPES.has(parent.type)) return false;
+    current = parent;
+  }
+  return false;
+}
+
+function isExportedOutlineNode(node: SyntaxNodeLike, language: string): boolean {
+  return isTypeScriptOutlineLanguage(language) && isExportedTypeScriptNode(node);
+}
+
+function isReExportStatement(node: SyntaxNodeLike): boolean {
+  if (node.type !== "export_statement") return false;
+  return node.namedChildren.some(
+    (child) =>
+      child.type === "export_clause" ||
+      child.type === "namespace_export" ||
+      child.type === "string",
+  );
+}
+
+function reExportNameCount(node: SyntaxNodeLike): number {
+  const clause = node.namedChildren.find((child) => child.type === "export_clause");
+  if (clause !== undefined) {
+    return clause.namedChildren.filter((child) => child.type === "export_specifier").length;
+  }
+  return node.namedChildren.some((child) => child.type === "namespace_export") ? 1 : 0;
+}
+
+function outlineKindAllowed(kind: OutlineKind, language: string): boolean {
+  if (!OUTLINE_KINDS.has(kind)) return false;
+  if (TYPESCRIPT_ONLY_OUTLINE_KINDS.has(kind)) return isTypeScriptOutlineLanguage(language);
+  return true;
+}
 
 /**
  * Contract kinds the per-language decoration tables do not cover, grounded against the pinned
- * grammars: TypeScript `const` declarators and type parameters, Go structs/interfaces and file
- * constants, Rust structs/enums and file constants. Python has no `const` signal in its grammar
- * (every module assignment would qualify), so it ships no supplement in this tranche.
+ * grammars: TypeScript `const` declarators, type parameters, and re-exports, Go structs/interfaces
+ * and file constants, Rust structs/enums and file constants. Python has no `const` signal in its
+ * grammar (every module assignment would qualify), so it ships no supplement in this tranche.
  */
-function supplementOutlineKind(language: string, node: SyntaxNodeLike): SpanKind | undefined {
+function supplementOutlineKind(language: string, node: SyntaxNodeLike): OutlineKind | undefined {
   switch (language) {
     case "typescript":
     case "tsx": {
+      if (node.type === "export_statement" && isReExportStatement(node)) return "re-export";
       if (node.type === "type_parameter") return "typeParameter";
       if (node.type === "variable_declarator" && isTopLevelConstDeclarator(node)) return "constant";
       return undefined;
@@ -192,9 +268,9 @@ function supplementOutlineKind(language: string, node: SyntaxNodeLike): SpanKind
 }
 
 /**
- * Every named outline symbol in the file, in line order. Each row maps strictly to its scope
- * node's own start row — the physical declaration line — so leading documentation and
- * decorators never move the row, and no text beyond the name is pulled.
+ * Every outline symbol in the file, in line order, with its decorated span, visibility, and
+ * enclosing chain from the same decoration walk. Each row keeps the declaration line of its scope
+ * node, never the decorated span start.
  */
 function collectOutlineSymbols(
   root: SyntaxNodeLike,
@@ -202,21 +278,42 @@ function collectOutlineSymbols(
   language: string,
 ): OutlineSymbol[] {
   const rows: OutlineSymbol[] = [];
-  const visit = (node: SyntaxNodeLike): void => {
+  const visit = (node: SyntaxNodeLike, ancestors: readonly OutlineChainLevel[]): void => {
+    let nestedAncestors = ancestors;
     if (node !== root) {
       const decorated = scope.decorate(node);
-      const kind = supplementOutlineKind(language, node) ?? decorated.kind;
-      if (kind !== undefined && OUTLINE_KINDS.has(kind) && decorated.name !== undefined) {
-        rows.push({
-          name: decorated.name,
-          kind: kind === "method" && decorated.name === "constructor" ? "constructor" : kind,
-          line: node.startPosition.row + 1,
-        });
+      const rawKind = supplementOutlineKind(language, node) ?? decorated.kind;
+      if (rawKind !== undefined && outlineKindAllowed(rawKind, language)) {
+        const kind: OutlineKind =
+          rawKind === "method" && decorated.name === "constructor" ? "constructor" : rawKind;
+        const name = decorated.name ?? "";
+        if (name !== "" || kind === "re-export") {
+          const exported = isExportedOutlineNode(node, language);
+          const level: OutlineChainLevel = {
+            name,
+            kind,
+            startLine: decorated.startLine,
+            endLine: decorated.endLine,
+            exported,
+          };
+          const chain = [...ancestors, level];
+          rows.push({
+            name,
+            kind,
+            line: node.startPosition.row + 1,
+            startLine: decorated.startLine,
+            endLine: decorated.endLine,
+            exported,
+            chain,
+            ...(kind === "re-export" ? { nameCount: reExportNameCount(node) } : {}),
+          });
+          nestedAncestors = chain;
+        }
       }
     }
-    for (const child of node.namedChildren) visit(child);
+    for (const child of node.namedChildren) visit(child, nestedAncestors);
   };
-  visit(root);
+  visit(root, []);
   rows.sort((a, b) => a.line - b.line);
   return rows;
 }
