@@ -1,21 +1,35 @@
-function nearestSurvivingPosition(
-  served: (string | null)[],
-  surviving: Set<string>,
-  from: number,
-  direction: "below" | "above",
-): number | undefined {
-  if (direction === "below") {
-    for (let q = from - 1; q >= 0; q--) {
-      const hash = served[q];
-      if (hash !== null && surviving.has(hash)) return q;
-    }
-    return undefined;
+/**
+ * Maps a drifted served index to its current-file position using an ascending list of served
+ * positions whose anchors survive in the current file. Exact equivalent of
+ * `currentPositionOfDrifted` when `survivingPositions` is every served index whose hash the result
+ * holds: the nearest surviving position below wins, then the nearest above, then `servedIndex +
+ * delta`. Binary-searches the precomputed list so a sparse mirror never rescans the whole served
+ * array per drifted row.
+ */
+export function currentPositionOfDriftedFromPositions(
+  served: readonly (string | null)[],
+  survivingPositions: readonly number[],
+  currentPositionOf: (hash: string) => number,
+  servedIndex: number,
+  delta: number,
+): number {
+  let lo = 0;
+  let hi = survivingPositions.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (survivingPositions[mid]! < servedIndex) lo = mid + 1;
+    else hi = mid;
   }
-  for (let q = from + 1; q < served.length; q++) {
-    const hash = served[q];
-    if (hash !== null && surviving.has(hash)) return q;
-  }
-  return undefined;
+  const below = lo > 0 ? survivingPositions[lo - 1]! : undefined;
+  if (below !== undefined) return currentPositionOf(served[below]!) + 1;
+  let aboveIndex = lo;
+  if (aboveIndex < survivingPositions.length && survivingPositions[aboveIndex] === servedIndex)
+    aboveIndex++;
+  const above =
+    aboveIndex < survivingPositions.length ? survivingPositions[aboveIndex]! : undefined;
+  if (above !== undefined) return currentPositionOf(served[above]!) - 1;
+  // Ref: docs/.archive_adrs/0023-lease-lineage-is-the-span-verification-authority-served-canons-retire.md
+  return servedIndex + delta;
 }
 
 export function currentPositionOfDrifted(
@@ -25,10 +39,16 @@ export function currentPositionOfDrifted(
   servedIndex: number,
   delta: number,
 ): number {
-  const below = nearestSurvivingPosition(served, surviving, servedIndex, "below");
-  if (below !== undefined) return currentPositions.get(served[below]!)! + 1;
-  const above = nearestSurvivingPosition(served, surviving, servedIndex, "above");
-  if (above !== undefined) return currentPositions.get(served[above]!)! - 1;
-  // Ref: docs/.archive_adrs/0023-lease-lineage-is-the-span-verification-authority-served-canons-retire.md
-  return servedIndex + delta;
+  const survivingPositions: number[] = [];
+  for (let p = 0; p < served.length; p++) {
+    const hash = served[p]!;
+    if (hash !== null && surviving.has(hash)) survivingPositions.push(p);
+  }
+  return currentPositionOfDriftedFromPositions(
+    served,
+    survivingPositions,
+    (hash) => currentPositions.get(hash)!,
+    servedIndex,
+    delta,
+  );
 }

@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { currentPositionOfDrifted } from "../../src/served-session/drift-helpers.js";
+import {
+  currentPositionOfDrifted,
+  currentPositionOfDriftedFromPositions,
+} from "../../src/served-session/drift-helpers.js";
 
 /**
  * Characterization tests for the third rebase mechanism (CAND-9):
@@ -77,5 +80,50 @@ describe("currentPositionOfDrifted (characterization — ADR-0023 position-fallb
 
   it("handles an empty served array via the position fallback", () => {
     expect(currentPositionOfDrifted([], new Map(), new Set(), 0, 3)).toBe(3);
+  });
+});
+
+describe("currentPositionOfDriftedFromPositions (sparse survivor list)", () => {
+  const currentPositions = new Map([
+    ["a01", 0],
+    ["b02", 5],
+    ["c03", 6],
+    ["d02", 7],
+    ["i02", 9],
+  ]);
+  const positionOf = (hash: string): number => currentPositions.get(hash)!;
+
+  it("matches the map/set helper across below, above, own-slot, null and fallback cases", () => {
+    const cases: Array<{
+      served: (string | null)[];
+      positions: number[];
+      index: number;
+      delta: number;
+    }> = [
+      { served: ["a01", "b02", "c03", "d02"], positions: [0, 1, 2], index: 3, delta: 0 },
+      { served: ["g00", "h01", "i02"], positions: [2], index: 0, delta: 2 },
+      { served: ["a01", "X02", "b03"], positions: [0], index: 1, delta: 0 },
+      { served: ["a01", null, null, "b02", "c03"], positions: [0, 3], index: 4, delta: 0 },
+      { served: ["a01", "d02"], positions: [1], index: 1, delta: -1 },
+      { served: ["a01", "b02", "c03"], positions: [], index: 1, delta: -2 },
+      { served: [], positions: [], index: 0, delta: 3 },
+    ];
+    for (const { served, positions, index, delta } of cases) {
+      const surviving = new Set(positions.map((p) => served[p]!));
+      expect(
+        currentPositionOfDriftedFromPositions(served, positions, positionOf, index, delta),
+      ).toBe(currentPositionOfDrifted(served, currentPositions, surviving, index, delta));
+    }
+  });
+
+  it("binary-searches a long survivor list and skips an own-slot match", () => {
+    const served = Array.from({ length: 100 }, (_, i) => `h${i}`);
+    const positions = Array.from({ length: 100 }, (_, i) => i).filter((i) => i % 2 === 0);
+    const current = new Map(served.map((hash, i) => [hash, i]));
+    const lookup = (hash: string): number => current.get(hash)!;
+    expect(currentPositionOfDriftedFromPositions(served, positions, lookup, 49, 0)).toBe(49);
+    expect(currentPositionOfDriftedFromPositions(served, positions, lookup, 50, 0)).toBe(49);
+    expect(currentPositionOfDriftedFromPositions(served, positions, lookup, 0, 0)).toBe(1);
+    expect(currentPositionOfDriftedFromPositions(served, positions, lookup, 99, 0)).toBe(99);
   });
 });

@@ -9,7 +9,7 @@ import {
 import { servedPositionsOf } from "./served-session/serve-render.js";
 import { canonDigest } from "./hashline/hash-identity.js";
 import { ALPHA, HASH_LEN } from "./hashline/alphabet.js";
-import { currentPositionOfDrifted } from "./served-session/drift-helpers.js";
+import { currentPositionOfDriftedFromPositions } from "./served-session/drift-helpers.js";
 import { createSessionHandle } from "./served-session/session.js";
 const DRIFT_NOTICE_HEADING = "[USER] drift:";
 
@@ -56,7 +56,9 @@ export interface ComputeDriftInput {
    * preserves legacy hash-equality. */
   servedCanonDigests?: (string | null)[];
   servedEvidence?: ServedAnchorEvidence;
-  resultCanonHashes?: Uint32Array;
+  /** Canon digests parallel to `resultLines`; a provider defers the whole-file canon pass until
+   * a missing served row actually needs the rotated-survivor multiset (#422). */
+  resultCanonHashes?: Uint32Array | (() => Uint32Array);
 }
 
 export interface DriftNoticeResult {
@@ -66,11 +68,49 @@ export interface DriftNoticeResult {
   allAlreadyReported: boolean;
 }
 
-function buildCurrentPosMap(resultHashes: string[]): Map<string, number> {
-  const m = new Map<string, number>();
-  for (let i = 0; i < resultHashes.length; i++) m.set(resultHashes[i]!, i);
-  return m;
+/** Direct probes are cheaper than a whole-file lookup table while the sparse mirror holds only a
+ * handful of anchors; above this, one result scan builds a map sized to the served mirror. */
+const DIRECT_RESULT_PROBE_LIMIT = 16;
+
+interface ResultLookup {
+  /** Last index in `resultHashes` for `hash`, or -1 when absent. */
+  lastIndex(hash: string): number;
 }
+
+/**
+ * Membership/position lookup over `resultHashes` shaped by the served mirror, not the result:
+ * a sparse mirror probes only its own anchors (and keeps no whole-file map), while a dense mirror
+ * scans the result once into a map no larger than the anchors it needs to answer for.
+ */
+function createResultLookup(input: ComputeDriftInput): ResultLookup {
+  const resultHashes = input.resultHashes;
+  const servedHashes = new Set<string>();
+  for (let p = 0; p < input.served.length; p++) {
+    const hash = input.served[p];
+    if (hash === null) continue;
+    servedHashes.add(hash);
+  }
+  if (servedHashes.size <= DIRECT_RESULT_PROBE_LIMIT) {
+    const probed = new Map<string, number>();
+    return {
+      lastIndex(hash) {
+        let index = probed.get(hash);
+        if (index === undefined) {
+          index = resultHashes.lastIndexOf(hash);
+          probed.set(hash, index);
+        }
+        return index;
+      },
+    };
+  }
+  const present = new Map<string, number>();
+  for (let i = 0; i < resultHashes.length; i++) {
+    const hash = resultHashes[i]!;
+    if (servedHashes.has(hash)) present.set(hash, i);
+  }
+  return { lastIndex: (hash) => present.get(hash) ?? -1 };
+}
+
 function uniqueServedPositionIn(input: ComputeDriftInput, hash: string): number | undefined {
   if (input.servedEvidence !== undefined) {
     return input.servedEvidence.uniqueIndex(hash);
@@ -176,7 +216,8 @@ function buildRotatedSurvivorCheck(
   const digests = input.servedCanonDigests;
   if (!digests || !digests.some((c) => c !== null)) return () => false;
   const spans = currentEditedSpans(intervals);
-  const resultCanon = input.resultCanonHashes;
+  const canonSource = input.resultCanonHashes;
+  const resultCanon = typeof canonSource === "function" ? canonSource() : canonSource;
   if (resultCanon !== undefined) {
     const remaining = new Map<number, number>();
     for (let i = 0; i < input.resultLines.length; i++) {
@@ -210,10 +251,41 @@ function buildRotatedSurvivorCheck(
   };
 }
 
+type CurrentPositionResolver = (servedIndex: number, delta: number) => number;
+
+/**
+ * Builds the surviving-served-position list only when a row actually drifts: clean edits and
+ * mirrors whose anchors all survive never allocate it or scan the served array for survivors.
+ */
+function createCurrentPositionResolver(
+  input: ComputeDriftInput,
+  lookup: ResultLookup,
+): CurrentPositionResolver {
+  let survivingPositions: number[] | undefined;
+  return (servedIndex, delta) => {
+    if (survivingPositions === undefined) {
+      const positions: number[] = [];
+      for (let p = 0; p < input.served.length; p++) {
+        const hash = input.served[p];
+        if (hash === null) continue;
+        if (lookup.lastIndex(hash) >= 0) positions.push(p);
+      }
+      survivingPositions = positions;
+    }
+    return currentPositionOfDriftedFromPositions(
+      input.served,
+      survivingPositions,
+      (hash) => lookup.lastIndex(hash),
+      servedIndex,
+      delta,
+    );
+  };
+}
+
 function collectDrifted(
   input: ComputeDriftInput,
-  resultHashSet: Set<string>,
-  currentPosOfHash: Map<string, number>,
+  lookup: ResultLookup,
+  currentPosition: CurrentPositionResolver,
   rangeFrom: number,
   rangeTo: number,
   isRotatedSurvivor: RotatedSurvivorCheck,
@@ -231,17 +303,11 @@ function collectDrifted(
     const servedHash = input.served[p];
     if (servedHash === null) continue;
     if (p >= rangeFrom && p <= rangeTo) continue;
-    if (resultHashSet.has(servedHash)) continue;
+    if (lookup.lastIndex(servedHash) >= 0) continue;
     if (isRotatedSurvivor(servedHash, p)) continue;
     total++;
     const delta = input.range?.delta ?? 0;
-    const currentPos = currentPositionOfDrifted(
-      input.served,
-      currentPosOfHash,
-      resultHashSet,
-      p,
-      delta,
-    );
+    const currentPos = currentPosition(p, delta);
     if (!input.reported.has(driftEpisodeKey(currentPos))) anyNotReported = true;
     if (
       currentPos >= 0 &&
@@ -256,8 +322,8 @@ function collectDrifted(
 
 function collectDriftedIntervals(
   input: ComputeDriftInput,
-  resultHashSet: Set<string>,
-  currentPosOfHash: Map<string, number>,
+  lookup: ResultLookup,
+  currentPosition: CurrentPositionResolver,
   intervals: Array<{ from: number; to: number; delta: number }>,
   isRotatedSurvivor: RotatedSurvivorCheck,
 ): {
@@ -274,17 +340,11 @@ function collectDriftedIntervals(
     const servedHash = input.served[p];
     if (servedHash === null) continue;
     if (isInIntervals(p, intervals)) continue;
-    if (resultHashSet.has(servedHash)) continue;
+    if (lookup.lastIndex(servedHash) >= 0) continue;
     if (isRotatedSurvivor(servedHash, p)) continue;
     total++;
     const delta = deltaBefore(p, intervals);
-    const currentPos = currentPositionOfDrifted(
-      input.served,
-      currentPosOfHash,
-      resultHashSet,
-      p,
-      delta,
-    );
+    const currentPos = currentPosition(p, delta);
     if (!input.reported.has(driftEpisodeKey(currentPos))) anyNotReported = true;
     if (
       currentPos >= 0 &&
@@ -298,11 +358,31 @@ function collectDriftedIntervals(
 }
 export function computeDrift(input: ComputeDriftInput): DriftNoticeResult | undefined {
   const cap = input.cap ?? SERVED_ROWS_CAP;
-  const resultHashSet = new Set(input.resultHashes);
-  const currentPosOfHash = buildCurrentPosMap(input.resultHashes);
   const intervals = resolveIntervals(input);
-  const isRotatedSurvivor = buildRotatedSurvivorCheck(input, intervals);
   const useIntervals = Boolean(input.intervals && input.intervals.length > 0);
+  const servedRange = useIntervals ? undefined : resolveServedRange(input);
+  // Ref: https://github.com/Rianico/pi-better-edit/issues/422 — start from non-null served positions outside the edited range/intervals; when none exist (clean edit whose served rows are all edited), no result structure or canon pass runs.
+  let hasCandidate = false;
+  for (let p = 0; p < input.served.length; p++) {
+    const servedHash = input.served[p];
+    if (servedHash === null) continue;
+    if (
+      useIntervals
+        ? isInIntervals(p, intervals)
+        : p >= servedRange!.rangeFrom && p <= servedRange!.rangeTo
+    )
+      continue;
+    hasCandidate = true;
+    break;
+  }
+  if (!hasCandidate) return undefined;
+  const lookup = createResultLookup(input);
+  let rotatedCheck: RotatedSurvivorCheck | undefined;
+  const isRotatedSurvivor: RotatedSurvivorCheck = (servedHash, servedPos) => {
+    rotatedCheck ??= buildRotatedSurvivorCheck(input, intervals);
+    return rotatedCheck(servedHash, servedPos);
+  };
+  const currentPosition = createCurrentPositionResolver(input, lookup);
   let total: number;
   let initialUnshown: number;
   let anyNotReported: boolean;
@@ -313,15 +393,8 @@ export function computeDrift(input: ComputeDriftInput): DriftNoticeResult | unde
       unshown: initialUnshown,
       anyNotReported,
       driftedPositions,
-    } = collectDriftedIntervals(
-      input,
-      resultHashSet,
-      currentPosOfHash,
-      intervals,
-      isRotatedSurvivor,
-    ));
+    } = collectDriftedIntervals(input, lookup, currentPosition, intervals, isRotatedSurvivor));
   } else {
-    const { rangeFrom, rangeTo } = resolveServedRange(input);
     ({
       total,
       unshown: initialUnshown,
@@ -329,10 +402,10 @@ export function computeDrift(input: ComputeDriftInput): DriftNoticeResult | unde
       driftedPositions,
     } = collectDrifted(
       input,
-      resultHashSet,
-      currentPosOfHash,
-      rangeFrom,
-      rangeTo,
+      lookup,
+      currentPosition,
+      servedRange!.rangeFrom,
+      servedRange!.rangeTo,
       isRotatedSurvivor,
     ));
   }
@@ -389,7 +462,7 @@ export async function scanDrift(input: {
   path: string;
   servedCanonDigests?: (string | null)[];
   servedEvidence?: ServedAnchorEvidence;
-  resultCanonHashes?: Uint32Array;
+  resultCanonHashes?: Uint32Array | (() => Uint32Array);
 }): Promise<DriftScan | undefined> {
   const handle = createSessionHandle(input.sessionKey, input.path);
   const reported = await handle.driftReported();

@@ -96,7 +96,6 @@ export async function finalizeMutation(input: FinalizeInput): Promise<ProcessedE
     }
   }
   const resultLineIds = isPreview ? [] : currentIds;
-  const resultTable = baseTable.withIdentity(resultHashes, resultLineIds);
 
   let driftNotice: string | undefined;
   let driftServedRows: ServedRow[] = [];
@@ -113,7 +112,8 @@ export async function finalizeMutation(input: FinalizeInput): Promise<ProcessedE
         path: absolutePath,
         ...(turn !== undefined ? { servedCanonDigests: turn.canonDigests } : {}),
         ...(turn !== undefined ? { servedEvidence: turn.servedEvidence } : {}),
-        resultCanonHashes: baseTable.canonHashes(),
+        // Ref: https://github.com/Rianico/pi-better-edit/issues/422 — lazy provider: a clean edit with no missing served row never pays the canon pass.
+        resultCanonHashes: () => baseTable.canonHashes(),
       });
       if (drift !== undefined) {
         driftNotice = drift.text;
@@ -123,6 +123,9 @@ export async function finalizeMutation(input: FinalizeInput): Promise<ProcessedE
       reportDiagnostic("mutation-engine", "Failed to compute drift notice:", error);
     }
   }
+
+  // Ref: https://github.com/Rianico/pi-better-edit/issues/422 — constructed after the drift scan so a lazy canon pass cached on `baseTable` is shared with the snapshot materialization copy instead of running twice.
+  const resultTable = baseTable.withIdentity(resultHashes, resultLineIds);
 
   const unionRange: ResolvedRange = {
     startLine: state.union.startLine === Infinity ? 1 : state.union.startLine,

@@ -332,6 +332,70 @@ describe("drift notices for changed served territory outside the edit range", ()
       expect(await readFile(path, "utf-8")).toBe("alpha\nbeta\ngamma\nDELTA\n");
     });
   });
+  it("plans drift from a sparse windowed serve mirror so unserved positions never drift", async () => {
+    await withTempFile("sample.ts", "l0\nl1\nl2\nl3\nl4\nl5\n", async ({ cwd, path }) => {
+      const { ctx, readTool, editTool } = setupIntegrationTest(cwd);
+      const firstRead = await readTool.execute(
+        "r1",
+        {
+          file: "sample.ts",
+          windows: [
+            { offset: 1, limit: 1 },
+            { offset: 4, limit: 1 },
+          ],
+        },
+        undefined,
+        undefined,
+        ctx,
+      );
+      const text = getText(firstRead);
+      const l0Ref = extractHash(text.split("\n").find((l: string) => l.includes("│l0"))!);
+
+      await writeFile(path, "l0\nl1\nl2\nL3\nl4\nl5\n", "utf-8");
+      const result = await editTool.execute(
+        "e1",
+        { file: "sample.ts", edits: [{ anchor_from: l0Ref, anchor_to: l0Ref, text: "A" }] },
+        undefined,
+        undefined,
+        ctx,
+      );
+      expect(getText(result)).toContain("Successfully edited");
+      expect(getText(result)).not.toContain("drift:");
+      const driftNotice = (result as any).details?.driftNotice ?? "";
+      expect(driftNotice).toContain("1 line(s)");
+      expect(driftNotice).toMatch(/^[A-Za-z0-9]{4}│L3$/m);
+      expect(driftNotice).not.toContain("2 line(s)");
+      expect(await readFile(path, "utf-8")).toBe("A\nl1\nl2\nL3\nl4\nl5\n");
+    });
+  });
+
+  it("ignores an external change at an unserved position on a sparse serve mirror", async () => {
+    await withTempFile("sample.ts", "l0\nl1\nl2\nl3\nl4\nl5\n", async ({ cwd, path }) => {
+      const { ctx, readTool, editTool } = setupIntegrationTest(cwd);
+      const firstRead = await readTool.execute(
+        "r1",
+        { file: "sample.ts", windows: [{ offset: 1, limit: 1 }] },
+        undefined,
+        undefined,
+        ctx,
+      );
+      const text = getText(firstRead);
+      const l0Ref = extractHash(text.split("\n").find((l: string) => l.includes("│l0"))!);
+
+      await writeFile(path, "l0\nl1\nl2\nl3\nL4\nl5\n", "utf-8");
+      const result = await editTool.execute(
+        "e1",
+        { file: "sample.ts", edits: [{ anchor_from: l0Ref, anchor_to: l0Ref, text: "A" }] },
+        undefined,
+        undefined,
+        ctx,
+      );
+      expect(getText(result)).toContain("Successfully edited");
+      expect((result as any).details?.driftNotice).toBeUndefined();
+      expect(await readFile(path, "utf-8")).toBe("A\nl1\nl2\nl3\nL4\nl5\n");
+    });
+  });
+
   it("shows the before/after lines around the drifted content and serves the context rows for follow-up edits", async () => {
     await withTempFile("sample.ts", "alpha\nbeta\ngamma\ndelta\n", async ({ cwd, path }) => {
       const { ctx, readTool, editTool } = setupIntegrationTest(cwd);
