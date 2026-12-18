@@ -6,6 +6,8 @@ Date: 2026-10-30
 
 Accepted
 
+Amended in place by issue #414 (2026-12-18) — compact page header grammar
+
 ## Context
 
 Coding agents frequently inspect files using shell commands in the `bash` tool (`cat`, `head`, `tail`, `sed -n`) rather than invoking the dedicated `read` tool. Raw bash command execution emits unanchored text, leaving the model without the 4-character presentation anchors and session leases required by `edit`. Consequently, the agent is forced to perform a redundant follow-up `read` call before editing, wasting an entire interaction turn and duplicating context tokens ([`docs/.archive_adrs/0033-bash-view-interception.md`](../.archive_adrs/0033-bash-view-interception.md)).
@@ -47,4 +49,4 @@ We will intercept bash tool calls using the `unbash` AST parser (v5) to detect p
 
 ## Amendment (issue #414, 2026-12-18)
 
-The compact page header grammar replaces the bracketed header example in Decision item 2: a verified bash view now renders `[Bash view: <file> (N lines)]` for a whole file and `[Bash view: <file> (LX-Y of N)]` (or `[Bash view: <file> (LX of N)]` for a one-line window) for a partial view; byte-cut views append `; stopped at <size>`, and multi-window pages carry section headers `[LX-Y]` or `[LX]` with optional ` · ` descriptions. Leasing and byte verification are unchanged.
+The compact page header grammar replaces the bracketed header example in Decision item 2: a verified slice view renders `[Bash view: <file> (N lines)]` for a whole file and for a multi-interval selection (which has no single contiguous shown range), `[Bash view: <file> (LX-Y of N)]` for one contiguous partial interval, and `[Bash view: <file> (LX of N)]` for a one-line interval; a truncated view passes through unmodified rather than rendering a stopped-at header. Content-op views use `viewHeader`: `[Bash view: <file> (count: <C>)]` or `[Bash view: <file> (<C> line|lines[, sorted][, adjacent-dedup])]`; multi-window read pages carry section headers `[LX-Y]` / `[LX]` with optional ` · ` descriptions. Leasing and byte verification are unchanged.

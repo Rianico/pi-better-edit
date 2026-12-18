@@ -10,6 +10,8 @@ Supercedes [0008. Read Expansion: Requested Window, Served Window, and Its Bound
 
 Amended by [ADR-0014. Anchor the Selection-Range Note on a Point, Not a Range](0014-anchor-the-selection-range-note-on-a-point-not-a-range.md)
 
+Amended in place by issue #414 (2026-12-18) — compact page header grammar
+
 ## Context
 
 [ADR-0008](0008-read-expansion-requested-window-and-bounds.md) made read expansion a built-in capability of `read`: the tool computed the structural block enclosing a requested window, served that block instead of the window, and stated what it had served. The rationale was that a model inspecting a file often needs two calls to understand one block, and that a widened serve could remove the second call. That record stands as written; this one records why it was reversed.
@@ -56,4 +58,4 @@ Deep analysis: [read-expansion-final-report.md](../analysis/read-expansion-final
 
 ## Amendment (issue #414, 2026-12-18)
 
-The compact header grammar supersedes the page-header example in Decision item 1: pages use `[file (N lines)]`, `[file (LX-Y of N)]`, or `[file (LX of N)]` with optional leading `verbatim` or `outline` markers and `; stopped at` / selection-range suffixes, and the selection-range clause renders `; <preposition> <breadcrumb> (L<start>-<end>)` (one-line `(L<start>)`) on the page header or as the section header's ` · ` description. The note's anchor, prepositions, multi-window placement rule and silence taxonomy are unchanged.
+The compact header grammar supersedes the page-header example in Decision item 1: pages use `[file (N lines)]`, `[file (LX-Y of N)]`, or `[file (LX of N)]` with optional leading `verbatim` or `outline` markers; on single-window pages they also carry `; stopped at` and selection-range suffixes, while multi-window pages move those suffixes to section headers (`[LX-Y]` / `[LX]` with optional ` · ` descriptions). The selection-range clause renders `; <preposition> <breadcrumb> (L<start>-<end>)` (one-line `(L<start>)`) on the page header or as the section header's ` · ` description. The note's anchor, prepositions, multi-window placement rule and silence taxonomy are unchanged.

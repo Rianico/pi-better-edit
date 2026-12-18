@@ -8,6 +8,8 @@ Accepted
 
 Relates to [0003. Model-Facing Payload Contracts for Read and Edit Tools](0003-tool-payload-contracts-read-and-edit.md), [0004. Model-Tool Boundary and Error Protocol](0004-model-tool-boundary-and-error-protocol.md), [0012. Serve a Selection-Range Note Instead of Widening the Read](0012-serve-a-selection-range-note-instead-of-widening-the-read.md), [0014. Anchor the Selection-Range Note on a Point, Not a Range](0014-anchor-the-selection-range-note-on-a-point-not-a-range.md), [0015. Reject naming both ends of a straddle](0015-reject-naming-both-ends-of-a-straddle.md) and [0016. Outline Mode Serves Declaration Lines as Leased Point Windows](0016-outline-mode-point-anchors.md)
 
+Amended in place by issue #414 (2026-12-18) — compact clause and row-header wording
+
 ## Context
 
 The `read` payload is flat: `{ file, windows?, mode? }`, with `{ offset, limit }` and `{ around_anchor, radius }` windows. Outline mode serves declaration lines and names the enclosing span in its note, for example `(span 651-780, 130 lines)`. A proposal asked whether `read` should also accept an edit-like anchor pair (`anchor_from` / `anchor_to`) or a server-derived span mode (`mode: "span"`, `span: true`) to serve a whole function.
