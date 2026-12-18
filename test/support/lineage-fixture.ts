@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import {
   decodeSnapshotLineage,
+  encodeSnapshotLineageColumns,
   type DecodedSnapshotLineageLine,
 } from "../../src/snapshot-lineage.js";
 
@@ -11,26 +12,6 @@ export type SnapshotLineageLine = {
   anchor: string;
 };
 
-const LINEAGE_RECORD_BYTES = 16;
-const ANCHOR_OFFSET = 12;
-const NO_RAW_HASH_BIT = 0x80;
-
-function encodeSnapshotLineage(lines: readonly SnapshotLineageLine[]): Uint8Array {
-  const bytes = new Uint8Array(lines.length * LINEAGE_RECORD_BYTES);
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  for (let index = 0; index < lines.length; index++) {
-    const line = lines[index]!;
-    const offset = index * LINEAGE_RECORD_BYTES;
-    view.setUint32(offset, line.lineId >>> 0, true);
-    view.setUint32(offset + 4, line.canonHash >>> 0, true);
-    const rawHash = line.rawHash;
-    const rawMissing = rawHash === null;
-    view.setUint32(offset + 8, rawMissing ? 0 : rawHash >>> 0, true);
-    for (let j = 0; j < 4; j++) bytes[offset + ANCHOR_OFFSET + j] = line.anchor.charCodeAt(j);
-    if (rawMissing) bytes[offset + ANCHOR_OFFSET]! |= NO_RAW_HASH_BIT;
-  }
-  return bytes;
-}
 export type FixtureLineageInput = {
   lineId: number;
   canonHash?: number | string;
@@ -46,14 +27,21 @@ export function fixtureU32(value: number | string): number {
   return parsed >>> 0;
 }
 
+function encodeFixtureLines(lines: readonly SnapshotLineageLine[]): Uint8Array {
+  return encodeSnapshotLineageColumns(
+    lines.map((line) => line.anchor),
+    lines.map((line) => line.lineId),
+    lines.map((line) => line.canonHash),
+    lines.map((line) => line.rawHash),
+  );
+}
+
 export function fixtureLineageBytes(lines: readonly FixtureLineageInput[]): Uint8Array {
-  return encodeSnapshotLineage(
-    lines.map((line) => ({
-      lineId: line.lineId,
-      canonHash: fixtureU32(line.canonHash ?? 0),
-      rawHash: line.rawHash === null ? null : fixtureU32(line.rawHash ?? 0),
-      anchor: line.anchor,
-    })),
+  return encodeSnapshotLineageColumns(
+    lines.map((line) => line.anchor),
+    lines.map((line) => line.lineId),
+    lines.map((line) => fixtureU32(line.canonHash ?? 0)),
+    lines.map((line) => (line.rawHash === null ? null : fixtureU32(line.rawHash ?? 0))),
   );
 }
 
@@ -147,7 +135,7 @@ export function updateSnapshotLineage(
 ): void {
   const current = snapshotLineageRows(db, snapshotId);
   db.prepare("UPDATE file_snapshots SET lineage = ? WHERE snapshot_id = ?").run(
-    encodeSnapshotLineage(update(current)),
+    encodeFixtureLines(update(current)),
     snapshotId,
   );
 }

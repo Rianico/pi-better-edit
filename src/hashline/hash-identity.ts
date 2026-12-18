@@ -491,8 +491,8 @@ export class HashIdentity {
     }));
     const curr: LineageLine[] = lines.map((line, index) => ({
       lineNumber: index + 1,
-      canonHash: canonDigest(line),
-      rawHash: rawDigest(line),
+      canonHash: canonDigestU32(line),
+      rawHash: rawDigestU32(line),
     }));
     const pairing = pairLineage(prev, curr);
 
@@ -508,8 +508,8 @@ export class HashIdentity {
       pairedPrevLines.add(prevLine);
     }
 
-    const seenCanons = new Set<string>();
-    const twinCanons = new Set<string>();
+    const seenCanons = new Set<number>();
+    const twinCanons = new Set<number>();
     for (const row of latest) {
       if (seenCanons.has(row.canonHash)) twinCanons.add(row.canonHash);
       else seenCanons.add(row.canonHash);

@@ -7,7 +7,8 @@ import { reportDiagnostic } from "../diagnostics.js";
 /**
  * The CAS store is a bounded cache: 50 MB globally, and
  * `min(10, max(2, floor(10 MB / snapshot_lineage_bytes)))` versions per path, where
- * `snapshot_lineage_bytes = 16 × line_count`; eviction is global, oldest-`created_at` first.
+ * `snapshot_lineage_bytes` is the actual packed BLOB byte length (a NULL or zero-byte lineage falls back
+ * to the one-line minimum only as the retention denominator). Eviction is global, oldest-`created_at` first.
  * Identity wins over budget: a snapshot a live anchor can still resolve through — an active lease,
  * an undo restore target, or a lease retired inside the 1-hour grace — is PINNED. An all-pinned
  * candidate set defers instead: a soft overflow that lapses with the 7-day TTL, which
@@ -51,7 +52,7 @@ interface VacuumSnapshotRow {
   snapshot_id: number;
   path: string;
   snapshot_hash: string;
-  line_count: number;
+  lineage_bytes: number | null;
   created_at: number;
 }
 
@@ -69,8 +70,8 @@ function vacuumStmts(db: DatabaseSync): VacuumStmts {
 
 function buildVacuumStmts(db: DatabaseSync): VacuumStmts {
   const listStmt = db.prepare(
-    "SELECT snapshot_id, path, snapshot_hash, line_count, created_at FROM file_snapshots " +
-      "WHERE committed = 1 ORDER BY created_at ASC, snapshot_id ASC",
+    "SELECT snapshot_id, path, snapshot_hash, length(lineage) AS lineage_bytes, created_at " +
+      "FROM file_snapshots WHERE committed = 1 ORDER BY created_at ASC, snapshot_id ASC",
   );
   const pinnedStmt = db.prepare(
     "SELECT DISTINCT fs.snapshot_id AS snapshot_id FROM file_snapshots fs " +
@@ -92,18 +93,19 @@ function buildVacuumStmts(db: DatabaseSync): VacuumStmts {
   };
 }
 
-function lineageBytes(row: VacuumSnapshotRow, perLine: number): number {
-  return perLine * Math.max(1, row.line_count);
+function lineageBytes(row: VacuumSnapshotRow): number {
+  const actual = Number(row.lineage_bytes ?? 0);
+  return Number.isFinite(actual) && actual > 0 ? actual : 0;
 }
 
 function perPathRetention(
-  newestLineCount: number,
+  newestLineageBytes: number,
   windowBudget: number,
   perLine: number,
   maxVersions: number,
   minVersions: number,
 ): number {
-  const snapshotLineageBytes = perLine * Math.max(1, newestLineCount);
+  const snapshotLineageBytes = Math.max(perLine, newestLineageBytes);
   const window = Math.floor(windowBudget / snapshotLineageBytes);
   return Math.min(maxVersions, Math.max(minVersions, window));
 }
@@ -133,25 +135,25 @@ export function vacuumSnapshots(db: DatabaseSync, options: VacuumOptions = {}): 
       .map((row) => row.snapshot_id),
   );
   for (const id of options.protectSnapshotIds ?? []) pinned.add(id);
-  const newestLineCount = new Map<string, number>();
+  const newestLineageBytes = new Map<string, number>();
   const pathCounts = new Map<string, number>();
   let total = 0;
   for (const row of rows) {
-    newestLineCount.set(row.path, row.line_count);
+    newestLineageBytes.set(row.path, lineageBytes(row));
     pathCounts.set(row.path, (pathCounts.get(row.path) ?? 0) + 1);
-    total += lineageBytes(row, VACUUM_LINEAGE_BYTES_PER_LINE);
+    total += lineageBytes(row);
   }
 
   const evict: number[] = [];
   let pinnedBytes = 0;
   for (const row of rows) {
-    const cost = lineageBytes(row, VACUUM_LINEAGE_BYTES_PER_LINE);
+    const cost = lineageBytes(row);
     if (pinned.has(row.snapshot_id)) {
       pinnedBytes += cost;
       continue;
     }
     const retention = perPathRetention(
-      newestLineCount.get(row.path) ?? row.line_count,
+      newestLineageBytes.get(row.path) ?? cost,
       VACUUM_PER_PATH_BUDGET_BYTES,
       VACUUM_LINEAGE_BYTES_PER_LINE,
       VACUUM_MAX_SNAPSHOTS_PER_PATH,

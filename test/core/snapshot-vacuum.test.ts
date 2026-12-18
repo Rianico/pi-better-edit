@@ -23,7 +23,7 @@ import {
 } from "../../src/snapshot-store";
 import { initHasher } from "../../src/hashline/hasher";
 import { getWritableTempRoot } from "../support/fixtures";
-import { fixtureLineageBytes, fixtureLineageFromAnchors } from "../support/lineage-fixture";
+import { fixtureLineageFromAnchors } from "../support/lineage-fixture";
 
 beforeAll(async () => {
   await initHasher();
@@ -43,6 +43,23 @@ async function withTempHome(run: (home: string) => Promise<void>): Promise<void>
   }
 }
 
+const validBlobCache = new Map<number, Uint8Array>();
+
+function validLineageBlob(lineCount: number): Uint8Array {
+  let blob = validBlobCache.get(lineCount);
+  if (blob === undefined) {
+    blob = new Uint8Array(lineCount * VACUUM_LINEAGE_BYTES_PER_LINE);
+    for (let offset = 12; offset < blob.byteLength; offset += VACUUM_LINEAGE_BYTES_PER_LINE) {
+      blob[offset] = 0x41;
+      blob[offset + 1] = 0x41;
+      blob[offset + 2] = 0x41;
+      blob[offset + 3] = 0x41;
+    }
+    validBlobCache.set(lineCount, blob);
+  }
+  return blob;
+}
+
 function seedVersion(
   db: DatabaseSync,
   path: string,
@@ -55,14 +72,7 @@ function seedVersion(
       "INSERT INTO file_snapshots (path, snapshot_hash, line_count, created_at, committed, anchor_generation, lineage) " +
         "VALUES (?, ?, ?, ?, 1, ?, ?)",
     )
-    .run(
-      path,
-      hash,
-      lineCount,
-      createdAt,
-      ANCHOR_GENERATION,
-      fixtureLineageBytes([{ lineId: 1, canonHash: 0, rawHash: 0, anchor: "0000" }]),
-    );
+    .run(path, hash, lineCount, createdAt, ANCHOR_GENERATION, validLineageBlob(lineCount));
   return Number(result.lastInsertRowid);
 }
 
@@ -174,9 +184,11 @@ function lineageRows(db: DatabaseSync): number {
 
 function totalBytes(db: DatabaseSync): number {
   const row = db
-    .prepare("SELECT COALESCE(SUM(line_count), 0) AS n FROM file_snapshots WHERE committed = 1")
+    .prepare(
+      "SELECT COALESCE(SUM(length(lineage)), 0) AS n FROM file_snapshots WHERE committed = 1",
+    )
     .get() as { n: number };
-  return row.n * VACUUM_LINEAGE_BYTES_PER_LINE;
+  return row.n;
 }
 
 /**
@@ -525,6 +537,59 @@ describe("global LRU vacuum (spec §3.6.1)", () => {
       expect(versions(reopened.db)).toHaveLength(4);
     });
   });
+
+  it("prices by actual packed BLOB bytes, not declared line_count", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      const tamperedBytes = 15 * 1024 * 1024;
+      for (let index = 0; index < 4; index++) {
+        db.prepare(
+          "INSERT INTO file_snapshots (path, snapshot_hash, line_count, created_at, committed, anchor_generation, lineage) " +
+            "VALUES (?, ?, 1, ?, 1, ?, zeroblob(?))",
+        ).run(
+          `/tampered${index}.ts`,
+          `tampered-${index}`,
+          1000 * (index + 1),
+          ANCHOR_GENERATION,
+          tamperedBytes,
+        );
+      }
+      expect(totalBytes(db)).toBe(4 * tamperedBytes);
+      expect(totalBytes(db)).toBeGreaterThan(VACUUM_GLOBAL_BUDGET_BYTES);
+
+      const result = vacuumSnapshots(db);
+
+      expect(result.evicted).toBe(1);
+      expect(versions(db).map((v) => v.snapshot_hash)).toEqual([
+        "tampered-1",
+        "tampered-2",
+        "tampered-3",
+      ]);
+      expect(result.totalBytes).toBe(3 * tamperedBytes);
+      expect(result.totalBytes).toBeLessThanOrEqual(VACUUM_GLOBAL_BUDGET_BYTES);
+    });
+  });
+
+  it("does not evict snapshots whose declared line_count is huge but actual blobs are tiny", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      for (let index = 0; index < 6; index++) {
+        db.prepare(
+          "INSERT INTO file_snapshots (path, snapshot_hash, line_count, created_at, committed, anchor_generation, lineage) " +
+            "VALUES (?, ?, 1000000, ?, 1, ?, zeroblob(16))",
+        ).run(`/tiny${index}.ts`, `tiny-${index}`, 1000 * (index + 1), ANCHOR_GENERATION);
+      }
+      expect(totalBytes(db)).toBe(96);
+
+      const result = vacuumSnapshots(db);
+
+      expect(result.evicted).toBe(0);
+      expect(versions(db)).toHaveLength(6);
+      expect(result.totalBytes).toBe(96);
+    });
+  });
 });
 
 describe("retention is owed only by a fresh commit", () => {
@@ -563,14 +628,15 @@ describe("retention is owed only by a fresh commit", () => {
           descriptor: {
             path: "/p6.ts",
             snapshotHash: "hash-6",
-            lineCount: BIG_LINES,
-            hashes: [],
-            content: "",
+            lineCount: 1,
+            hashes: ["AAAA"],
+            content: "fresh\n",
           },
         },
       ]);
 
       expect(versions(db).map((v) => v.snapshot_hash)).toEqual([
+        "hash-2",
         "hash-3",
         "hash-4",
         "hash-5",

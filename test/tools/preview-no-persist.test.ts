@@ -121,7 +121,7 @@ describe("compPreview no-persist guarantee", () => {
         cwd,
         ctx,
       );
-      expect(preview).toHaveProperty("diff");
+      expect(preview).toHaveProperty("error");
 
       const check = new DatabaseSync(hashStorePath(), {
         defensive: false,

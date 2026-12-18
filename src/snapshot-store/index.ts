@@ -5,9 +5,7 @@ import { isValidHashList } from "../hashline/alphabet.js";
 import {
   CANON_VERSION,
   ANCHOR_GENERATION,
-  canonDigest,
   canonDigestU32,
-  rawDigest,
   rawDigestU32,
 } from "../hashline/hash-identity.js";
 import {
@@ -16,7 +14,7 @@ import {
   decodeSnapshotLineageIds,
   decodeSnapshotLineageRange,
   encodeSnapshotLineageColumns,
-  snapshotLineageByteLengthMatches,
+  validateSnapshotLineageBlob,
 } from "../snapshot-lineage.js";
 import type { LineTable } from "../hashline/line-table.js";
 import type { HashSnapshotUpsertOptions } from "./snapshot-io.js";
@@ -79,9 +77,9 @@ interface SnapshotStmts {
     snapshotId: number,
     fromLine: number,
     toLine: number,
-  ) => { line_number: number; anchor: string; canon_hash: string }[];
+  ) => { line_number: number; anchor: string; canon_hash: number }[];
   setSnapshotStatKey: (snapshotId: number, statKey: string) => void;
-  latestSnapshot: (path: string) => { snapshot_id: number; lineage: Uint8Array | null } | undefined;
+  latestSnapshot: (path: string) => { snapshot_id: number; lineage: Uint8Array } | undefined;
   lineageLineIds: (snapshotId: number) => {
     line_number: number;
     line_id: number;
@@ -89,15 +87,15 @@ interface SnapshotStmts {
   lineagePairing: (snapshotId: number) => {
     line_number: number;
     line_id: number;
-    canon_hash: string;
-    raw_hash: string | null;
+    canon_hash: number;
+    raw_hash: number | null;
   }[];
   lineageEntries: (snapshotId: number) => {
     line_number: number;
     line_id: number;
-    canon_hash: string;
+    canon_hash: number;
     anchor: string;
-    raw_hash: string | null;
+    raw_hash: number | null;
   }[];
   allPaths: () => { path: string }[];
   countSnapshots: (path: string) => number;
@@ -135,17 +133,18 @@ function buildStmts(db: DatabaseSync): SnapshotStmts {
   );
   const setStatKeyStmt = db.prepare("UPDATE file_snapshots SET stat_key = ? WHERE snapshot_id = ?");
   const latestSnapshotStmt = db.prepare(
-    "SELECT snapshot_id, lineage FROM file_snapshots WHERE path = ? AND committed = 1 AND anchor_generation = ? " +
+    "SELECT snapshot_id, line_count, lineage FROM file_snapshots WHERE path = ? AND committed = 1 AND anchor_generation = ? " +
       "AND snapshot_hash LIKE ? ORDER BY created_at DESC, snapshot_id DESC LIMIT 1",
   );
   const lineageBySnapshotStmt = db.prepare(
-    "SELECT lineage FROM file_snapshots WHERE snapshot_id = ?",
+    "SELECT lineage, line_count FROM file_snapshots WHERE snapshot_id = ?",
   );
   const lineageOf = (snapshotId: number): Uint8Array | null => {
     const row = lineageBySnapshotStmt.get(snapshotId) as
-      | { lineage?: Uint8Array | null }
+      | { lineage?: Uint8Array | null; line_count?: number }
       | undefined;
-    return row?.lineage ?? null;
+    if (row?.line_count === undefined) return null;
+    return validateSnapshotLineageBlob(row.lineage, row.line_count);
   };
   const allPathsStmt = db.prepare(
     "SELECT path FROM file_snapshots UNION SELECT path FROM file_undo " +
@@ -170,41 +169,65 @@ function buildStmts(db: DatabaseSync): SnapshotStmts {
   );
   return {
     findSnapshot: (...params) => findStmt.get(...params) as SnapshotRef | undefined,
-    lineageAnchors: (snapshotId) =>
-      decodeSnapshotLineageAnchors(lineageOf(snapshotId)).map((anchor) => ({ anchor })),
-    latestSnapshot: (path: string) =>
-      latestSnapshotStmt.get(path, ANCHOR_GENERATION, `${cacheKey("")}%`) as
-        | { snapshot_id: number; lineage: Uint8Array | null }
-        | undefined,
+    lineageAnchors: (snapshotId) => {
+      const lineage = lineageOf(snapshotId);
+      return lineage === null
+        ? []
+        : decodeSnapshotLineageAnchors(lineage).map((anchor) => ({ anchor }));
+    },
+    latestSnapshot: (path) => {
+      const row = latestSnapshotStmt.get(path, ANCHOR_GENERATION, `${cacheKey("")}%`) as
+        | { snapshot_id: number; line_count: number; lineage: Uint8Array | null }
+        | undefined;
+      if (row === undefined) return undefined;
+      const lineage = validateSnapshotLineageBlob(row.lineage, row.line_count);
+      return lineage === null ? undefined : { snapshot_id: row.snapshot_id, lineage };
+    },
     // SAFETY: `node:sqlite` returns untyped rows; the SELECT above lists exactly these columns.
     findSnapshotByStat: (...params) => findStatStmt.get(...params) as StatSnapshotRef | undefined,
-    lineageRange: (snapshotId, fromLine, toLine) =>
-      decodeSnapshotLineageRange(lineageOf(snapshotId), fromLine, toLine).map((line) => ({
-        line_number: line.lineNumber,
-        anchor: line.anchor,
-        canon_hash: String(line.canonHash),
-      })),
+    lineageRange: (snapshotId, fromLine, toLine) => {
+      const lineage = lineageOf(snapshotId);
+      return lineage === null
+        ? []
+        : decodeSnapshotLineageRange(lineage, fromLine, toLine).map((line) => ({
+            line_number: line.lineNumber,
+            anchor: line.anchor,
+            canon_hash: line.canonHash,
+          }));
+    },
     setSnapshotStatKey: (snapshotId, statKey) => setStatKeyStmt.run(statKey, snapshotId),
-    lineageLineIds: (snapshotId) =>
-      decodeSnapshotLineageIds(lineageOf(snapshotId)).map((row) => ({
-        line_number: row.lineNumber,
-        line_id: row.lineId,
-      })),
-    lineagePairing: (snapshotId) =>
-      decodeSnapshotLineage(lineageOf(snapshotId)).map((row) => ({
-        line_number: row.lineNumber,
-        line_id: row.lineId,
-        canon_hash: String(row.canonHash),
-        raw_hash: row.rawHash === null ? null : String(row.rawHash),
-      })),
-    lineageEntries: (snapshotId) =>
-      decodeSnapshotLineage(lineageOf(snapshotId)).map((row) => ({
-        line_number: row.lineNumber,
-        line_id: row.lineId,
-        canon_hash: String(row.canonHash),
-        anchor: row.anchor,
-        raw_hash: row.rawHash === null ? null : String(row.rawHash),
-      })),
+    lineageLineIds: (snapshotId) => {
+      const lineage = lineageOf(snapshotId);
+      return lineage === null
+        ? []
+        : decodeSnapshotLineageIds(lineage).map((row) => ({
+            line_number: row.lineNumber,
+            line_id: row.lineId,
+          }));
+    },
+    lineagePairing: (snapshotId) => {
+      const lineage = lineageOf(snapshotId);
+      return lineage === null
+        ? []
+        : decodeSnapshotLineage(lineage).map((row) => ({
+            line_number: row.lineNumber,
+            line_id: row.lineId,
+            canon_hash: row.canonHash,
+            raw_hash: row.rawHash,
+          }));
+    },
+    lineageEntries: (snapshotId) => {
+      const lineage = lineageOf(snapshotId);
+      return lineage === null
+        ? []
+        : decodeSnapshotLineage(lineage).map((row) => ({
+            line_number: row.lineNumber,
+            line_id: row.lineId,
+            canon_hash: row.canonHash,
+            anchor: row.anchor,
+            raw_hash: row.rawHash,
+          }));
+    },
     // SAFETY: `node:sqlite` returns untyped rows; the SELECT above lists exactly `path`.
     allPaths: () => allPathsStmt.all() as unknown as { path: string }[],
     deleteSnapshot: (snapshotId) => deleteSnapshotStmt.run(snapshotId),
@@ -322,10 +345,10 @@ export function lineIdsByLine(
 export interface SnapshotLineageEntry {
   lineNumber: number;
   lineId: number;
-  canonHash: string;
+  canonHash: number;
   anchor: string;
   /** `raw_hash`; `undefined` on a legacy row, which is no raw evidence and fails the carry gate closed. */
-  rawHash?: string | undefined;
+  rawHash?: number | undefined;
 }
 
 /**
@@ -373,12 +396,17 @@ export function getSnapshot(
     }
     return undefined;
   }
-  const anchors = decodeSnapshotLineageAnchors(row.lineage);
-  if (
-    !snapshotLineageByteLengthMatches(row.lineage, row.line_count) ||
-    anchors.length !== row.line_count ||
-    !isValidHashList(anchors)
-  ) {
+  const bytes = validateSnapshotLineageBlob(row.lineage, row.line_count);
+  if (bytes === null) {
+    if (corruptPolicy === "delete") {
+      withBusyRetry(() => {
+        snapshotStmts(store.db).deleteSnapshot(row.snapshot_id);
+      });
+    }
+    return undefined;
+  }
+  const anchors = decodeSnapshotLineageAnchors(bytes);
+  if (!isValidHashList(anchors)) {
     if (corruptPolicy === "delete") {
       withBusyRetry(() => {
         snapshotStmts(store.db).deleteSnapshot(row.snapshot_id);
@@ -403,14 +431,10 @@ export async function anchorsForSnapshotHash(
   const store = await loadHashStore();
   const row = snapshotStmts(store.db).findSnapshot(path, snapshotHash);
   if (!row || row.anchor_generation !== ANCHOR_GENERATION) return undefined;
-  const anchors = decodeSnapshotLineageAnchors(row.lineage);
-  if (
-    !snapshotLineageByteLengthMatches(row.lineage, row.line_count) ||
-    anchors.length !== row.line_count ||
-    !isValidHashList(anchors)
-  ) {
-    return undefined;
-  }
+  const bytes = validateSnapshotLineageBlob(row.lineage, row.line_count);
+  if (bytes === null) return undefined;
+  const anchors = decodeSnapshotLineageAnchors(bytes);
+  if (!isValidHashList(anchors)) return undefined;
   return anchors;
 }
 
@@ -514,9 +538,10 @@ interface StatLineageRow {
 }
 
 /**
- * A committed snapshot selected by file version (docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md). `anchorsInRange` is page-priced: one PK
- * range scan over `line_lineage`, never a materialization of the whole file's identity. Throws when
- * the range is not fully present — provenance it cannot prove is provenance it will not serve.
+ * A committed snapshot selected by file version (docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md). `anchorsInRange` reads the
+ * snapshot's single packed lineage BLOB and decodes only the requested line range in JS — never a
+ * materialization of the whole file's identity. Throws when the blob is invalid or the range is not
+ * fully present — provenance it cannot prove is provenance it will not serve.
  */
 export interface StatMatchedSnapshot {
   snapshotHash: string;
@@ -563,7 +588,13 @@ export async function findStatSnapshotFor(
       checksum,
       lineCount: row.line_count,
       anchorsInRange: (start, end) => {
-        const rows = decodeSnapshotLineageRange(row.lineage, start + 1, end);
+        const lineage = validateSnapshotLineageBlob(row.lineage, row.line_count);
+        if (lineage === null) {
+          throw new Error(
+            `stat-identity snapshot ${row.snapshot_id} has an invalid packed lineage blob.`,
+          );
+        }
+        const rows = decodeSnapshotLineageRange(lineage, start + 1, end);
         if (rows.length !== end - start) {
           throw new Error(
             `stat-identity snapshot ${row.snapshot_id} has ${rows.length} lineage rows for lines ` +
@@ -695,8 +726,8 @@ function pairAgainstLatest(
   }));
   const curr: LineageLine[] = lines.map((line, index) => ({
     lineNumber: index + 1,
-    canonHash: canonDigest(line),
-    rawHash: rawDigest(line),
+    canonHash: canonDigestU32(line),
+    rawHash: rawDigestU32(line),
   }));
   const byLineNumber = new Map(previous.map((row) => [row.line_number, row.line_id]));
   for (const [prevLine, currLine] of pairLineage(prev, curr)) {
@@ -811,7 +842,11 @@ function materializeSnapshotInTxn(
   const lines: readonly string[] = lineTable?.lines ?? splitLines(content);
   const stmts = snapshotStmts(store.db);
   let existing = stmts.findSnapshot(path, snapshotHash);
-  if (existing && existing.anchor_generation !== ANCHOR_GENERATION) {
+  if (
+    existing &&
+    (existing.anchor_generation !== ANCHOR_GENERATION ||
+      validateSnapshotLineageBlob(existing.lineage, existing.line_count) === null)
+  ) {
     stmts.deleteSnapshot(existing.snapshot_id);
     existing = undefined;
   }

@@ -17,14 +17,16 @@ import {
   latestLineageFor,
   positionsByIdentity,
   snapshotHashFor,
+  upsertSnapshot,
 } from "../../src/snapshot-store";
 import { ANCHOR_GENERATION, canonDigest, rawDigest } from "../../src/hashline/hash-identity.js";
 import { initHasher } from "../../src/hashline/hasher";
 import { splitLines } from "../../src/utils";
-import { getWritableTempRoot } from "../support/fixtures";
+import { getWritableTempRoot, readDiagnostics } from "../support/fixtures";
 import { snapshotLineageRows } from "../support/lineage-fixture";
 
 const PATH = "/migrated/file.ts";
+const EMPTY_PATH = "/migrated/empty.ts";
 const SESSION = "migration-session";
 const NOW = 1_700_000_000_000;
 const CONTENT_A = "alpha\nbravo\ncharlie\n";
@@ -56,7 +58,13 @@ function legacyStorePath(home: string): string {
   return join(home, ".local", "state", "pi-better-edit", "hash-store.sqlite");
 }
 
-const LEGACY_DDL = `
+function legacyDdl(options: LegacyStoreOptions): string {
+  const rawHashColumn = options.omitRawHashColumn === true ? "" : "  raw_hash TEXT,\n";
+  const primaryKey =
+    options.lineLineageWithoutPrimaryKey === true
+      ? ""
+      : ",\n  PRIMARY KEY (snapshot_id, line_number)";
+  return `
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE file_snapshots (
   snapshot_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -77,9 +85,7 @@ CREATE TABLE line_lineage (
   line_id INTEGER NOT NULL,
   canon_hash TEXT NOT NULL,
   anchor TEXT NOT NULL,
-  raw_hash TEXT,
-  PRIMARY KEY (snapshot_id, line_number),
-  FOREIGN KEY (snapshot_id) REFERENCES file_snapshots(snapshot_id) ON DELETE CASCADE
+${rawHashColumn}  FOREIGN KEY (snapshot_id) REFERENCES file_snapshots(snapshot_id) ON DELETE CASCADE${primaryKey}
 );
 CREATE UNIQUE INDEX idx_lineage_snapshot_line_id ON line_lineage (snapshot_id, line_id);
 CREATE TABLE served_leases (
@@ -123,21 +129,31 @@ CREATE TABLE file_undo (
   PRIMARY KEY (session_id, path)
 );
 `;
+}
+
+interface LegacyStoreOptions {
+  failMigration?: boolean;
+  omitRawHashColumn?: boolean;
+  lineLineageWithoutPrimaryKey?: boolean;
+  includeEmptySnapshot?: boolean;
+}
 
 interface LegacyIds {
   snapshotA: number;
   snapshotB: number;
   hashA: string;
   hashB: string;
+  emptySnapshot?: number;
+  emptyPath?: string;
 }
 
-function createLegacyStore(home: string, options: { failMigration?: boolean } = {}): LegacyIds {
+function createLegacyStore(home: string, options: LegacyStoreOptions = {}): LegacyIds {
   const path = legacyStorePath(home);
   mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path, { defensive: false } as never);
   try {
     db.exec("PRAGMA foreign_keys = ON");
-    db.exec(LEGACY_DDL);
+    db.exec(legacyDdl(options));
     db.prepare("INSERT INTO meta (key, value) VALUES ('version', '14')").run();
     db.prepare("INSERT INTO meta (key, value) VALUES ('store_stamp', '1:14:4:2:3')").run();
     db.exec("PRAGMA user_version = 14");
@@ -156,33 +172,53 @@ function createLegacyStore(home: string, options: { failMigration?: boolean } = 
       insertSnapshot.run(PATH, hashB, splitLines(CONTENT_B).length, NOW - 1000, ANCHOR_GENERATION)
         .lastInsertRowid,
     );
+    const emptySnapshot = options.includeEmptySnapshot
+      ? Number(
+          insertSnapshot.run(EMPTY_PATH, snapshotHashFor(""), 0, NOW - 1500, ANCHOR_GENERATION)
+            .lastInsertRowid,
+        )
+      : undefined;
     db.prepare("INSERT INTO line_id_counters (path, next_id) VALUES (?, 120)").run(PATH);
 
-    const insertLine = db.prepare(
-      "INSERT INTO line_lineage (snapshot_id, line_number, line_id, canon_hash, raw_hash, anchor) " +
-        "VALUES (?, ?, ?, ?, ?, ?)",
-    );
+    const insertLine =
+      options.omitRawHashColumn === true
+        ? db.prepare(
+            "INSERT INTO line_lineage (snapshot_id, line_number, line_id, canon_hash, anchor) " +
+              "VALUES (?, ?, ?, ?, ?)",
+          )
+        : db.prepare(
+            "INSERT INTO line_lineage (snapshot_id, line_number, line_id, canon_hash, raw_hash, anchor) " +
+              "VALUES (?, ?, ?, ?, ?, ?)",
+          );
     const linesA = splitLines(CONTENT_A);
     for (let i = 0; i < linesA.length; i++) {
-      insertLine.run(
-        snapshotA,
-        i + 1,
-        LINE_IDS_A[i]!,
-        canonDigest(linesA[i]!),
-        i === 1 ? null : rawDigest(linesA[i]!),
-        ANCHORS_A[i]!,
-      );
+      if (options.omitRawHashColumn === true) {
+        insertLine.run(snapshotA, i + 1, LINE_IDS_A[i]!, canonDigest(linesA[i]!), ANCHORS_A[i]!);
+      } else {
+        insertLine.run(
+          snapshotA,
+          i + 1,
+          LINE_IDS_A[i]!,
+          canonDigest(linesA[i]!),
+          i === 1 ? null : rawDigest(linesA[i]!),
+          ANCHORS_A[i]!,
+        );
+      }
     }
     const linesB = splitLines(CONTENT_B);
     for (let i = 0; i < linesB.length; i++) {
-      insertLine.run(
-        snapshotB,
-        i + 1,
-        LINE_IDS_B[i]!,
-        canonDigest(linesB[i]!),
-        rawDigest(linesB[i]!),
-        ANCHORS_B[i]!,
-      );
+      if (options.omitRawHashColumn === true) {
+        insertLine.run(snapshotB, i + 1, LINE_IDS_B[i]!, canonDigest(linesB[i]!), ANCHORS_B[i]!);
+      } else {
+        insertLine.run(
+          snapshotB,
+          i + 1,
+          LINE_IDS_B[i]!,
+          canonDigest(linesB[i]!),
+          rawDigest(linesB[i]!),
+          ANCHORS_B[i]!,
+        );
+      }
     }
 
     const insertLease = db.prepare(
@@ -224,16 +260,28 @@ function createLegacyStore(home: string, options: { failMigration?: boolean } = 
     if (options.failMigration) {
       db.exec(
         "CREATE TRIGGER migration_failure BEFORE UPDATE ON file_snapshots " +
+          "WHEN (SELECT COUNT(*) FROM file_snapshots WHERE lineage IS NOT NULL) >= 1 " +
           "BEGIN SELECT RAISE(ABORT, 'induced migration failure'); END",
       );
     }
-    return { snapshotA, snapshotB, hashA, hashB };
+    return {
+      snapshotA,
+      snapshotB,
+      hashA,
+      hashB,
+      ...(emptySnapshot !== undefined ? { emptySnapshot } : {}),
+      ...(options.includeEmptySnapshot ? { emptyPath: EMPTY_PATH } : {}),
+    };
   } finally {
     db.close();
   }
 }
 
-function expectPreserved(store: Awaited<ReturnType<typeof loadHashStore>>, ids: LegacyIds): void {
+function expectPreserved(
+  store: Awaited<ReturnType<typeof loadHashStore>>,
+  ids: LegacyIds,
+  options: { legacyRawHashes?: boolean } = {},
+): void {
   expect(getSnapshot(store, PATH, CONTENT_A)).toEqual(ANCHORS_A);
   expect(getSnapshot(store, PATH, CONTENT_B)).toEqual(ANCHORS_B);
   expect(positionsByIdentity(store, PATH, CONTENT_A)).toEqual(
@@ -252,9 +300,13 @@ function expectPreserved(store: Awaited<ReturnType<typeof loadHashStore>>, ids: 
   expect(rowsA.map((row) => String(row.canonHash))).toEqual(
     splitLines(CONTENT_A).map((line) => canonDigest(line)),
   );
-  expect(rowsA[1]!.rawHash).toBeNull();
-  expect(String(rowsA[0]!.rawHash)).toBe(rawDigest("alpha"));
-  expect(rowsA[2]!.rawHash).toBe(Number(rawDigest("charlie")));
+  if (options.legacyRawHashes === false) {
+    expect(rowsA.map((row) => row.rawHash)).toEqual([null, null, null]);
+  } else {
+    expect(rowsA[1]!.rawHash).toBeNull();
+    expect(String(rowsA[0]!.rawHash)).toBe(rawDigest("alpha"));
+    expect(rowsA[2]!.rawHash).toBe(Number(rawDigest("charlie")));
+  }
   expect(snapshotLineageRows(store.db, ids.snapshotB).map((row) => row.lineId)).toEqual(LINE_IDS_B);
 
   const leases = store.db
@@ -374,6 +426,262 @@ describe("packed snapshot lineage migration (#420)", () => {
       }
       const reopened = await loadHashStore();
       expectPreserved(reopened, ids);
+    });
+  });
+
+  it("migrates an empty snapshot to an empty packed lineage blob", async () => {
+    await withTempHome(async (home) => {
+      const ids = createLegacyStore(home, { includeEmptySnapshot: true });
+      const store = await loadHashStore();
+      expectPreserved(store, ids);
+      const row = store.db
+        .prepare("SELECT lineage, length(lineage) AS n FROM file_snapshots WHERE snapshot_id = ?")
+        .get(ids.emptySnapshot!) as { lineage: Uint8Array | null; n: number | null };
+      expect(row.lineage).not.toBeNull();
+      expect(row.n).toBe(0);
+      expect(getSnapshot(store, ids.emptyPath!, "")).toEqual([]);
+      expect(latestLineageFor(store, ids.emptyPath!)).toBeUndefined();
+    });
+  });
+
+  it("migrates legacy rows whose raw_hash column is absent", async () => {
+    await withTempHome(async (home) => {
+      const ids = createLegacyStore(home, { omitRawHashColumn: true });
+      const store = await loadHashStore();
+      expectPreserved(store, ids, { legacyRawHashes: false });
+      expect(latestLineageFor(store, PATH)?.every((row) => row.rawHash === undefined)).toBe(true);
+    });
+  });
+
+  type LegacyCorruption =
+    | "bad-anchor"
+    | "non-ascii-anchor"
+    | "bad-canon"
+    | "out-of-range-canon"
+    | "bad-raw"
+    | "bad-line-id"
+    | "non-contiguous"
+    | "extra-row"
+    | "missing-rows"
+    | "duplicate-line";
+
+  function corruptLegacySnapshot(home: string, corruption: LegacyCorruption): LegacyIds {
+    const ids = createLegacyStore(home, {
+      lineLineageWithoutPrimaryKey: corruption === "duplicate-line",
+    });
+    const db = new DatabaseSync(legacyStorePath(home), { defensive: false } as never);
+    try {
+      switch (corruption) {
+        case "bad-anchor":
+          db.prepare(
+            "UPDATE line_lineage SET anchor = ? WHERE snapshot_id = ? AND line_number = 1",
+          ).run("ZZ!!", ids.snapshotB);
+          break;
+        case "non-ascii-anchor":
+          db.prepare(
+            "UPDATE line_lineage SET anchor = ? WHERE snapshot_id = ? AND line_number = 1",
+          ).run("Ab\u00e91", ids.snapshotB);
+          break;
+        case "bad-canon":
+          db.prepare(
+            "UPDATE line_lineage SET canon_hash = ? WHERE snapshot_id = ? AND line_number = 1",
+          ).run("not-decimal", ids.snapshotB);
+          break;
+        case "out-of-range-canon":
+          db.prepare(
+            "UPDATE line_lineage SET canon_hash = ? WHERE snapshot_id = ? AND line_number = 1",
+          ).run("4294967296", ids.snapshotB);
+          break;
+        case "bad-raw":
+          db.prepare(
+            "UPDATE line_lineage SET raw_hash = ? WHERE snapshot_id = ? AND line_number = 1",
+          ).run("not-decimal", ids.snapshotB);
+          break;
+        case "bad-line-id":
+          db.prepare(
+            "UPDATE line_lineage SET line_id = ? WHERE snapshot_id = ? AND line_number = 1",
+          ).run(-1, ids.snapshotB);
+          break;
+        case "non-contiguous":
+          db.prepare("DELETE FROM line_lineage WHERE snapshot_id = ? AND line_number = 2").run(
+            ids.snapshotB,
+          );
+          break;
+        case "extra-row":
+          db.prepare(
+            "INSERT INTO line_lineage (snapshot_id, line_number, line_id, canon_hash, raw_hash, anchor) " +
+              "VALUES (?, ?, ?, ?, ?, ?)",
+          ).run(ids.snapshotB, 4, 1004, canonDigest("x"), rawDigest("x"), "Ab12");
+          break;
+        case "missing-rows":
+          db.prepare("DELETE FROM line_lineage WHERE snapshot_id = ?").run(ids.snapshotB);
+          break;
+        case "duplicate-line":
+          db.prepare(
+            "INSERT INTO line_lineage (snapshot_id, line_number, line_id, canon_hash, raw_hash, anchor) " +
+              "VALUES (?, ?, ?, ?, ?, ?)",
+          ).run(ids.snapshotB, 2, 1004, canonDigest("bravo"), rawDigest("bravo"), "Gh78");
+          break;
+      }
+    } finally {
+      db.close();
+    }
+    return ids;
+  }
+
+  it.each([
+    "bad-anchor",
+    "non-ascii-anchor",
+    "bad-canon",
+    "out-of-range-canon",
+    "bad-raw",
+    "bad-line-id",
+    "non-contiguous",
+    "extra-row",
+    "missing-rows",
+    "duplicate-line",
+  ] as const)(
+    "quarantines only the snapshot with corrupt legacy %s rows and keeps healthy snapshots",
+    async (corruption) => {
+      await withTempHome(async (home) => {
+        const ids = corruptLegacySnapshot(home, corruption);
+        const store = await loadHashStore();
+
+        expect(getSnapshot(store, PATH, CONTENT_A)).toEqual(ANCHORS_A);
+        expect(getSnapshot(store, PATH, CONTENT_B)).toBeUndefined();
+        expect(positionsByIdentity(store, PATH, CONTENT_A)).toEqual(
+          new Map([
+            [42, 1],
+            [7, 2],
+            [99, 3],
+          ]),
+        );
+        expect(latestLineageFor(store, PATH)?.map((row) => row.lineId)).toEqual(LINE_IDS_A);
+
+        const snapshots = store.db
+          .prepare("SELECT snapshot_id FROM file_snapshots WHERE path = ?")
+          .all(PATH) as { snapshot_id: number }[];
+        expect(snapshots.map((row) => row.snapshot_id)).toEqual([ids.snapshotA]);
+        const leases = store.db
+          .prepare(
+            "SELECT served_snapshot_hash FROM served_leases WHERE file_path = ? ORDER BY served_snapshot_hash",
+          )
+          .all(PATH) as { served_snapshot_hash: string }[];
+        expect(leases.map((row) => row.served_snapshot_hash)).not.toContain(ids.hashB);
+        expect(leases.map((row) => row.served_snapshot_hash)).toContain(ids.hashA);
+        expect(
+          (
+            store.db
+              .prepare(
+                "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'line_lineage'",
+              )
+              .get() as { n: number }
+          ).n,
+        ).toBe(0);
+        expect(
+          readDiagnostics().some(
+            (record) =>
+              record.scope === "snapshot-lineage" && record.message.includes("quarantined"),
+          ),
+        ).toBe(true);
+      });
+    },
+  );
+
+  it("repairs empty and quarantines non-empty NULL lineage rows without legacy table", async () => {
+    await withTempHome(async (home) => {
+      const healthyContent = "healthy\n";
+      const healthyHash = snapshotHashFor(healthyContent);
+      const store = await loadHashStore();
+      upsertSnapshot(store, {
+        path: "/modern/healthy.ts",
+        snapshotHash: healthyHash,
+        lineCount: 1,
+        hashes: ["AAAA"],
+        content: healthyContent,
+      });
+      shutdownHashStore();
+
+      const db = new DatabaseSync(legacyStorePath(home), { defensive: false } as never);
+      let emptyId: number;
+      let badId: number;
+      try {
+        db.exec("PRAGMA foreign_keys = ON");
+        const insertNull = db.prepare(
+          "INSERT INTO file_snapshots (path, snapshot_hash, line_count, created_at, committed, anchor_generation, lineage) " +
+            "VALUES (?, ?, ?, ?, 1, ?, NULL)",
+        );
+        emptyId = Number(
+          insertNull.run("/modern/null-empty.ts", snapshotHashFor(""), 0, NOW, ANCHOR_GENERATION)
+            .lastInsertRowid,
+        );
+        badId = Number(
+          insertNull.run(
+            "/modern/null-bad.ts",
+            snapshotHashFor("bad\n"),
+            1,
+            NOW + 1,
+            ANCHOR_GENERATION,
+          ).lastInsertRowid,
+        );
+        const insertLease = db.prepare(
+          "INSERT INTO served_leases (session_id, file_path, anchor, line_id, canon_hash, " +
+            "served_snapshot_hash, served_line_number, updated_at, retired_at) " +
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+        );
+        insertLease.run(SESSION, "/modern/healthy.ts", "AAAA", 1, "0", healthyHash, 1, NOW);
+        insertLease.run(
+          SESSION,
+          "/modern/null-empty.ts",
+          "AAAA",
+          1,
+          "0",
+          snapshotHashFor(""),
+          1,
+          NOW,
+        );
+        insertLease.run(
+          SESSION,
+          "/modern/null-bad.ts",
+          "BBBB",
+          2,
+          "0",
+          snapshotHashFor("bad\n"),
+          1,
+          NOW,
+        );
+      } finally {
+        db.close();
+      }
+
+      const reopened = await loadHashStore();
+      expect(getSnapshot(reopened, "/modern/healthy.ts", healthyContent)).toEqual(["AAAA"]);
+      const repaired = reopened.db
+        .prepare("SELECT lineage, length(lineage) AS n FROM file_snapshots WHERE snapshot_id = ?")
+        .get(emptyId) as { lineage: Uint8Array | null; n: number | null };
+      expect(repaired.lineage).not.toBeNull();
+      expect(repaired.n).toBe(0);
+      expect(
+        (
+          reopened.db
+            .prepare("SELECT COUNT(*) AS n FROM file_snapshots WHERE snapshot_id = ?")
+            .get(badId) as { n: number }
+        ).n,
+      ).toBe(0);
+      expect(
+        (
+          reopened.db
+            .prepare("SELECT COUNT(*) AS n FROM served_leases WHERE file_path = ?")
+            .get("/modern/null-bad.ts") as { n: number }
+        ).n,
+      ).toBe(0);
+      expect(
+        (
+          reopened.db
+            .prepare("SELECT COUNT(*) AS n FROM served_leases WHERE file_path = ?")
+            .get("/modern/null-empty.ts") as { n: number }
+        ).n,
+      ).toBe(1);
     });
   });
 });

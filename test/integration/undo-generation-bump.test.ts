@@ -896,18 +896,22 @@ describe("generation bump refuses pre-v3 anchors", () => {
       const cs = contentChecksum(PRE);
       const canonDriftKey = `999:${ANCHOR_GENERATION}:${cs}`;
       const genDriftKey = `${CANON_VERSION}:999:${cs}`;
+      const anchors = contentOnlyHashes(PRE);
+      const lineage = fixtureLineageFromAnchors(anchors, {
+        lineIds: anchors.map((_, index) => index + 1),
+      });
       store.db
         .prepare(
-          "INSERT INTO file_snapshots (path, snapshot_hash, line_count, created_at, committed, anchor_generation) " +
-            "VALUES (?,?,?,?,1,?)",
+          "INSERT INTO file_snapshots (path, snapshot_hash, line_count, created_at, committed, anchor_generation, lineage) " +
+            "VALUES (?,?,?,?,1,?,?)",
         )
-        .run(absK, canonDriftKey, 4, Date.now(), ANCHOR_GENERATION);
+        .run(absK, canonDriftKey, anchors.length, Date.now(), ANCHOR_GENERATION, lineage);
       store.db
         .prepare(
-          "INSERT INTO file_snapshots (path, snapshot_hash, line_count, created_at, committed, anchor_generation) " +
-            "VALUES (?,?,?,?,1,?)",
+          "INSERT INTO file_snapshots (path, snapshot_hash, line_count, created_at, committed, anchor_generation, lineage) " +
+            "VALUES (?,?,?,?,1,?,?)",
         )
-        .run(absK, genDriftKey, 4, Date.now(), 999);
+        .run(absK, genDriftKey, anchors.length, Date.now(), 999, lineage);
       expect(isCurrentSnapshotEpoch(canonDriftKey)).toBe(false);
       expect(isCurrentSnapshotEpoch(snapshotHashFor(PRE))).toBe(true);
       expect(isCurrentSnapshotEpoch(genDriftKey)).toBe(false);

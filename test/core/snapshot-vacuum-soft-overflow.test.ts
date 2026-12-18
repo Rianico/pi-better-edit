@@ -14,7 +14,6 @@ import {
 import { initHasher } from "../../src/hashline/hasher";
 import { diagnosticsLogPath } from "../../src/diagnostics";
 import { getWritableTempRoot, readDiagnostics } from "../support/fixtures";
-import { fixtureLineageBytes } from "../support/lineage-fixture";
 
 beforeAll(async () => {
   await initHasher();
@@ -82,15 +81,9 @@ function seedVersion(
   const result = db
     .prepare(
       "INSERT INTO file_snapshots (path, snapshot_hash, line_count, created_at, committed, lineage) " +
-        "VALUES (?, ?, ?, ?, 1, ?)",
+        "VALUES (?, ?, ?, ?, 1, zeroblob(?))",
     )
-    .run(
-      path,
-      hash,
-      lineCount,
-      createdAt,
-      fixtureLineageBytes([{ lineId: 1, canonHash: 0, rawHash: 0, anchor: "0000" }]),
-    );
+    .run(path, hash, lineCount, createdAt, lineCount * VACUUM_LINEAGE_BYTES_PER_LINE);
   return Number(result.lastInsertRowid);
 }
 

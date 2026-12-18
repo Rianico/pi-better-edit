@@ -11,9 +11,12 @@
  * falls through to leaves and no bound recurses on itself, so the scan budget cannot starve.
  */
 
+/** A canonical digest is numeric uint32 on the packed hot path; string digests remain accepted by tests. */
+type LineDigest = string | number;
+
 export interface LineDescriptor {
   lineNumber: number;
-  canonHash: string;
+  canonHash: LineDigest;
 }
 
 /**
@@ -22,7 +25,7 @@ export interface LineDescriptor {
  * one spelling — the carry gate then fails closed rather than carrying on no evidence.
  */
 export interface LineageLine extends LineDescriptor {
-  rawHash?: string | undefined;
+  rawHash?: LineDigest | undefined;
 }
 
 export interface AnchorPin {
@@ -83,15 +86,15 @@ function forcedBoundaryRun(
 ): { prefix: number; suffix: number } {
   const limit = Math.min(prevLines.length, currLines.length);
   if (limit === 0) return { prefix: 0, suffix: 0 };
-  const prevCounts = new Map<string, number>();
+  const prevCounts = new Map<LineDigest, number>();
   for (const line of prevLines) {
     prevCounts.set(line.canonHash, (prevCounts.get(line.canonHash) ?? 0) + 1);
   }
-  const currCounts = new Map<string, number>();
+  const currCounts = new Map<LineDigest, number>();
   for (const line of currLines) {
     currCounts.set(line.canonHash, (currCounts.get(line.canonHash) ?? 0) + 1);
   }
-  const forced = (canonHash: string): boolean =>
+  const forced = (canonHash: LineDigest): boolean =>
     prevCounts.get(canonHash) === 1 && currCounts.get(canonHash) === 1;
 
   let prefix = 0;
@@ -220,13 +223,13 @@ export function findUniquePins(
   cStart: number,
   cEnd: number,
 ): AnchorPin[] {
-  const prevCounts = new Map<string, number>();
+  const prevCounts = new Map<LineDigest, number>();
   for (let p = pStart; p <= pEnd; p++) {
     const key = prevLines[p - 1]!.canonHash;
     prevCounts.set(key, (prevCounts.get(key) ?? 0) + 1);
   }
-  const currCounts = new Map<string, number>();
-  const currPositions = new Map<string, number>();
+  const currCounts = new Map<LineDigest, number>();
+  const currPositions = new Map<LineDigest, number>();
   for (let c = cStart; c <= cEnd; c++) {
     const key = currLines[c - 1]!.canonHash;
     currCounts.set(key, (currCounts.get(key) ?? 0) + 1);

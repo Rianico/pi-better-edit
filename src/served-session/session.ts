@@ -24,6 +24,7 @@ import {
   decodeSnapshotLineage,
   decodeSnapshotLineageRange,
   snapshotLineageLineIdsPresent,
+  validateSnapshotLineageBlob,
 } from "../snapshot-lineage.js";
 
 export function sessionKeyFor(ctx?: { sessionManager?: { getSessionId(): string } }): string {
@@ -54,8 +55,10 @@ interface ServedStmts {
   snapshotByHash: (path: string, snapshotHash: string) => LeaseSnapshot | undefined;
   lineageAnchorsOf: (snapshotId: number) => LeaseLineageRow[];
   /**
-   * The lineage rows for exactly these line numbers (docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md): the page-priced half of a read
-   * grant. A whole-file serve keeps `lineageAnchorsOf`, where one scan beats a seek per line.
+   * The lineage rows for exactly these line numbers (docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md): decodes only the
+   * requested line numbers from the snapshot's single packed lineage BLOB (the BLOB is selected whole;
+   * only the requested records are decoded in JS). A whole-file serve keeps `lineageAnchorsOf`, where
+   * one full decode beats repeated range decodes.
    */
   lineageForLines: (snapshotId: number, lineNumbers: readonly number[]) => LeaseLineageRow[];
   leaseUpsertMany: (
@@ -84,6 +87,7 @@ interface ServedStmts {
     path: string,
   ) => Array<{ anchor: string; canon_hash: string }>;
   leaseHomes: (sessionKey: string, anchor: string) => string[];
+  leaseHomesBySession: (sessionKey: string) => Array<{ anchor: string; file_path: string }>;
   leaseRetireAbsent: (now: number, path: string, snapshotId: number) => void;
   leaseDelete: (sessionKey: string, path: string) => void;
   leaseDeletePath: (path: string) => void;
@@ -243,25 +247,33 @@ function buildStmts(db: DatabaseSync): ServedStmts {
     "SELECT 1 AS one FROM served_session_meta WHERE hashes IS NOT NULL AND updated_at < ? LIMIT 1",
   );
   const lineageBySnapshotStmt = db.prepare(
-    "SELECT lineage FROM file_snapshots WHERE snapshot_id = ?",
+    "SELECT lineage, line_count FROM file_snapshots WHERE snapshot_id = ?",
   );
-  const lineageOf = (snapshotId: number): Uint8Array | null => {
-    const row = lineageBySnapshotStmt.get(snapshotId) as
-      | { lineage?: Uint8Array | null }
+  const lineageRowOf = (
+    snapshotId: number,
+  ): { lineage: Uint8Array | null; line_count: number } | undefined =>
+    lineageBySnapshotStmt.get(snapshotId) as
+      | { lineage: Uint8Array | null; line_count: number }
       | undefined;
-    return row?.lineage ?? null;
+  const lineageOf = (snapshotId: number): Uint8Array | null => {
+    const row = lineageRowOf(snapshotId);
+    return row === undefined ? null : validateSnapshotLineageBlob(row.lineage, row.line_count);
   };
-  const lineageAnchorsOf = (snapshotId: number): LeaseLineageRow[] =>
-    decodeSnapshotLineage(lineageOf(snapshotId)).map((row) => ({
+  const lineageAnchorsOf = (snapshotId: number): LeaseLineageRow[] => {
+    const blob = lineageOf(snapshotId);
+    if (blob === null) return [];
+    return decodeSnapshotLineage(blob).map((row) => ({
       anchor: row.anchor,
       line_id: row.lineId,
       canon_hash: String(row.canonHash),
     }));
+  };
   const lineageForLines = (
     snapshotId: number,
     lineNumbers: readonly number[],
   ): LeaseLineageRow[] => {
     const blob = lineageOf(snapshotId);
+    if (blob === null) return [];
     const unique = [...new Set(lineNumbers)]
       .filter((lineNumber) => Number.isInteger(lineNumber) && lineNumber >= 1)
       .sort((left, right) => left - right);
@@ -293,6 +305,10 @@ function buildStmts(db: DatabaseSync): ServedStmts {
   const leaseHomesStmt = db.prepare(
     "SELECT DISTINCT file_path AS file_path FROM served_leases " +
       "WHERE session_id = ? AND anchor = ? ORDER BY file_path ASC",
+  );
+  const leaseHomesBySessionStmt = db.prepare(
+    "SELECT DISTINCT anchor, file_path FROM served_leases " +
+      "WHERE session_id = ? ORDER BY anchor ASC, file_path ASC",
   );
   const activeLeaseLineIdsStmt = db.prepare(
     "SELECT line_id FROM served_leases " +
@@ -426,12 +442,23 @@ function buildStmts(db: DatabaseSync): ServedStmts {
       (leaseHomesStmt.all(sessionKey, anchor) as unknown as Array<{ file_path: string }>).map(
         (row) => row.file_path,
       ),
+    // SAFETY: `node:sqlite` returns untyped rows; the SELECT above lists exactly `anchor`, `file_path`.
+    leaseHomesBySession: (sessionKey) =>
+      leaseHomesBySessionStmt.all(sessionKey) as unknown as Array<{
+        anchor: string;
+        file_path: string;
+      }>,
     leaseRetireAbsent: (now, path, snapshotId) => {
       // SAFETY: the SELECT names exactly the integer `line_id` column.
       const active = activeLeaseLineIdsStmt.all(path) as unknown as { line_id: number }[];
       if (active.length === 0) return;
       const activeIds = new Set(active.map((lease) => lease.line_id));
-      const liveLineIds = snapshotLineageLineIdsPresent(lineageOf(snapshotId), activeIds);
+      const lineageRow = lineageRowOf(snapshotId);
+      const liveLineIds = snapshotLineageLineIdsPresent(
+        lineageRow?.lineage ?? null,
+        lineageRow?.line_count ?? 0,
+        activeIds,
+      );
       for (const lease of active) {
         if (liveLineIds.has(lease.line_id)) continue;
         retireLeaseLineStmt.run(now, path, lease.line_id);
@@ -1468,6 +1495,24 @@ export function loadLease(
 /** Every file this session served one anchor for, ordered for stable output. */
 export function loadAnchorHomes(store: HashStore, sessionKey: string, anchor: string): string[] {
   return servedStmts(store.db).leaseHomes(sessionKey, anchor);
+}
+
+/**
+ * Every anchor's home files for this session in one query, each anchor's paths DISTINCT and ascending
+ * exactly like `loadAnchorHomes`, so a turn-local lease source can cache the map and filter the edited
+ * path per call without a per-anchor query.
+ */
+export function loadAnchorHomesForSession(
+  store: HashStore,
+  sessionKey: string,
+): Map<string, string[]> {
+  const homes = new Map<string, string[]>();
+  for (const row of servedStmts(store.db).leaseHomesBySession(sessionKey)) {
+    const list = homes.get(row.anchor);
+    if (list === undefined) homes.set(row.anchor, [row.file_path]);
+    else list.push(row.file_path);
+  }
+  return homes;
 }
 
 export function getServed(store: HashStore, sessionKey: string, path: string): (string | null)[] {

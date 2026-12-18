@@ -19,11 +19,14 @@ export const HASH_RE = new RegExp(`^${HASH_CLASS}$`);
 const ANCHOR_CODE = new Uint8Array(256);
 for (let i = 0; i < ALPHA.length; i++) ANCHOR_CODE[ALPHA.charCodeAt(i)] = 1;
 
+export function isAnchorCode(code: number): boolean {
+  return code >= 0 && code < 256 && ANCHOR_CODE[code] === 1;
+}
+
 export function isAnchorSpelling(value: unknown): value is string {
   if (typeof value !== "string" || value.length !== HASH_LEN) return false;
   for (let i = 0; i < HASH_LEN; i++) {
-    const code = value.charCodeAt(i);
-    if (code >= 256 || ANCHOR_CODE[code] !== 1) return false;
+    if (!isAnchorCode(value.charCodeAt(i))) return false;
   }
   return true;
 }

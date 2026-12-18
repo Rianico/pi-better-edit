@@ -384,4 +384,63 @@ describe("stat-identity snapshot adoption (ADR-0043)", () => {
       expect(lineage.map((entry) => entry.lineId)).toEqual([1, 4, 3]);
     });
   });
+
+  it.each([
+    [
+      "masked byte0",
+      (blob: Uint8Array) => {
+        blob[12] = 0x80 | 0x21;
+      },
+    ],
+    [
+      "byte1 control",
+      (blob: Uint8Array) => {
+        blob[12 + 1] = 0x21;
+      },
+    ],
+    [
+      "byte3 non-ASCII",
+      (blob: Uint8Array) => {
+        blob[12 + 3] = 0xff;
+      },
+    ],
+  ] as const)(
+    "falls back when a stat-matched blob has a tampered %s anchor",
+    async (_label, tamper) => {
+      await withTempFile("stat-tampered.txt", CONTENT_A, async ({ cwd, path }) => {
+        const { ctx, readTool } = setupIntegrationTest(cwd);
+        const canonicalPath = await canonical(path);
+        await readTool.execute("r0", { file: "stat-tampered.txt" }, undefined, undefined, ctx);
+        const [snapshot] = await snapshotRows(path);
+        const store = await loadHashStore();
+        const row = store.db
+          .prepare(
+            "SELECT snapshot_id, lineage FROM file_snapshots WHERE path = ? AND snapshot_hash = ?",
+          )
+          .get(canonicalPath, snapshot!.snapshot_hash) as {
+          snapshot_id: number;
+          lineage: Uint8Array;
+        };
+        const tampered = row.lineage.slice();
+        tamper(tampered);
+        store.db
+          .prepare("UPDATE file_snapshots SET lineage = ? WHERE snapshot_id = ?")
+          .run(tampered, row.snapshot_id);
+
+        const matched = await findStatSnapshotFor(canonicalPath, snapshot!.stat_key!);
+        expect(matched).toBeDefined();
+        expect(() => matched!.anchorsInRange(0, 1)).toThrow(/invalid packed lineage/);
+
+        const prepared = await prepareFile(path, cwd, {
+          store,
+          noPersist: true,
+          render: "served",
+          offset: 1,
+          limit: 1,
+        });
+        expect(prepared.statAdoption).toBeUndefined();
+        expect(prepared.fileHashes).toEqual(await expectedAnchors(path, CONTENT_A));
+      });
+    },
+  );
 });
