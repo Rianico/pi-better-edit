@@ -44,3 +44,7 @@ We will intercept bash tool calls using the `unbash` AST parser (v5) to detect p
 - Agents seamlessly transition from terminal file inspection to hash-anchored editing without follow-up `read` calls.
 - Pure AST verification and byte-level matching ensure non-view shell commands execute completely unmodified.
 - Eliminates context bloat by swapping raw output rather than appending duplicate blocks.
+
+## Amendment (issue #414, 2026-12-18)
+
+The compact page header grammar replaces the bracketed header example in Decision item 2: a verified bash view now renders `[Bash view: <file> (N lines)]` for a whole file and `[Bash view: <file> (LX-Y of N)]` (or `[Bash view: <file> (LX of N)]` for a one-line window) for a partial view; byte-cut views append `; stopped at <size>`, and multi-window pages carry section headers `[LX-Y]` or `[LX]` with optional ` · ` descriptions. Leasing and byte verification are unchanged.

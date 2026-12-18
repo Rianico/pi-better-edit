@@ -47,3 +47,7 @@ We will keep `read` flat and bounded: `{ file, windows?: [{ offset, limit }] | [
 - `prompts/read.md` mentions the general ~200-line outline orientation guideline for visibility, while detailed windowing threshold policy (150-line spans vs 60-line windows) belongs strictly in the conditional guidelines.
 - **Load-bearing assumption:** the model follows the 150/60 guideline and the 150-line threshold generalizes beyond this six-task suite. If a bounded AST slice primitive with a non-AST fallback appears, or a later corpus shows the aggregate reversal, reopen this record.
 - The live spot checks are reported evidence; the committed N=18 measurement is the durable benchmark.
+
+## Amendment (issue #414, 2026-12-18)
+
+The outline note and row-header wording uses the compact grammar: the Context example `(span 651-780, 130 lines)` predates it and is superseded by `(L651-780)` in a selection-range note or the outline row extent `(<start>-<end>)`. The decision to keep `read` flat and refuse span mode and anchor-range windows is unchanged.
