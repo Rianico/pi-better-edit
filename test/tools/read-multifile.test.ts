@@ -264,12 +264,10 @@ describe("read windows — interval algebra", () => {
         ctx,
       );
       const text = getText(result);
-      expect(text).toContain("[Lines 1-3 of 12 total]");
-      expect(text).toContain("[Lines 2-4 of 12 total]");
-      expect(text).toContain("[Lines 4-5 of 12 total]");
-      expect(
-        text.split("[Lines 2-4 of 12 total]")[1]!.split("[Lines 4-5 of 12 total]")[0]!.match(/│/g),
-      ).toHaveLength(3);
+      expect(text).toContain("[L1-3]");
+      expect(text).toContain("[L2-4]");
+      expect(text).toContain("[L4-5]");
+      expect(text.split("[L2-4]")[1]!.split("[L4-5]")[0]!.match(/│/g)).toHaveLength(3);
       expect(rowsOf(text)).toEqual([
         "line 1",
         "line 2",
@@ -304,7 +302,7 @@ describe("read windows — around_anchor", () => {
         ctx,
       );
       const text = getText(result);
-      expect(text).toContain("[anchored.ts (lines 3-7 of 12 total)]");
+      expect(text).toContain("[anchored.ts (L3-7 of 12)]");
       expect(rowsOf(text)).toEqual(["line 3", "line 4", "line 5", "line 6", "line 7"]);
     });
   });
@@ -327,7 +325,7 @@ describe("read windows — around_anchor", () => {
         undefined,
         ctx,
       );
-      expect(getText(result)).toContain("[anchored.ts (12 lines total)]");
+      expect(getText(result)).toContain("[anchored.ts (12 lines)]");
     });
   });
 
@@ -343,7 +341,7 @@ describe("read windows — around_anchor", () => {
       );
       const text = getText(result);
       expect(text).toContain("[Window warning: Anchor 'a1b2' not found; window omitted]");
-      expect(text).toContain("[unknown.ts (lines 1-2 of 12 total)]");
+      expect(text).toContain("[unknown.ts (L1-2 of 12)]");
       expect(rowsOf(text)).toEqual(["line 1", "line 2"]);
     });
   });
@@ -408,7 +406,7 @@ describe("read windows — around_anchor", () => {
       );
       const text = getText(result);
       expect(text).toBe(
-        "[only-anchor.ts (12 lines total)]\n[Window warning: Anchor 'zzzz' not found; window omitted]",
+        "[only-anchor.ts (12 lines)]\n[Window warning: Anchor 'zzzz' not found; window omitted]",
       );
     });
   });
@@ -522,7 +520,7 @@ describe("read render UX — headers, sub-banners and continuation footers (spec
       const text = getText(
         await readTool.execute("r1", { file: "a.ts" }, undefined, undefined, ctx),
       );
-      expect(text.startsWith("[a.ts (6 lines total)]\n")).toBe(true);
+      expect(text.startsWith("[a.ts (6 lines)]\n")).toBe(true);
       expect(rowsOf(text)).toEqual(SIX.trimEnd().split("\n"));
       const rowLines = text.split("\n").filter((line) => line.includes("│"));
       expect(rowLines).toHaveLength(SIX.trimEnd().split("\n").length);
@@ -548,9 +546,9 @@ describe("read render UX — headers, sub-banners and continuation footers (spec
           ctx,
         ),
       );
-      expect(text.startsWith("[a.ts (12 lines total)]\n")).toBe(true);
-      expect(text).toContain("[Lines 2-3 of 12 total]\n");
-      expect(text).toContain("[Lines 6-7 of 12 total]\n");
+      expect(text.startsWith("[a.ts (12 lines)]\n")).toBe(true);
+      expect(text).toContain("[L2-3]\n");
+      expect(text).toContain("[L6-7]\n");
       const rowLines = text.split("\n").filter((line) => line.includes("│"));
       expect(rowLines).toHaveLength(4);
       expect(rowLines.every((line) => /^[A-Za-z0-9]{4}│/.test(line))).toBe(true);
@@ -569,7 +567,7 @@ describe("read render UX — headers, sub-banners and continuation footers (spec
         ctx,
       );
       const text = getText(result);
-      expect(text).toBe(`[README.md (verbatim, 45 lines total)]\n${readme.trimEnd()}`);
+      expect(text).toBe(`[README.md (verbatim, 45 lines)]\n${readme.trimEnd()}`);
       // Ref: docs/spec/search-and-read-evolution.md
       const store = await loadHashStore();
       expect(loadLeases(store, TEST_SESSION_ID, await resolveTarget(path))).toEqual([]);
@@ -588,7 +586,7 @@ describe("read render UX — headers, sub-banners and continuation footers (spec
           ctx,
         ),
       );
-      expect(text).toContain("[app.ts (lines 1-50 of 200 total)]");
+      expect(text).toContain("[app.ts (L1-50 of 200)]");
       expect(text).not.toContain("Use windows");
     });
   });
@@ -605,7 +603,7 @@ describe("read render UX — headers, sub-banners and continuation footers (spec
           ctx,
         ),
       );
-      expect(text).toContain("[app.ts (lines 1-50 of 200 total)]");
+      expect(text).toContain("[app.ts (L1-50 of 200)]");
       expect(text).not.toContain("Use windows");
       expect(text).not.toContain("[Lines ");
     });
@@ -617,7 +615,7 @@ describe("read render UX — headers, sub-banners and continuation footers (spec
       const text = getText(
         await readTool.execute("r1", { file: "exact.ts" }, undefined, undefined, ctx),
       );
-      expect(text).toContain("[exact.ts (lines 1-2000 of 200000 total)]\n");
+      expect(text).toContain("[exact.ts (L1-2000 of 200000)]\n");
       expect(text).not.toContain("[MODEL] [E_LARGE_FILE]");
     });
   });
@@ -627,7 +625,7 @@ describe("read render UX — headers, sub-banners and continuation footers (spec
       const text = getText(
         await readTool.execute("r1", { file: "a.ts" }, undefined, undefined, ctx),
       );
-      expect(text).toContain("[a.ts (lines 1-2000 of 2500 total)]");
+      expect(text).toContain("[a.ts (L1-2000 of 2500)]");
       expect(text).not.toContain("Use windows");
     });
   });
@@ -707,7 +705,7 @@ describe("read tool — remediation (verbatim anchor windows, shared budget, mir
         ctx,
       );
       expect(getText(result)).toBe(
-        "[plain.txt (verbatim, 12 lines total)]\n" +
+        "[plain.txt (verbatim, 12 lines)]\n" +
           "[Window warning: Anchor 'a1b2' not found; window omitted]",
       );
       const store = await loadHashStore();
@@ -733,7 +731,7 @@ describe("read tool — remediation (verbatim anchor windows, shared budget, mir
         ctx,
       );
       // Ref: docs/spec/search-and-read-evolution.md
-      expect(getText(verbatim)).toBe(`[plain.txt (verbatim, 12 lines total)]\n${TWELVE.trimEnd()}`);
+      expect(getText(verbatim)).toBe(`[plain.txt (verbatim, 12 lines)]\n${TWELVE.trimEnd()}`);
       expect(loadLeases(store, TEST_SESSION_ID, absolute)).toEqual(before);
     });
   });
@@ -752,9 +750,7 @@ describe("read tool — remediation (verbatim anchor windows, shared budget, mir
           ctx,
         ),
       );
-      expect(text).toContain(
-        "[plain.txt (verbatim, lines 2-4 of 12 total)]\nline 2\nline 3\nline 4",
-      );
+      expect(text).toContain("[plain.txt (verbatim, L2-4 of 12)]\nline 2\nline 3\nline 4");
     });
   });
 
@@ -773,7 +769,7 @@ describe("read tool — remediation (verbatim anchor windows, shared budget, mir
         ),
       );
       expect(text).toBe(
-        "[b.ts (verbatim, 12 lines total)]\n" +
+        "[b.ts (verbatim, 12 lines)]\n" +
           `[Window warning: Anchor '${foreign}' not found; window omitted]`,
       );
     });
@@ -790,7 +786,7 @@ describe("read tool — remediation (verbatim anchor windows, shared budget, mir
         ctx,
       );
       expect(getText(result)).toBe(
-        "[plain.txt (verbatim, 12 lines total)]\n" +
+        "[plain.txt (verbatim, 12 lines)]\n" +
           "[Window warning: Anchor 'a1b2' not found; window omitted]",
       );
     });
@@ -814,7 +810,7 @@ describe("read tool — remediation (verbatim anchor windows, shared budget, mir
           ctx,
         ),
       );
-      expect(text).toContain("[a.ts (lines 3-5 of 12 total)]\n");
+      expect(text).toContain("[a.ts (L3-5 of 12)]\n");
       expect(text).toContain("[Window warning: Anchor 'a1b2' not found; window omitted]");
       expect(rowsOf(text)).toEqual(["line 3", "line 4", "line 5"]);
     });

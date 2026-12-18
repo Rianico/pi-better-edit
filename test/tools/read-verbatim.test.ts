@@ -123,9 +123,9 @@ describe("fmtReadPreview — mode: verbatim rendering", () => {
       undefined,
       home.testPath,
     );
-    expect(verbatim.text).toContain("[Lines 1-2 of 4 total]");
+    expect(verbatim.text).toContain("[L1-2]");
     expect(verbatim.text).toContain("a\nb");
-    expect(verbatim.text).toContain("[Lines 4-4 of 4 total]");
+    expect(verbatim.text).toContain("[L4]");
     expect(verbatim.text.split("\n").some((line) => ANCHOR_ROW.test(line))).toBe(false);
     expect(verbatim.served).toEqual([]);
   });
@@ -187,7 +187,7 @@ describe("fmtReadPreview — mode: verbatim rendering", () => {
     expect(verbatim.text).toContain(
       "[Line 2 exceeds the 50.0KB limit; the read tool cannot show it.]",
     );
-    expect(verbatim.text).toContain("[Lines 3-3 of 3 total]\nomega");
+    expect(verbatim.text).toContain("[L3]\nomega");
     expect(verbatim.text).not.toContain(big);
     expect(verbatim.served).toEqual([]);
   });
@@ -264,7 +264,7 @@ describe("read tool — mode: verbatim", () => {
         ctx,
       );
       const text = result.content[0].text as string;
-      expect(text).toBe("[verbatim.txt (verbatim, 2 lines total)]\nalpha\nbeta");
+      expect(text).toBe("[verbatim.txt (verbatim, 2 lines)]\nalpha\nbeta");
       expect(text.split("\n").some((line) => ANCHOR_ROW.test(line))).toBe(false);
       expect(result.details.snapshotId).toBeUndefined();
     });
@@ -280,9 +280,7 @@ describe("read tool — mode: verbatim", () => {
         undefined,
         ctx,
       );
-      expect(result.content[0].text).toBe(
-        "[empty.txt (verbatim, 0 lines total)]\n[File is empty.]",
-      );
+      expect(result.content[0].text).toBe("[empty.txt (verbatim, 0 lines)]\n[File is empty.]");
     });
   });
 
@@ -296,9 +294,7 @@ describe("read tool — mode: verbatim", () => {
         undefined,
         ctx,
       );
-      expect(result.content[0].text).toBe(
-        "[oneblank.txt (verbatim, 1 lines total)]\n[1 empty line]",
-      );
+      expect(result.content[0].text).toBe("[oneblank.txt (verbatim, 1 lines)]\n[1 empty line]");
     });
   });
 
@@ -312,9 +308,7 @@ describe("read tool — mode: verbatim", () => {
         undefined,
         ctx,
       );
-      expect(result.content[0].text).toBe(
-        "[literal.txt (verbatim, 1 lines total)]\nAb3│kept literally",
-      );
+      expect(result.content[0].text).toBe("[literal.txt (verbatim, 1 lines)]\nAb3│kept literally");
     });
   });
 
@@ -336,8 +330,8 @@ describe("read tool — mode: verbatim", () => {
         ctx,
       );
       const text = result.content[0].text as string;
-      expect(text).toContain("[Lines 1-2 of 4 total]");
-      expect(text).toContain("[Lines 4-4 of 4 total]");
+      expect(text).toContain("[L1-2]");
+      expect(text).toContain("[L4]");
       expect(text.split("\n").some((line) => ANCHOR_ROW.test(line))).toBe(false);
       expect(result.details.snapshotId).toBeUndefined();
     });
@@ -528,10 +522,10 @@ describe("fmtReadPreview — verbatim windows share one budget without shrinking
       1000,
     );
     expect(result.text).toContain(
-      "[Window does not fit in the remaining 200B read budget; not shown. Re-read it on its own.]",
+      "[Window does not fit in the remaining 218B read budget; not shown. Re-read it on its own.]",
     );
     expect(result.text).not.toContain("exceeds the");
-    expect(result.text).toContain("[Lines 3-3 of 3 total]");
+    expect(result.text).toContain("[L3]");
     expect(result.text).toContain("line 3");
     expect(result.served).toEqual([]);
     expect(result.truncation?.truncatedBy).toBe("bytes");
@@ -558,7 +552,7 @@ describe("fmtReadPreview — verbatim multi-window budget vs intrinsic line cap"
       "[Window does not fit in the remaining 10.9KB read budget; not shown. Re-read it on its own.]",
     );
     expect(result.text).not.toContain("exceeds the");
-    expect(result.text).toContain("[Lines 4-4 of 4 total]");
+    expect(result.text).toContain("[L4]");
     expect(result.served).toEqual([]);
     expect(result.truncation?.truncatedBy).toBe("bytes");
   });

@@ -9,20 +9,30 @@ import { setupReadTest, withTempFile } from "../support/fixtures";
  * Ref: docs/spec/content-addressed-line-identity-mvcc.md
  */
 describe("page chrome grammar (spec §4.4)", () => {
-  it("names a whole file by its total", () => {
+  it("names a whole file by its count", () => {
     expect(formatPageHeader({ file: "src/app.ts", totalLines: 40 })).toBe(
-      "[src/app.ts (40 lines total)]",
+      "[src/app.ts (40 lines)]",
     );
   });
 
-  it("names a window by the range it showed plus the file's total", () => {
+  it("names a window by its compact range plus the file's total", () => {
     expect(
       formatPageHeader({
         file: "src/app.ts",
         totalLines: 40,
         shownRange: { startLine: 1, endLine: 5 },
       }),
-    ).toBe("[src/app.ts (lines 1-5 of 40 total)]");
+    ).toBe("[src/app.ts (L1-5 of 40)]");
+  });
+
+  it("collapses a one-line window to a point", () => {
+    expect(
+      formatPageHeader({
+        file: "src/app.ts",
+        totalLines: 40,
+        shownRange: { startLine: 52, endLine: 52 },
+      }),
+    ).toBe("[src/app.ts (L52 of 40)]");
   });
 
   it("drops a range that covers the whole file, because the count already states it", () => {
@@ -32,20 +42,23 @@ describe("page chrome grammar (spec §4.4)", () => {
         totalLines: 40,
         shownRange: { startLine: 1, endLine: 40 },
       }),
-    ).toBe("[src/app.ts (40 lines total)]");
+    ).toBe("[src/app.ts (40 lines)]");
   });
 
-  it("marks verbatim as the only mode marker", () => {
+  it("marks verbatim and outline as leading mode markers", () => {
     expect(
       formatPageHeader({
         file: "notes.md",
         totalLines: 40,
         shownRange: { startLine: 1, endLine: 5 },
-        verbatim: true,
+        mode: "verbatim",
       }),
-    ).toBe("[notes.md (verbatim, lines 1-5 of 40 total)]");
-    expect(formatPageHeader({ file: "notes.md", totalLines: 40, verbatim: true })).toBe(
-      "[notes.md (verbatim, 40 lines total)]",
+    ).toBe("[notes.md (verbatim, L1-5 of 40)]");
+    expect(formatPageHeader({ file: "notes.md", totalLines: 40, mode: "verbatim" })).toBe(
+      "[notes.md (verbatim, 40 lines)]",
+    );
+    expect(formatPageHeader({ file: "src/app.ts", totalLines: 40, mode: "outline" })).toBe(
+      "[src/app.ts (outline, 40 lines)]",
     );
   });
 
@@ -57,7 +70,7 @@ describe("page chrome grammar (spec §4.4)", () => {
         shownRange: { startLine: 1, endLine: 5 },
         stoppedAtBytes: 50 * 1024,
       }),
-    ).toBe("[src/app.ts (lines 1-5 of 40 total; stopped at 50.0KB)]");
+    ).toBe("[src/app.ts (L1-5 of 40; stopped at 50.0KB)]");
   });
 
   it("moves a seam label inside the bracket", () => {
@@ -68,12 +81,12 @@ describe("page chrome grammar (spec §4.4)", () => {
         totalLines: 2500,
         shownRange: { startLine: 1, endLine: 2000 },
       }),
-    ).toBe("[Auto-read: src/big.txt (lines 1-2000 of 2500 total)]");
+    ).toBe("[Auto-read: src/big.txt (L1-2000 of 2500)]");
     expect(formatPageHeader({ label: "Auto-read", file: "src/big.txt", totalLines: 1500 })).toBe(
-      "[Auto-read: src/big.txt (1500 lines total)]",
+      "[Auto-read: src/big.txt (1500 lines)]",
     );
     expect(formatPageHeader({ label: "Bash view", file: "src/app.ts", totalLines: 40 })).toBe(
-      "[Bash view: src/app.ts (40 lines total)]",
+      "[Bash view: src/app.ts (40 lines)]",
     );
   });
 
@@ -83,19 +96,35 @@ describe("page chrome grammar (spec §4.4)", () => {
         file: "app.py",
         totalLines: 2698,
         shownRange: { startLine: 250, endLine: 264 },
-        clause: "; in function parse_args (span 230-290)",
+        clause: "; in function parse_args (L230-290)",
       }),
-    ).toBe("[app.py (lines 250-264 of 2698 total; in function parse_args (span 230-290))]");
+    ).toBe("[app.py (L250-264 of 2698; in function parse_args (L230-290))]");
   });
 
-  it("names a multi-window section by its own range", () => {
-    expect(formatSectionHeader(2, 3, 40)).toBe("[Lines 2-3 of 40 total]");
-    expect(formatSectionHeader(2, 3, 40, 50 * 1024)).toBe(
-      "[Lines 2-3 of 40 total; stopped at 50.0KB]",
+  it("appends a starts-in clause inside the bracket", () => {
+    expect(
+      formatPageHeader({
+        file: "src/app.ts",
+        totalLines: 240,
+        shownRange: { startLine: 10, endLine: 25 },
+        clause: "; starts in class Foo > method bar (L8-40)",
+      }),
+    ).toBe("[src/app.ts (L10-25 of 240; starts in class Foo > method bar (L8-40))]");
+  });
+
+  it("names a multi-window section by its compact range", () => {
+    expect(formatSectionHeader(2, 3)).toBe("[L2-3]");
+    expect(formatSectionHeader(2, 2)).toBe("[L2]");
+    expect(formatSectionHeader(2, 3, 50 * 1024)).toBe("[L2-3 · stopped at 50.0KB]");
+    expect(formatSectionHeader(2, 3, undefined, "; in function f (L1-5)")).toBe(
+      "[L2-3 · in function f (L1-5)]",
     );
-    expect(formatSectionHeader(2, 3, 40, undefined, "; in function f (span 1-5)")).toBe(
-      "[Lines 2-3 of 40 total; in function f (span 1-5)]",
+    expect(formatSectionHeader(52, 52, undefined, "; in function isRecord (L52-54)")).toBe(
+      "[L52 · in function isRecord (L52-54)]",
     );
+    expect(
+      formatSectionHeader(10, 25, undefined, "; starts in class Foo > method bar (L8-40)"),
+    ).toBe("[L10-25 · starts in class Foo > method bar (L8-40)]");
   });
 });
 
@@ -109,10 +138,8 @@ describe("the read tool's page header", () => {
       const { readTool, ctx } = setupReadTest(cwd);
       const result = await readTool.execute("r1", { file: "big.ts" }, undefined, undefined, ctx);
       const text = result.content?.[0]?.text ?? "";
-      expect(text.startsWith("[big.ts (lines 1-")).toBe(true);
-      expect(text.split("\n")[0]).toMatch(
-        /^\[big\.ts \(lines 1-\d+ of 800 total; stopped at 50\.0KB\)\]$/,
-      );
+      expect(text.startsWith("[big.ts (L1-")).toBe(true);
+      expect(text.split("\n")[0]).toMatch(/^\[big\.ts \(L1-\d+ of 800; stopped at 50\.0KB\)\]$/);
       expect(text).not.toContain("Use windows");
     });
   });
@@ -128,7 +155,7 @@ describe("the read tool's page header", () => {
         undefined,
         ctx,
       );
-      expect(result.content?.[0]?.text).toBe("[notes.md (verbatim, lines 2-3 of 4 total)]\nb1\nb2");
+      expect(result.content?.[0]?.text).toBe("[notes.md (verbatim, L2-3 of 4)]\nb1\nb2");
     });
   });
 });

@@ -462,7 +462,7 @@ function buildWindowedPreview(params: {
     const selectedHashes = rangedHashes?.[index] ?? allHashes.slice(window.offset - 1, endIdx);
     if (remainingBytes <= 0 || remainingLines <= 0) {
       sections.push(
-        `${formatSectionHeader(window.offset, endIdx, totalLines, undefined, noteClauses?.[index])}\n[Read budget exhausted; this window is not shown. Re-read it on its own.]`,
+        `${formatSectionHeader(window.offset, endIdx, undefined, noteClauses?.[index])}\n[Read budget exhausted; this window is not shown. Re-read it on its own.]`,
       );
       const skipped = truncateHead(fmtRows(selectedHashes, selected, verbatim), {
         maxBytes: Math.max(0, remainingBytes),
@@ -500,7 +500,6 @@ function buildWindowedPreview(params: {
         : `${formatSectionHeader(
             built.shownRange?.startLine ?? window.offset,
             built.shownRange?.endLine ?? endIdx,
-            totalLines,
             stoppedAtBytes,
             noteClauses?.[index],
           )}\n${built.text}`;

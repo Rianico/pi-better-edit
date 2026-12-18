@@ -80,6 +80,7 @@ describe("read mode outline", () => {
         ctx,
       );
       const text = getText(result);
+      expect(text.split("\n")[0]).toBe("[sample.ts (outline, 12 lines)]");
       expect(anchorRows(text).map((row) => row.slice(row.indexOf("│") + 1))).toEqual([
         'const VERSION = "1.0";',
         "function helper() {",
@@ -127,7 +128,7 @@ describe("read mode outline", () => {
       );
       const text = getText(result);
       expect(anchorRows(text)).toHaveLength(2);
-      expect(text.match(/\[Lines 5-5 of \d+ total\]/g)).toHaveLength(1);
+      expect(text.split("\n").filter((line) => line === "[L5]")).toHaveLength(1);
     });
   });
 

@@ -193,7 +193,11 @@ function renderClause(chain: readonly AdmittedSpan[], lastLine: number): string 
     labels.push(spanLabel(kept[index]!.kind, sanitizeName(kept[index]!.name), kept[index]!.source));
   const breadcrumb = labels.join(" > ");
   const preposition = lastLine <= innermost.end ? "in" : "starts in";
-  return `; ${preposition} ${breadcrumb} (span ${innermost.start}-${innermost.end})`;
+  const extent =
+    innermost.start === innermost.end
+      ? `L${innermost.start}`
+      : `L${innermost.start}-${innermost.end}`;
+  return `; ${preposition} ${breadcrumb} (${extent})`;
 }
 
 interface Lookup {

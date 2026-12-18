@@ -42,8 +42,8 @@ describe("fmtReadPreview — windows", () => {
       undefined,
       home.testPath,
     );
-    expect(result.text).toContain("[Lines 1-2 of 12 total]");
-    expect(result.text).toContain("[Lines 10-11 of 12 total]");
+    expect(result.text).toContain("[L1-2]");
+    expect(result.text).toContain("[L10-11]");
     expect(rowsOf(result.text)).toEqual(["line 1", "line 2", "line 10", "line 11"]);
     expect(result.served.map((row) => row.position)).toEqual([0, 1, 9, 10]);
   });
@@ -60,8 +60,8 @@ describe("fmtReadPreview — windows", () => {
       undefined,
       home.testPath,
     );
-    expect(result.text).toContain("[Lines 1-3 of 12 total]");
-    expect(result.text).toContain("[Lines 2-4 of 12 total]");
+    expect(result.text).toContain("[L1-3]");
+    expect(result.text).toContain("[L2-4]");
     const positions = result.served.map((row) => row.position);
     expect(positions).toEqual([0, 1, 2, 3]);
     expect(new Set(positions).size).toBe(positions.length);
@@ -156,8 +156,8 @@ describe("fmtReadPreview — windows", () => {
       400,
       3,
     );
-    expect(result.text).toContain("[Lines 1-2 of 12 total]");
-    expect(result.text).toContain("[Lines 5-5 of 12 total]");
+    expect(result.text).toContain("[L1-2]");
+    expect(result.text).toContain("[L5]");
     expect(result.text).not.toContain("[Lines 5-6");
     expect(result.served.map((row) => row.position)).toEqual([0, 1, 4]);
   });
@@ -275,7 +275,7 @@ describe("read tool — windows", () => {
         undefined,
         ctx,
       );
-      expect(getText(readResult)).toContain("[Lines 1-3 of 12 total]");
+      expect(getText(readResult)).toContain("[L1-3]");
       const byLine = anchorsByLine(getText(readResult));
       const edited = await editTool.execute(
         "e1",
@@ -359,13 +359,13 @@ describe("fmtReadPreview — windows share one budget without shrinking the line
       CAP,
       LINES,
     );
-    expect(result.text).toContain("[Lines 1-1 of 4 total]");
+    expect(result.text).toContain("[L1]");
     expect(result.text).toContain(
-      "[Window does not fit in the remaining 170B read budget; not shown. Re-read it on its own.]",
+      "[Window does not fit in the remaining 188B read budget; not shown. Re-read it on its own.]",
     );
     expect(result.text).not.toContain("[Line 2: ");
     expect(result.text).not.toContain("exceeds the");
-    expect(result.text).toContain("[Lines 3-4 of 4 total]");
+    expect(result.text).toContain("[L3-4]");
     expect(result.text).toContain("│line 3");
     expect(result.served.map((row) => row.position)).toEqual([0, 2, 3]);
     expect(result.truncation?.truncated).toBe(true);
@@ -388,11 +388,11 @@ describe("fmtReadPreview — windows share one budget without shrinking the line
       CAP,
       LINES,
     );
-    expect(result.text).toContain("[Lines 2-2 of 4 total; stopped at 170B]");
+    expect(result.text).toContain("[L2 · stopped at 188B]");
     expect(result.text).toContain("│line 2");
     expect(result.text).not.toContain("[Line 3: ");
     expect(result.text).not.toContain("exceeds the");
-    expect(result.text).toContain("[Lines 4-4 of 4 total]");
+    expect(result.text).toContain("[L4]");
     expect(result.served.map((row) => row.position)).toEqual([0, 1, 3]);
     expect(result.truncation?.truncatedBy).toBe("bytes");
   });
@@ -434,7 +434,7 @@ describe("fmtReadPreview — windows share one budget without shrinking the line
       LINES,
     );
     expect(result.text).toContain(
-      "[Window does not fit in the remaining 170B read budget; not shown. Re-read it on its own.]",
+      "[Window does not fit in the remaining 188B read budget; not shown. Re-read it on its own.]",
     );
     expect(result.text).not.toContain("exceeds the");
     expect(result.text).not.toContain("[Line 2: ");
@@ -496,7 +496,7 @@ describe("read tool — multi-window budget vs intrinsic line cap", () => {
       );
       const aloneText = getText(alone);
       expect(aloneText).toContain(MID);
-      expect(aloneText).toContain("[huge.txt (lines 3-3 of 4 total)]");
+      expect(aloneText).toContain("[huge.txt (L3 of 4)]");
       const row = aloneText.split("\n").find((line) => /^[A-Za-z0-9]{4}│/.test(line));
       const anchor = extractHash(row!);
 

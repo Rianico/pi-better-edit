@@ -101,7 +101,7 @@ describe("bash display-tail serve seam (ADR-0048 D2)", () => {
       const result = await bashResult(handler!, "cat f.txt | cat -vet", ctx, stdout);
       expect(result).toBeDefined();
       const text = result!.content[0]!.text;
-      expect(text.startsWith("[Bash view: f.txt (30 lines total)]")).toBe(true);
+      expect(text.startsWith("[Bash view: f.txt (30 lines)]")).toBe(true);
       expect(text).toContain("[cat -vet rendering dropped; raw rows served]");
       expect(text).not.toContain("$");
       const rows = rowsOf(text);
@@ -148,7 +148,7 @@ describe("bash display-tail serve seam (ADR-0048 D2)", () => {
       );
       expect(result).toBeDefined();
       const text = result!.content[0]!.text;
-      expect(text.startsWith("[Bash view: f.txt (lines 16-20 of 30 total)]")).toBe(true);
+      expect(text.startsWith("[Bash view: f.txt (L16-20 of 30)]")).toBe(true);
       expect(text).toContain("[cat -vet rendering dropped; raw rows served]");
       const rows = rowsOf(text);
       expect(rows).toHaveLength(5);

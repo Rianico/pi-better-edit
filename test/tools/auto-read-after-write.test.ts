@@ -329,7 +329,7 @@ describe("auto-read after write", () => {
       expect(autoReadText).toContain("line 1");
 
       expect(autoReadText).toContain("[Auto-read: ");
-      expect(autoReadText).toMatch(/\(lines 1-\d+ of 2500 total\)/);
+      expect(autoReadText).toMatch(/\(L1-\d+ of 2500\)/);
       expect(autoReadText).not.toContain("Use windows");
     } finally {
       await cleanupCwd(cwd);

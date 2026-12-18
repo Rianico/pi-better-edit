@@ -80,19 +80,23 @@ const MAX_REPORTED_VIOLATIONS = 20;
 class CorpusError extends Error {}
 
 /**
- * The two clause shapes a served header can carry. The shipped shape is
- * `; <in|starts in> <label> (span <start>-<end>)`; the legacy shape is
- * `; in <label>, lines <start>-<end>`, kept so recorded history still parses. The page window's own
- * closing paren and the header's closing bracket are part of the anchor, not of the label, and both
- * label matches are greedy so a name containing a comma or a parenthesis still parses.
+ * The header shapes a served page can carry. Current pages use the compact grammar
+ * (`[file (L1-5 of 40)]`, `; in ... (L1-5)`); transcripts recorded before it keep their legacy
+ * shape (`lines 1-5 of 40 total`, `(span 1-5)`, `, lines 1-5`). The reader accepts both so a replay
+ * stays valid over recorded history. The page window's own closing paren and the header's closing
+ * bracket are part of the anchor, not of the label, and the label matches are greedy so a name
+ * containing a comma or a parenthesis still parses.
  */
-const SHIPPED_CLAUSE = /; (in|starts in) (.*) \(span (\d+)-(\d+)\)\)?\]$/;
+const SHIPPED_CLAUSE = /(?:; | · )(in|starts in) (.*) \((?:span |L)(\d+)(?:-(\d+))?\)\)?\]$/;
 const LEGACY_CLAUSE = /; in (.*), lines (\d+)-(\d+)\)?\]$/;
-/** A page header's body: a served range, or a whole-file count. */
-const PAGE_WINDOW = / \((?:verbatim, )?(?:lines (\d+)-(\d+) of (\d+) total|(\d+) lines total)/;
-/** A multi-window section header names its own range. */
-const SECTION_WINDOW = /^\[Lines (\d+)-(\d+) of (\d+) total/;
-
+/** A page header's body: legacy or compact range, or a whole-file count. */
+const PAGE_LEGACY_RANGE = / \((?:verbatim, )?lines (\d+)-(\d+) of (\d+) total/;
+const PAGE_COMPACT_RANGE = / \((?:(?:verbatim|outline), )?L(\d+)(?:-(\d+))? of (\d+)/;
+const PAGE_LEGACY_TOTAL = / \((?:verbatim, )?(\d+) lines total/;
+const PAGE_COMPACT_TOTAL = / \((?:(?:verbatim|outline), )?(\d+) lines(?=[;)])/;
+/** A multi-window section header names its own range; legacy sections also named the total. */
+const SECTION_LEGACY = /^\[Lines (\d+)-(\d+) of (\d+) total/;
+const SECTION_COMPACT = /^\[L(\d+)(?:-(\d+))?(?=[ ·;\]])/;
 /** The default corpus: pi's session directory under the agent root. */
 export function sessionsRoot(env = process.env, home = homedir()) {
   const agentDir = env.PI_CODING_AGENT_DIR?.trim() || join(home, ".pi", "agent");
@@ -216,26 +220,50 @@ function isSuccessful(event) {
  * A range a header names, or `undefined` when the line carries no complete range. A whole-file
  * body is normalised to the range it covers, so the correctness rule has one comparison to make.
  */
-function rangeOf(line) {
-  const section = SECTION_WINDOW.exec(line);
-  if (section !== null) {
-    return admitRange(Number(section[1]), Number(section[2]), Number(section[3]));
+function pageRangeOf(line) {
+  const legacyRange = PAGE_LEGACY_RANGE.exec(line);
+  if (legacyRange !== null) {
+    return admitRange(Number(legacyRange[1]), Number(legacyRange[2]), Number(legacyRange[3]));
   }
-  const page = PAGE_WINDOW.exec(line);
-  if (page === null) return undefined;
-  if (page[1] !== undefined) {
-    return admitRange(Number(page[1]), Number(page[2]), Number(page[3]));
+  const compactRange = PAGE_COMPACT_RANGE.exec(line);
+  if (compactRange !== null) {
+    const start = Number(compactRange[1]);
+    const end = compactRange[2] === undefined ? start : Number(compactRange[2]);
+    return admitRange(start, end, Number(compactRange[3]));
   }
-  const totalLines = Number(page[4]);
-  return admitRange(1, totalLines, totalLines);
+  const legacyTotal = PAGE_LEGACY_TOTAL.exec(line);
+  if (legacyTotal !== null) {
+    const totalLines = Number(legacyTotal[1]);
+    return admitRange(1, totalLines, totalLines);
+  }
+  const compactTotal = PAGE_COMPACT_TOTAL.exec(line);
+  if (compactTotal !== null) {
+    const totalLines = Number(compactTotal[1]);
+    return admitRange(1, totalLines, totalLines);
+  }
+  return undefined;
+}
+
+function sectionRangeOf(line) {
+  const legacy = SECTION_LEGACY.exec(line);
+  if (legacy !== null) {
+    return admitRange(Number(legacy[1]), Number(legacy[2]), Number(legacy[3]));
+  }
+  const compact = SECTION_COMPACT.exec(line);
+  if (compact === null) return undefined;
+  const start = Number(compact[1]);
+  const end = compact[2] === undefined ? start : Number(compact[2]);
+  return admitRange(start, end, undefined);
 }
 
 function admitRange(start, end, totalLines) {
-  if (!Number.isInteger(start) || !Number.isInteger(end) || !Number.isInteger(totalLines)) {
+  if (!Number.isInteger(start) || !Number.isInteger(end)) return undefined;
+  if (totalLines !== undefined && (!Number.isInteger(totalLines) || totalLines < 1)) {
     return undefined;
   }
-  if (start < 1 || totalLines < 1 || end < start) return undefined;
-  return { start, end, totalLines };
+  if (start < 1 || end < start) return undefined;
+  if (totalLines !== undefined && end > totalLines) return undefined;
+  return totalLines === undefined ? { start, end } : { start, end, totalLines };
 }
 /**
  * The clause a served header carries, or `undefined` when it carries none. The shipped shape is
@@ -249,7 +277,7 @@ function clauseOf(line) {
       label,
       preposition: shipped[1],
       start: Number(shipped[3]),
-      end: Number(shipped[4]),
+      end: shipped[4] === undefined ? Number(shipped[3]) : Number(shipped[4]),
       source: sourceOfLabel(label),
     };
   }
@@ -282,16 +310,30 @@ function sourceOfLabel(label) {
  */
 function notesInPage(text) {
   const notes = [];
+  let pageTotalLines;
   for (const line of text.split("\n")) {
     if (!line.startsWith("[") || !line.endsWith("]")) continue;
-    const window = rangeOf(line);
-    if (window === undefined) continue;
+    const page = pageRangeOf(line);
+    if (page !== undefined) {
+      if (page.totalLines !== undefined) pageTotalLines = page.totalLines;
+      const note = clauseOf(line);
+      if (note === undefined) continue;
+      notes.push({
+        note,
+        window: { start: page.start, end: page.end },
+        ...(page.totalLines === undefined ? {} : { totalLines: page.totalLines }),
+      });
+      continue;
+    }
+    const section = sectionRangeOf(line);
+    if (section === undefined) continue;
     const note = clauseOf(line);
     if (note === undefined) continue;
+    const totalLines = section.totalLines ?? pageTotalLines;
     notes.push({
       note,
-      window: { start: window.start, end: window.end },
-      totalLines: window.totalLines,
+      window: { start: section.start, end: section.end },
+      ...(totalLines === undefined ? {} : { totalLines }),
     });
   }
   return notes;
@@ -309,6 +351,9 @@ function notesInPage(text) {
  * by construction rather than a measurement.
  */
 function isLegalNote(note, window, totalLines) {
+  if (totalLines === undefined) return false;
+  if (admitRange(note.start, note.end, totalLines) === undefined) return false;
+  if (admitRange(window.start, window.end, totalLines) === undefined) return false;
   if (window.start === 1 && window.end === totalLines) return false;
   const containsFirstLine = note.start <= window.start && note.end >= window.start;
   if (!containsFirstLine) return false;

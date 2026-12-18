@@ -292,7 +292,7 @@ function fileHeader(entry: PreparedTarget): string {
     file: entry.file,
     totalLines: entry.prepared.lineTotals.visible,
     ...(shown !== undefined ? { shownRange: shown } : {}),
-    ...(entry.mode === "verbatim" ? { verbatim: true } : {}),
+    ...(entry.mode === "served" ? {} : { mode: entry.mode }),
     ...(entry.truncation?.truncatedBy === "bytes" && shown !== undefined
       ? { stoppedAtBytes: entry.truncation.maxBytes }
       : {}),

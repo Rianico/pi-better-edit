@@ -9,12 +9,12 @@ const CRLF = "a\r\nb\r\nc\r\n";
 const LONE_CR = "one\rtwo\nthree";
 const NO_TRAILING = Array.from({ length: 5 }, (_, i) => `n${i}`).join("\n");
 
-const servedHeader = (lines: number) => `[golden.txt (${lines} lines total)]\n`;
+const servedHeader = (lines: number) => `[golden.txt (${lines} lines)]\n`;
 const servedRangeHeader = (start: number, end: number, lines: number) =>
-  `[golden.txt (lines ${start}-${end} of ${lines} total)]\n`;
-const verbatimHeader = (lines: number) => `[golden.txt (verbatim, ${lines} lines total)]\n`;
+  `[golden.txt (L${start}-${end} of ${lines})]\n`;
+const verbatimHeader = (lines: number) => `[golden.txt (verbatim, ${lines} lines)]\n`;
 const verbatimRangeHeader = (start: number, end: number, lines: number) =>
-  `[golden.txt (verbatim, lines ${start}-${end} of ${lines} total)]\n`;
+  `[golden.txt (verbatim, L${start}-${end} of ${lines})]\n`;
 
 const VERBATIM_GOLDENS: Array<[string, string, Record<string, unknown>, string]> = [
   [
@@ -50,7 +50,7 @@ const VERBATIM_GOLDENS: Array<[string, string, Record<string, unknown>, string]>
         { offset: 20, limit: 3 },
       ],
     },
-    `${verbatimHeader(40)}[Lines 2-3 of 40 total]\nl1\nl2\n\n[Lines 20-22 of 40 total]\nl19\nl20\nl21`,
+    `${verbatimHeader(40)}[L2-3]\nl1\nl2\n\n[L20-22]\nl19\nl20\nl21`,
   ],
   [
     "overlapping windows",
@@ -61,7 +61,7 @@ const VERBATIM_GOLDENS: Array<[string, string, Record<string, unknown>, string]>
         { offset: 4, limit: 3 },
       ],
     },
-    `${verbatimHeader(40)}[Lines 3-5 of 40 total]\nl2\nl3\nl4\n\n[Lines 4-6 of 40 total]\nl3\nl4\nl5`,
+    `${verbatimHeader(40)}[L3-5]\nl2\nl3\nl4\n\n[L4-6]\nl3\nl4\nl5`,
   ],
   [
     "a limit alone",
@@ -133,7 +133,7 @@ const SERVED_CASES: Array<[string, string, Record<string, unknown>, AnchorOracle
       ],
     },
     (a) =>
-      `${servedHeader(40)}[Lines 2-3 of 40 total]\n${a[1]}│l1\n${a[2]}│l2\n\n[Lines 20-22 of 40 total]\n${a[19]}│l19\n${a[20]}│l20\n${a[21]}│l21`,
+      `${servedHeader(40)}[L2-3]\n${a[1]}│l1\n${a[2]}│l2\n\n[L20-22]\n${a[19]}│l19\n${a[20]}│l20\n${a[21]}│l21`,
   ],
   [
     "a limit alone",
