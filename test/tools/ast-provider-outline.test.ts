@@ -712,6 +712,37 @@ export * as ns from "./z.js";
       ]);
     });
   });
+  it("excludes method_signature members inside anonymous object types", async () => {
+    const source = `type Named = {
+  keep(): void;
+};
+interface NamedInterface {
+  keepInterface(): void;
+}
+export function build(
+  opts: { anonymousParam(): string },
+): { anonymousReturn(): string } {
+  return { anonymousParam: () => "x", anonymousReturn: () => "y" };
+}
+`;
+    await withTempFile("app.ts", source, async ({ path }) => {
+      primeGrammarForTests(
+        "typescript",
+        gunzipSync(
+          readFileSync(join("test", "fixtures", "grammars", "tree-sitter-typescript.wasm.gz")),
+        ),
+      );
+      const provider = createAstSpanProvider({ readTextFile: reader(source) });
+      const rows = await provider.outline(path);
+      expect(rows.map(({ name, kind, line }) => ({ name, kind, line }))).toEqual([
+        { name: "Named", kind: "typeAlias", line: 1 },
+        { name: "keep", kind: "method", line: 2 },
+        { name: "NamedInterface", kind: "interface", line: 4 },
+        { name: "keepInterface", kind: "method", line: 5 },
+        { name: "build", kind: "function", line: 7 },
+      ]);
+    });
+  });
   it("excludes whitespace-variant default exports from re-export rows", async () => {
     const source = `export default "x";
 export  default "y";

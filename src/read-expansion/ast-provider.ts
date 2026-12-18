@@ -278,6 +278,33 @@ function supplementOutlineKind(language: string, node: SyntaxNodeLike): OutlineK
   }
 }
 
+const TS_NAMED_TYPE_WRAPPERS: ReadonlySet<string> = new Set([
+  "intersection_type",
+  "union_type",
+  "parenthesized_type",
+]);
+
+function isAnonymousObjectTypeMember(node: SyntaxNodeLike): boolean {
+  if (node.type !== "method_signature") return false;
+  const objectType = node.parent;
+  if (objectType === null || objectType === undefined || objectType.type !== "object_type") {
+    return false;
+  }
+  let current = objectType.parent;
+  while (current !== null && current !== undefined) {
+    if (
+      current.type === "type_alias_declaration" ||
+      current.type === "interface_declaration" ||
+      current.type === "class_declaration"
+    ) {
+      return false;
+    }
+    if (!TS_NAMED_TYPE_WRAPPERS.has(current.type)) return true;
+    current = current.parent;
+  }
+  return true;
+}
+
 /**
  * Every outline symbol in the file, in line order, with its decorated span, visibility, and
  * enclosing chain from the same decoration walk. Each row keeps the declaration line of its scope
@@ -291,7 +318,7 @@ function collectOutlineSymbols(
   const rows: OutlineSymbol[] = [];
   const visit = (node: SyntaxNodeLike, ancestors: readonly OutlineChainLevel[]): void => {
     let nestedAncestors = ancestors;
-    if (node !== root) {
+    if (node !== root && !isAnonymousObjectTypeMember(node)) {
       const decorated = scope.decorate(node);
       const rawKind = supplementOutlineKind(language, node) ?? decorated.kind;
       if (rawKind !== undefined && outlineKindAllowed(rawKind, language)) {

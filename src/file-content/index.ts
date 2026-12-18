@@ -135,6 +135,7 @@ export interface PrepareOptions {
   noPersist?: boolean;
   preloadedFile?: LFile;
   leadingHeader?: string;
+  foldMarkers?: readonly (string | undefined)[];
 }
 
 export async function prepareFile(
@@ -212,6 +213,7 @@ export async function prepareFile(
     ...(options?.render !== undefined ? { render: options.render } : {}),
     ...(options?.derivedWindows === true ? { derivedWindows: true } : {}),
     ...(options?.leadingHeader !== undefined ? { leadingHeader: options.leadingHeader } : {}),
+    ...(options?.foldMarkers !== undefined ? { foldMarkers: options.foldMarkers } : {}),
   };
   const maxLineBytes = options?.maxLineBytes;
   const maxTruncLines = options?.maxTruncLines ?? AUTO_READ_MAX;

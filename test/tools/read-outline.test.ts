@@ -417,6 +417,8 @@ describe("read mode outline", () => {
         "[L1 · export re-export (1-4; 2 names)]",
         "export {",
         "",
+        "[… 3 lines folded]",
+        "",
         "[L5 · type RangeBox]",
         "type RangeBox = { from: number; to: number };",
         "",
@@ -455,6 +457,43 @@ describe("read mode outline", () => {
       expect(text.split("\n")[0]).toMatch(/^\[huge\.ts \(outline, /);
       expect(text).toContain("[L1 · constant BIG]\n");
       expect(text).toContain("[Line 1: ");
+    });
+  });
+  it("marks non-trivial fold gaps and skips adjacent or single-line gaps", async () => {
+    const lines = [
+      "const A = 1;",
+      "// gap",
+      "// gap",
+      "const B = 2;",
+      "const C = 3;",
+      "// gap",
+      "const D = 4;",
+    ];
+    const symbols = [
+      outlineRow("A", "constant", 1),
+      outlineRow("B", "constant", 4),
+      outlineRow("C", "constant", 5),
+      outlineRow("D", "constant", 7),
+    ];
+    await withTempFile("gaps.ts", `${lines.join("\n")}\n`, async ({ cwd }) => {
+      const { readTool } = toolsWithOutline(symbols);
+      const result = await readTool.execute(
+        "r1",
+        { file: "gaps.ts", mode: "outline" },
+        undefined,
+        undefined,
+        ctxFor(cwd),
+      );
+      const textLines = getText(result).split("\n");
+      expect(textLines.filter((line) => line.startsWith("[…"))).toEqual(["[… 2 lines folded]"]);
+      const markerIndex = textLines.indexOf("[… 2 lines folded]");
+      const l4Index = textLines.findIndex((line) => line.startsWith("[L4 ·"));
+      const l5Index = textLines.findIndex((line) => line.startsWith("[L5 ·"));
+      const l7Index = textLines.findIndex((line) => line.startsWith("[L7 ·"));
+      expect(markerIndex).toBeGreaterThan(0);
+      expect(markerIndex).toBeLessThan(l4Index);
+      expect(textLines.slice(l4Index, l5Index).some((line) => line.startsWith("[…"))).toBe(false);
+      expect(textLines.slice(l5Index, l7Index).some((line) => line.startsWith("[…"))).toBe(false);
     });
   });
 });

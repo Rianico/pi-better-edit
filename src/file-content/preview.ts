@@ -414,7 +414,9 @@ function walkPage(
 function buildWindowedPreview(params: {
   windows: ReadWindow[];
   /** Finished clauses aligned with `windows`; the note seam owns them. */
+  /** Finished clauses aligned with `windows`; the note seam owns them. */
   noteClauses?: readonly (string | undefined)[];
+  foldMarkers?: readonly (string | undefined)[];
   /** The lines the walk retained, one array per window in request order. */
   ranges: string[][];
   totalLines: number;
@@ -435,6 +437,7 @@ function buildWindowedPreview(params: {
   const {
     windows,
     noteClauses,
+    foldMarkers,
     ranges,
     totalLines,
     allHashes,
@@ -457,6 +460,8 @@ function buildWindowedPreview(params: {
       );
       continue;
     }
+    const marker = foldMarkers?.[index];
+    if (marker !== undefined) sections.push(marker);
     const endIdx = Math.min(window.offset - 1 + window.limit, totalLines);
     const selected = ranges[index] ?? [];
     const selectedHashes = rangedHashes?.[index] ?? allHashes.slice(window.offset - 1, endIdx);
@@ -628,6 +633,7 @@ export async function fmtReadPreview(
     render?: "served" | "verbatim";
     derivedWindows?: boolean;
     leadingHeader?: string;
+    foldMarkers?: readonly (string | undefined)[];
   },
   anchors?: RenderAnchors,
   path?: string,
@@ -720,6 +726,7 @@ export async function fmtReadPreview(
       ...buildWindowedPreview({
         windows,
         ...(options.noteClauses === undefined ? {} : { noteClauses: options.noteClauses }),
+        ...(options.foldMarkers === undefined ? {} : { foldMarkers: options.foldMarkers }),
         ranges,
         totalLines,
         ...(rangedHashes !== undefined ? { rangedHashes } : {}),
