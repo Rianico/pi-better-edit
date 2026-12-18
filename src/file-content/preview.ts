@@ -758,19 +758,22 @@ export async function fmtReadPreview(
       "utf-8",
     ),
   }));
+  const leading = options.leadingHeader === undefined ? "" : `${options.leadingHeader}\n`;
   if (rowSizes.some((row) => row.bytes > maxBytes)) {
+    const oversized = buildOversizedPreview({
+      rowSizes,
+      selected,
+      selectedHashes,
+      startLine,
+      totalLines,
+      maxLineBytes: maxBytes,
+      remainingBytes: maxBytes,
+      maxTruncLines,
+      verbatim,
+    });
     return {
-      ...buildOversizedPreview({
-        rowSizes,
-        selected,
-        selectedHashes,
-        startLine,
-        totalLines,
-        maxLineBytes: maxBytes,
-        remainingBytes: maxBytes,
-        maxTruncLines,
-        verbatim,
-      }),
+      ...oversized,
+      text: `${leading}${oversized.text}`,
       hashes: allHashes,
       lineTotals: totals,
     };
@@ -786,7 +789,6 @@ export async function fmtReadPreview(
     selectedHashes,
     verbatim,
   });
-  const leading = options.leadingHeader === undefined ? "" : `${options.leadingHeader}\n`;
   return {
     text: `${leading}${normal.preview}`,
     ...(normal.truncation.truncated ? { truncation: normal.truncation } : {}),

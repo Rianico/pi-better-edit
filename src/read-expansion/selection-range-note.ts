@@ -21,12 +21,10 @@ import {
 } from "./provider-contract.js";
 import { providerSourceFor } from "./read-provider.js";
 import { isSpanKind, spanKindLabel, type SpanKind } from "./span-kind.js";
+import { HEADER_CHAIN_MAX_LEVELS, sanitizeHeaderName } from "./header-name.js";
 
 /** A lookup this slow is treated as failed: the note is chrome and must never stall a read. */
 const NOTE_LOOKUP_TIMEOUT_MS = 500;
-
-/** How much of a span name the one-line header clause may carry. */
-const NOTE_NAME_MAX = 60;
 
 /**
  * Refusals that are faults rather than ordinary silence. A decline that answers "nothing encloses
@@ -91,16 +89,6 @@ function withTimeout<T>(task: Promise<T>, timeoutMs: number): Promise<T | typeof
   return Promise.race([task, deadline]).finally(() => {
     if (timer !== undefined) clearTimeout(timer);
   });
-}
-
-/** Collapse a provider-supplied name to what one header clause can carry safely. */
-function sanitizeName(value: string): string {
-  const collapsed = value
-    .replace(/[[\]]/g, "")
-    .replace(/\s+/g, " ")
-    .replace(/[\x00-\x1F]/g, "")
-    .trim();
-  return collapsed.slice(0, NOTE_NAME_MAX).trim();
 }
 
 /** The label one header clause carries: kind plus name, or kind alone where the source has no name. */
@@ -187,10 +175,12 @@ function admittedChain(
  */
 function renderClause(chain: readonly AdmittedSpan[], lastLine: number): string {
   const innermost = chain[0]!;
-  const kept = chain.slice(0, 3);
+  const kept = chain.slice(0, HEADER_CHAIN_MAX_LEVELS);
   const labels: string[] = [];
   for (let index = kept.length - 1; index >= 0; index--)
-    labels.push(spanLabel(kept[index]!.kind, sanitizeName(kept[index]!.name), kept[index]!.source));
+    labels.push(
+      spanLabel(kept[index]!.kind, sanitizeHeaderName(kept[index]!.name), kept[index]!.source),
+    );
   const breadcrumb = labels.join(" > ");
   const preposition = lastLine <= innermost.end ? "in" : "starts in";
   const extent =

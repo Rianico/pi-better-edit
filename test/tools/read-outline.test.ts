@@ -440,4 +440,21 @@ describe("read mode outline", () => {
       ]);
     });
   });
+  it("keeps the row header when a single-symbol outline line is oversized", async () => {
+    const content = "x".repeat(60 * 1024);
+    await withTempFile("huge.ts", content, async ({ cwd }) => {
+      const { readTool } = toolsWithOutline([outlineRow("BIG", "constant", 1)]);
+      const result = await readTool.execute(
+        "r1",
+        { file: "huge.ts", mode: "outline" },
+        undefined,
+        undefined,
+        ctxFor(cwd),
+      );
+      const text = getText(result);
+      expect(text.split("\n")[0]).toMatch(/^\[huge\.ts \(outline, /);
+      expect(text).toContain("[L1 · constant BIG]\n");
+      expect(text).toContain("[Line 1: ");
+    });
+  });
 });

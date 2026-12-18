@@ -20,6 +20,7 @@ import { hasWebTreeSitterRuntime, loadWebTreeSitterGrammar } from "./grammar-run
 import type { OffsetWindow, SpanDecline, SpanProvider, SpanWindow } from "./provider-contract.js";
 import { createScopeDecorator, type ScopeDecorator } from "./scope-decoration.js";
 import type { SpanKind, SpanKindTable } from "./span-kind.js";
+import { HEADER_CHAIN_MAX_LEVELS } from "./header-name.js";
 import { TYPESCRIPT_DECORATION } from "./typescript-decoration.js";
 import { PYTHON_DECORATION } from "./python-decoration.js";
 import { GO_DECORATION } from "./go-decoration.js";
@@ -185,11 +186,9 @@ function isTypeScriptOutlineLanguage(language: string): boolean {
 }
 
 const TS_EXPORT_CLIMB_TYPES: ReadonlySet<string> = new Set([
-  "export_statement",
-  "ambient_declaration",
-  "lexical_declaration",
-  "variable_declaration",
-  "variable_declarator",
+  ...TYPESCRIPT_DECORATION.wrapperTypes,
+  ...TYPESCRIPT_DECORATION.assignmentWrapperTypes,
+  ...TYPESCRIPT_DECORATION.assignmentNodeTypes,
 ]);
 
 function isExportedTypeScriptNode(node: SyntaxNodeLike): boolean {
@@ -210,20 +209,21 @@ function isExportedOutlineNode(node: SyntaxNodeLike, language: string): boolean 
 
 function isReExportStatement(node: SyntaxNodeLike): boolean {
   if (node.type !== "export_statement") return false;
-  return node.namedChildren.some(
+  if ((node.text ?? "").trimStart().startsWith("export default")) return false;
+  const named = node.namedChildren;
+  if (!named.some((child) => child.type === "string")) return false;
+  return named.every(
     (child) =>
+      child.type === "string" ||
       child.type === "export_clause" ||
-      child.type === "namespace_export" ||
-      child.type === "string",
+      child.type === "namespace_export",
   );
 }
-
-function reExportNameCount(node: SyntaxNodeLike): number {
+function reExportNameCount(node: SyntaxNodeLike): number | undefined {
   const clause = node.namedChildren.find((child) => child.type === "export_clause");
-  if (clause !== undefined) {
-    return clause.namedChildren.filter((child) => child.type === "export_specifier").length;
-  }
-  return node.namedChildren.some((child) => child.type === "namespace_export") ? 1 : 0;
+  if (clause === undefined) return undefined;
+  const count = clause.namedChildren.filter((child) => child.type === "export_specifier").length;
+  return count > 0 ? count : undefined;
 }
 
 function outlineKindAllowed(kind: OutlineKind, language: string): boolean {
@@ -296,7 +296,8 @@ function collectOutlineSymbols(
             endLine: decorated.endLine,
             exported,
           };
-          const chain = [...ancestors, level];
+          const chain = [...ancestors, level].slice(-HEADER_CHAIN_MAX_LEVELS);
+          const nameCount = kind === "re-export" ? reExportNameCount(node) : undefined;
           rows.push({
             name,
             kind,
@@ -305,7 +306,7 @@ function collectOutlineSymbols(
             endLine: decorated.endLine,
             exported,
             chain,
-            ...(kind === "re-export" ? { nameCount: reExportNameCount(node) } : {}),
+            ...(nameCount === undefined ? {} : { nameCount }),
           });
           nestedAncestors = chain;
         }

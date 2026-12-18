@@ -603,6 +603,115 @@ export interface Shape {
       ]);
     });
   });
+  it("recognizes only from-source re-exports and omits local/default exports", async () => {
+    const source = `const local = 1;
+export { local };
+export default "x";
+export { alpha, beta } from "./x.js";
+export * from "./y.js";
+export * as ns from "./z.js";
+`;
+    await withTempFile("app.ts", source, async ({ path }) => {
+      primeGrammarForTests(
+        "typescript",
+        gunzipSync(
+          readFileSync(join("test", "fixtures", "grammars", "tree-sitter-typescript.wasm.gz")),
+        ),
+      );
+      const provider = createAstSpanProvider({ readTextFile: reader(source) });
+      const rows = await provider.outline(path);
+      expect(rows.map((row) => row.line)).toEqual([1, 4, 5, 6]);
+      expect(rows.filter((row) => row.kind === "re-export")).toEqual([
+        {
+          name: "",
+          kind: "re-export",
+          line: 4,
+          startLine: 4,
+          endLine: 4,
+          exported: true,
+          nameCount: 2,
+          chain: [{ name: "", kind: "re-export", startLine: 4, endLine: 4, exported: true }],
+        },
+        {
+          name: "",
+          kind: "re-export",
+          line: 5,
+          startLine: 5,
+          endLine: 5,
+          exported: true,
+          chain: [{ name: "", kind: "re-export", startLine: 5, endLine: 5, exported: true }],
+        },
+        {
+          name: "",
+          kind: "re-export",
+          line: 6,
+          startLine: 6,
+          endLine: 6,
+          exported: true,
+          chain: [{ name: "", kind: "re-export", startLine: 6, endLine: 6, exported: true }],
+        },
+      ]);
+    });
+  });
+
+  it("bounds retained chains on deeply nested declarations", async () => {
+    const depth = 400;
+    let current = node({
+      type: "function_declaration",
+      start: depth - 1,
+      end: depth - 1,
+      name: `f${depth - 1}`,
+    });
+    for (let index = depth - 2; index >= 0; index--) {
+      current = node({
+        type: "function_declaration",
+        start: index,
+        end: depth - 1,
+        name: `f${index}`,
+        children: [current],
+      });
+    }
+    const root = node({
+      type: "program",
+      start: 0,
+      end: depth - 1,
+      children: [current],
+    });
+    await withTempFile("deep.ts", "", async ({ path }) => {
+      primeAllGrammars();
+      const rows = await fakeProvider(root).outline(path);
+      expect(rows).toHaveLength(depth);
+      expect(rows.every((row) => row.chain.length <= 3)).toBe(true);
+      expect(rows[0]?.chain.map((level) => level.name)).toEqual(["f0"]);
+      expect(rows[depth - 1]?.chain.map((level) => level.name)).toEqual([
+        `f${depth - 3}`,
+        `f${depth - 2}`,
+        `f${depth - 1}`,
+      ]);
+    });
+  });
+
+  it("emits metadata for non-TypeScript rows with export false", async () => {
+    const root = node({
+      type: "source_file",
+      start: 0,
+      children: [node({ type: "function_declaration", start: 0, end: 1, name: "Run" })],
+    });
+    await withTempFile("main.go", "", async ({ path }) => {
+      primeAllGrammars();
+      expect(await fakeProvider(root).outline(path)).toEqual([
+        {
+          name: "Run",
+          kind: "function",
+          line: 1,
+          startLine: 1,
+          endLine: 2,
+          exported: false,
+          chain: [{ name: "Run", kind: "function", startLine: 1, endLine: 2, exported: false }],
+        },
+      ]);
+    });
+  });
   it("pins the Go declaration lines end to end", async () => {
     const source = `package shapes
 

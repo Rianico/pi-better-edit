@@ -1,4 +1,5 @@
 import type { OutlineChainLevel, OutlineKind, OutlineSymbol } from "./ast-provider.js";
+import { HEADER_CHAIN_MAX_LEVELS, sanitizeHeaderName } from "./header-name.js";
 import { spanKindLabel, type SpanKind } from "./span-kind.js";
 
 /** The model-facing kind labels for outline rows: `type` for aliases and `re-export` for exports. */
@@ -12,24 +13,9 @@ function levelLabel(level: OutlineChainLevel): string {
   const tokens: string[] = [];
   if (level.exported) tokens.push("export");
   tokens.push(outlineKindLabel(level.kind));
-  if (level.kind !== "re-export" && level.name !== "") tokens.push(level.name);
+  const name = sanitizeHeaderName(level.name);
+  if (level.kind !== "re-export" && name !== "") tokens.push(name);
   return tokens.join(" ");
-}
-
-function symbolLevels(symbol: OutlineSymbol): readonly OutlineChainLevel[] {
-  const chain = symbol.chain;
-  if (chain !== undefined && chain.length > 0) return chain;
-  const startLine = symbol.startLine ?? symbol.line;
-  const endLine = symbol.endLine ?? symbol.line;
-  return [
-    {
-      name: symbol.name,
-      kind: symbol.kind,
-      startLine,
-      endLine,
-      exported: symbol.exported === true,
-    },
-  ];
 }
 
 /**
@@ -38,13 +24,16 @@ function symbolLevels(symbol: OutlineSymbol): readonly OutlineChainLevel[] {
  * count.
  */
 export function formatOutlineRowDescription(symbol: OutlineSymbol): string {
-  const levels = symbolLevels(symbol);
+  const levels = symbol.chain.slice(-HEADER_CHAIN_MAX_LEVELS);
   const innermost = levels[levels.length - 1]!;
   const chain = levels.map(levelLabel).join(" > ");
   const start = innermost.startLine;
   const end = innermost.endLine;
   if (symbol.kind === "re-export") {
-    if (start < end) return `${chain} (${start}-${end}; ${symbol.nameCount ?? 0} names)`;
+    if (start < end) {
+      const names = symbol.nameCount === undefined ? "" : `; ${symbol.nameCount} names`;
+      return `${chain} (${start}-${end}${names})`;
+    }
     return chain;
   }
   return start < end ? `${chain} (${start}-${end})` : chain;
