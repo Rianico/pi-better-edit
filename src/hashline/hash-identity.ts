@@ -194,8 +194,12 @@ export function canon(line: string): string {
  * ever stored twice in the session database (#151): a candidate reproduces a served line iff its
  * digest equals the digest the lease recorded for that anchor.
  */
+export function canonDigestU32(line: string): number {
+  return xxh32(canon(line));
+}
+
 export function canonDigest(line: string): string {
-  return String(xxh32(canon(line)));
+  return String(canonDigestU32(line));
 }
 
 /**
@@ -205,8 +209,12 @@ export function canonDigest(line: string): string {
  * prior run of lines holds ONE spelling; the canon alone cannot. A missing row value (legacy lineage) fails
  * closed at the carry gate, never open.
  */
+export function rawDigestU32(line: string): number {
+  return xxh32(line);
+}
+
 export function rawDigest(line: string): string {
-  return String(xxh32(line));
+  return String(rawDigestU32(line));
 }
 
 function hashToIndex(hash: string): number {

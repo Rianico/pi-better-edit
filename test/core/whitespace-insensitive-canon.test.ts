@@ -17,6 +17,7 @@ import { getSnapshot, snapshotHashFor, upsertSnapshot } from "../../src/snapshot
 import { contentChecksum } from "../../src/hashline/hasher";
 import { splitLines } from "../../src/utils";
 import { getWritableTempRoot } from "../support/fixtures";
+import { fixtureLineageBytes } from "../support/lineage-fixture";
 
 beforeAll(async () => {
   await initHasher();
@@ -160,21 +161,15 @@ describe("snapshot cache — canon-version invalidation (ADR-0005)", () => {
       const rawChecksum = contentChecksum(content);
       store.db
         .prepare(
-          "INSERT INTO file_snapshots (path, snapshot_hash, line_count, created_at, committed) VALUES (?, ?, ?, ?, 1)",
+          "INSERT INTO file_snapshots (path, snapshot_hash, line_count, created_at, committed, lineage) VALUES (?, ?, ?, ?, 1, ?)",
         )
-        .run("/old.ts", rawChecksum, splitLines(content).length, Date.now());
-      const snapshotId = (
-        store.db
-          .prepare("SELECT snapshot_id FROM file_snapshots WHERE path = ?")
-          .get("/old.ts") as {
-          snapshot_id: number;
-        }
-      ).snapshot_id;
-      store.db
-        .prepare(
-          "INSERT INTO line_lineage (snapshot_id, line_number, line_id, canon_hash, anchor) VALUES (?, ?, ?, ?, ?)",
-        )
-        .run(snapshotId, 1, 1, "legacy-canon", "ZZZZ");
+        .run(
+          "/old.ts",
+          rawChecksum,
+          splitLines(content).length,
+          Date.now(),
+          fixtureLineageBytes([{ lineId: 1, canonHash: 0, rawHash: 0, anchor: "ZZZZ" }]),
+        );
 
       expect(getSnapshot(store, "/old.ts", content)).toBeUndefined();
 

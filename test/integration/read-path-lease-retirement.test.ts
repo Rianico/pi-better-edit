@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { writeFile } from "fs/promises";
 import { withTempFile, setupIntegrationTest, anchorRows } from "../support/fixtures";
+import { snapshotLineageRowsByPathHash } from "../support/lineage-fixture";
 import { loadHashStore } from "../../src/hash-store";
 import { snapshotHashFor } from "../../src/snapshot-store";
 
@@ -42,10 +43,8 @@ describe("read-path materialization retires absent leases on a snapshot cache hi
       await writeFile(path, CONTENT_A, "utf-8");
       await readTool.execute("r2", { file: "revert.txt" }, undefined, undefined, ctx);
 
-      const anchorsA = rows<{ anchor: string }>(
-        "SELECT ll.anchor AS anchor FROM line_lineage ll " +
-          "JOIN file_snapshots fs ON fs.snapshot_id = ll.snapshot_id " +
-          "WHERE fs.path = ? AND fs.snapshot_hash = ?",
+      const anchorsA = snapshotLineageRowsByPathHash(
+        store.db,
         path,
         snapshotHashFor(CONTENT_A),
       ).map((row) => row.anchor);

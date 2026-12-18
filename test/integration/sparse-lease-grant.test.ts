@@ -8,6 +8,7 @@ import {
   anchorRows,
   materializedLineHashes,
 } from "../support/fixtures";
+import { snapshotLineageRowsByPathHash } from "../support/lineage-fixture";
 import { loadHashStore } from "../../src/hash-store";
 import { snapshotHashFor, upsertSnapshotFor } from "../../src/snapshot-store";
 import {
@@ -129,13 +130,9 @@ describe("sparse lease grant (#395)", () => {
       const editedContent = await readFile(path, "utf-8");
       expect(editedContent.split("\n")[9]).toBe("line_10 edited");
       const snapshotHash = snapshotHashFor(editedContent);
-      const lineageRows = store.db
-        .prepare(
-          "SELECT ll.anchor AS anchor, ll.line_number AS line_number FROM line_lineage ll " +
-            "JOIN file_snapshots fs ON fs.snapshot_id = ll.snapshot_id " +
-            "WHERE fs.path = ? AND fs.snapshot_hash = ? ORDER BY ll.line_number",
-        )
-        .all(path, snapshotHash) as Array<{ anchor: string; line_number: number }>;
+      const lineageRows = snapshotLineageRowsByPathHash(store.db, path, snapshotHash).map(
+        (row) => ({ anchor: row.anchor, line_number: row.lineNumber }),
+      );
       expect(lineageRows).toHaveLength(20);
 
       const after = loadLeases(store, sessionKey, path);

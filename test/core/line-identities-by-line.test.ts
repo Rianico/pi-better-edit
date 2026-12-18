@@ -18,6 +18,7 @@ import {
 } from "../../src/snapshot-store";
 import { splitLines } from "../../src/utils.js";
 import { withTempDir } from "../support/fixtures.js";
+import { snapshotLineageRows } from "../support/lineage-fixture";
 
 const PATH = "/line-identities/working.ts";
 
@@ -38,14 +39,12 @@ function commit(store: HashStore, content: string, lineIds: (number | null)[]): 
 }
 
 function lineageIds(store: HashStore, path = PATH): number[] {
-  return (
-    store.db
-      .prepare(
-        "SELECT ll.line_id FROM line_lineage ll JOIN file_snapshots fs ON fs.snapshot_id = ll.snapshot_id " +
-          "WHERE fs.path = ? ORDER BY ll.snapshot_id ASC, ll.line_number ASC",
-      )
-      .all(path) as unknown as { line_id: number }[]
-  ).map((row) => row.line_id);
+  const snapshots = store.db
+    .prepare("SELECT snapshot_id FROM file_snapshots WHERE path = ? ORDER BY snapshot_id ASC")
+    .all(path) as unknown as { snapshot_id: number }[];
+  return snapshots.flatMap((snapshot) =>
+    snapshotLineageRows(store.db, snapshot.snapshot_id).map((row) => row.lineId),
+  );
 }
 
 describe("line identities by line (ticket #407)", () => {

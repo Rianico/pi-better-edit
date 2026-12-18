@@ -36,6 +36,7 @@ import { HASH_STORE_VERSION } from "../../src/store-kernel/index.js";
 import { initHasher } from "../../src/hashline/hasher";
 import { canonDigest } from "../../src/hashline/hash-identity.js";
 import { getWritableTempRoot, materializedLineHashes } from "../support/fixtures";
+import { snapshotLineageRowsByPathHash } from "../support/lineage-fixture";
 
 const SESSION = "fixture-session";
 let tmpHome: string;
@@ -1156,15 +1157,13 @@ describe("served_leases — universal lease granting (issue #81)", () => {
       expect(leases.map((lease) => lease.retired_at)).toEqual([null, null, null]);
       expect(new Set(leases.map((lease) => lease.line_id)).size).toBe(3);
       expect(leases[0]!.served_snapshot_hash).toBe(snapshotHashFor(LEASE_CONTENT));
-      const lineage = store.db
-        .prepare(
-          "SELECT ll.line_id, ll.canon_hash FROM line_lineage ll " +
-            "JOIN file_snapshots fs ON fs.snapshot_id = ll.snapshot_id " +
-            "WHERE fs.path = ? AND ll.anchor = ?",
-        )
-        .get(LEASE_PATH, hashes[0]!) as { line_id: number; canon_hash: string };
-      expect(leases[0]!.line_id).toBe(lineage.line_id);
-      expect(leases[0]!.canon_hash).toBe(lineage.canon_hash);
+      const lineage = snapshotLineageRowsByPathHash(
+        store.db,
+        LEASE_PATH,
+        snapshotHashFor(LEASE_CONTENT),
+      ).find((row) => row.anchor === hashes[0]!);
+      expect(leases[0]!.line_id).toBe(lineage!.lineId);
+      expect(leases[0]!.canon_hash).toBe(String(lineage!.canonHash));
     });
   });
 
@@ -1199,17 +1198,9 @@ describe("served_leases — universal lease granting (issue #81)", () => {
       const leases = loadLeases(store, "sessionA", LEASE_PATH);
       expect(leases).toHaveLength(3);
       const adoptedLineage = new Set(
-        (
-          store.db
-            .prepare(
-              "SELECT ll.line_id AS line_id FROM line_lineage ll " +
-                "JOIN file_snapshots fs ON fs.snapshot_id = ll.snapshot_id " +
-                "WHERE fs.path = ? AND fs.snapshot_hash = ?",
-            )
-            .all(LEASE_PATH, snapshotHashFor(original)) as {
-            line_id: number;
-          }[]
-        ).map((row) => row.line_id),
+        snapshotLineageRowsByPathHash(store.db, LEASE_PATH, snapshotHashFor(original)).map(
+          (row) => row.lineId,
+        ),
       );
       expect(adoptedLineage.size).toBe(2);
       for (const lease of leases) {

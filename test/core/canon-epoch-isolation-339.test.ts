@@ -29,6 +29,11 @@ import {
 } from "../../src/hashline/hash-identity.js";
 import { splitLines } from "../../src/utils";
 import { getWritableTempRoot } from "../support/fixtures";
+import {
+  snapshotIdByPathHash,
+  snapshotLineageRowsByPathHash,
+  updateSnapshotLineage,
+} from "../support/lineage-fixture";
 
 const PATH = "/canon-epoch-339/a.ts";
 const SESSION = "session-339";
@@ -81,17 +86,12 @@ async function plantServed(store: HashStore, canonVersion: number): Promise<Plan
     },
     { leases: { sessionKey: SESSION, rows: [{ position: 0, hash: anchor }] }, statKey: STAT_KEY },
   );
-  const { snapshot_id: snapshotId, line_id: lineId } = store.db
-    .prepare(
-      "SELECT fs.snapshot_id, ll.line_id FROM file_snapshots fs " +
-        "JOIN line_lineage ll ON ll.snapshot_id = fs.snapshot_id " +
-        "WHERE fs.path = ? AND fs.snapshot_hash = ? AND ll.line_number = 1",
-    )
-    .get(PATH, snapshotHash) as { snapshot_id: number; line_id: number };
+  const snapshotId = snapshotIdByPathHash(store.db, PATH, snapshotHash)!;
+  const lineId = snapshotLineageRowsByPathHash(store.db, PATH, snapshotHash)[0]!.lineId;
   const storedDigest = canonDigest(REWRITTEN_LINE);
-  store.db
-    .prepare("UPDATE line_lineage SET canon_hash = ? WHERE snapshot_id = ? AND line_number = 1")
-    .run(storedDigest, snapshotId);
+  updateSnapshotLineage(store.db, snapshotId, (lines) =>
+    lines.map((line, index) => (index === 0 ? { ...line, canonHash: Number(storedDigest) } : line)),
+  );
   store.db
     .prepare("UPDATE served_leases SET canon_hash = ? WHERE file_path = ? AND anchor = ?")
     .run(storedDigest, PATH, anchor);
@@ -110,12 +110,8 @@ function materializeRewritten(store: HashStore): { lineId: number; retiredAt: nu
     },
     { retireLeases: true },
   );
-  const { line_id: lineId } = store.db
-    .prepare(
-      "SELECT ll.line_id FROM file_snapshots fs JOIN line_lineage ll ON ll.snapshot_id = fs.snapshot_id " +
-        "WHERE fs.path = ? AND fs.snapshot_hash = ? AND ll.line_number = 1",
-    )
-    .get(PATH, snapshotHashFor(REWRITTEN)) as { line_id: number };
+  const lineId = snapshotLineageRowsByPathHash(store.db, PATH, snapshotHashFor(REWRITTEN))[0]!
+    .lineId;
   const { retired_at: retiredAt } = store.db
     .prepare("SELECT retired_at FROM served_leases WHERE session_id = ? AND file_path = ?")
     .get(SESSION, PATH) as { retired_at: number | null };

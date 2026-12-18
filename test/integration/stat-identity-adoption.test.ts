@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { realpath, rename, stat, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { anchorRows, getText, setupIntegrationTest, withTempFile } from "../support/fixtures";
+import { snapshotLineageRows } from "../support/lineage-fixture";
 import { loadHashStore } from "../../src/hash-store";
 import { lineHashes } from "../../src/hashline/hash-identity.js";
 import { contentChecksum } from "../../src/hashline/hasher.js";
@@ -379,10 +380,8 @@ describe("stat-identity snapshot adoption (ADR-0043)", () => {
         .prepare("SELECT snapshot_id FROM file_snapshots WHERE path = ? AND snapshot_hash = ?")
         .get(canonicalPath, snapshotHashFor(contentB)) as { snapshot_id: number } | undefined;
       expect(row).toBeDefined();
-      const lineage = store.db
-        .prepare("SELECT line_id FROM line_lineage WHERE snapshot_id = ? ORDER BY line_number ASC")
-        .all(row!.snapshot_id) as unknown as { line_id: number }[];
-      expect(lineage.map((entry) => entry.line_id)).toEqual([1, 4, 3]);
+      const lineage = snapshotLineageRows(store.db, row!.snapshot_id);
+      expect(lineage.map((entry) => entry.lineId)).toEqual([1, 4, 3]);
     });
   });
 });

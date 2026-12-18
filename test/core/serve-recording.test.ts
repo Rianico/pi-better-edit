@@ -28,6 +28,7 @@ import { planServeRecording } from "../../src/served-session/index.js";
 import { computeDrift, scanDrift } from "../../src/drift";
 import { initHasher } from "../../src/hashline/hash-identity.js";
 import { getWritableTempRoot, materializedLineHashes } from "../support/fixtures";
+import { snapshotLineageRowsByPathHash } from "../support/lineage-fixture";
 import { canonDigest } from "../../src/hashline/hash-identity.js";
 import { readNormFile } from "../../src/file-reader.js";
 import { createLifecycleHooks } from "../../src/lifecycle-hooks/index.js";
@@ -559,16 +560,10 @@ describe("serve hooks grant served_leases (issue #81)", () => {
       });
 
       const served = snapshotHashFor(original);
-      const lineage = store.db
-        .prepare(
-          "SELECT ll.line_id FROM line_lineage ll " +
-            "JOIN file_snapshots fs ON fs.snapshot_id = ll.snapshot_id " +
-            "WHERE fs.path = ? AND fs.snapshot_hash = ? ORDER BY ll.line_number ASC",
-        )
-        .all(path, served) as { line_id: number }[];
+      const lineage = snapshotLineageRowsByPathHash(store.db, path, served);
       const leases = loadLeases(store, SESSION, path);
       expect(leases.map((lease) => lease.anchor)).toEqual(originalHashes);
-      expect(leases.map((lease) => lease.line_id)).toEqual(lineage.map((row) => row.line_id));
+      expect(leases.map((lease) => lease.line_id)).toEqual(lineage.map((row) => row.lineId));
       expect(leases.every((lease) => lease.served_snapshot_hash === served)).toBe(true);
     });
   });

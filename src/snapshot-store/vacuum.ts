@@ -7,7 +7,7 @@ import { reportDiagnostic } from "../diagnostics.js";
 /**
  * The CAS store is a bounded cache: 50 MB globally, and
  * `min(10, max(2, floor(10 MB / snapshot_lineage_bytes)))` versions per path, where
- * `snapshot_lineage_bytes ≈ 52 × line_count`; eviction is global, oldest-`created_at` first.
+ * `snapshot_lineage_bytes = 16 × line_count`; eviction is global, oldest-`created_at` first.
  * Identity wins over budget: a snapshot a live anchor can still resolve through — an active lease,
  * an undo restore target, or a lease retired inside the 1-hour grace — is PINNED. An all-pinned
  * candidate set defers instead: a soft overflow that lapses with the 7-day TTL, which
@@ -19,7 +19,7 @@ export const VACUUM_SOFT_OVERFLOW_BYTES = 100 * 1024 * 1024;
 export const VACUUM_PER_PATH_BUDGET_BYTES = 10 * 1024 * 1024;
 export const VACUUM_MAX_SNAPSHOTS_PER_PATH = 10;
 export const VACUUM_MIN_SNAPSHOTS_PER_PATH = 2;
-export const VACUUM_LINEAGE_BYTES_PER_LINE = 52;
+export const VACUUM_LINEAGE_BYTES_PER_LINE = 16;
 export const VACUUM_RETIRED_PIN_MS = 60 * 60 * 1000;
 
 /** Bounds for one vacuum pass; the policy values are the module-level production constants. */
@@ -58,7 +58,6 @@ interface VacuumSnapshotRow {
 interface VacuumStmts {
   listSnapshots: () => VacuumSnapshotRow[];
   listPinned: (activeCutoff: number, graceCutoff: number) => { snapshot_id: number }[];
-  deleteLineage: (snapshotId: number) => void;
   deleteSnapshot: (snapshotId: number) => void;
 }
 
@@ -83,14 +82,12 @@ function buildVacuumStmts(db: DatabaseSync): VacuumStmts {
       "OR EXISTS (SELECT 1 FROM file_undo fu WHERE fu.path = fs.path " +
       "AND fu.snapshot_hash = fs.snapshot_hash))",
   );
-  const deleteLineageStmt = db.prepare("DELETE FROM line_lineage WHERE snapshot_id = ?");
   const deleteSnapshotStmt = db.prepare("DELETE FROM file_snapshots WHERE snapshot_id = ?");
   return {
     // SAFETY: node:sqlite returns the exact column list selected by `listStmt`; this cast names that projection.
     listSnapshots: () => listStmt.all() as unknown as VacuumSnapshotRow[],
     // SAFETY: `pinnedStmt` selects only `snapshot_id`; this cast names that projection.
     listPinned: (...params) => pinnedStmt.all(...params) as unknown as { snapshot_id: number }[],
-    deleteLineage: (snapshotId) => deleteLineageStmt.run(snapshotId),
     deleteSnapshot: (snapshotId) => deleteSnapshotStmt.run(snapshotId),
   };
 }
@@ -190,18 +187,12 @@ function deleteVacuumSnapshots(db: DatabaseSync, snapshotIds: number[]): void {
     // SAFETY: node:sqlite exposes `isTransaction` at runtime although DatabaseSync's public type omits it.
     const inTransaction = (db as unknown as { isTransaction?: boolean }).isTransaction === true;
     if (inTransaction) {
-      for (const id of snapshotIds) {
-        stmts.deleteLineage(id);
-        stmts.deleteSnapshot(id);
-      }
+      for (const id of snapshotIds) stmts.deleteSnapshot(id);
       return;
     }
     db.exec("BEGIN IMMEDIATE");
     try {
-      for (const id of snapshotIds) {
-        stmts.deleteLineage(id);
-        stmts.deleteSnapshot(id);
-      }
+      for (const id of snapshotIds) stmts.deleteSnapshot(id);
       db.exec("COMMIT");
     } catch (error) {
       try {

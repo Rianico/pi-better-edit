@@ -10,11 +10,12 @@ export const HASH_STORE_BUSY_TIMEOUT = 250;
  * invalidates every stamp already on disk and forces the next open down the slow path, which runs
  * the ensure and re-stamps. A change that does not bump it is invisible to a running build.
  *
- * Schema evolution itself is additive or rename-preserving, never a drop.
+ * Schema evolution itself is additive or rename-preserving; ticket #420 replaces the retired
+ * row-oriented lineage table inside its versioned transactional migration.
  */
 // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md
 // Ref: docs/adr/0021-undo-is-session-scoped-and-content-versioned.md
-export const HASH_STORE_VERSION = 14;
+export const HASH_STORE_VERSION = 15;
 
 const BUSY_MAX_ATTEMPTS = 8;
 const BUSY_BACKOFF_BASE_MS = 50;

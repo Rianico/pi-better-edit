@@ -7,6 +7,7 @@ import {
   extractHash,
   anchorRows,
 } from "../support/fixtures";
+import { snapshotLineageRowsByPathHash } from "../support/lineage-fixture";
 import { loadBlockedHashes, loadLeases, sessionKeyFor } from "../../src/served-session/session.js";
 import { loadHashStore } from "../../src/hash-store.js";
 import { defaultHashIdentity } from "../../src/hashline/hash-identity.js";
@@ -920,13 +921,9 @@ describe("T3 — homogeneous lineage carry, tombstones, and driftNotice shape (#
 
 async function committedLineIds(path: string, content: string): Promise<number[]> {
   const store = await loadHashStore();
-  const rows = store.db
-    .prepare(
-      "SELECT ll.line_id FROM line_lineage ll JOIN file_snapshots fs ON fs.snapshot_id = ll.snapshot_id " +
-        "WHERE fs.path = ? AND fs.snapshot_hash = ? ORDER BY ll.line_number ASC",
-    )
-    .all(path, snapshotHashFor(content)) as unknown as { line_id: number }[];
-  return rows.map((row) => row.line_id);
+  return snapshotLineageRowsByPathHash(store.db, path, snapshotHashFor(content)).map(
+    (row) => row.lineId,
+  );
 }
 
 describe("aligned identities carried into snapshot materialization (#408)", () => {

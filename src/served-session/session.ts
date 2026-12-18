@@ -20,6 +20,11 @@ import type { OutlineFoldRange } from "../hashline/resolve.js";
 import type { ServeRecordPolicy, ServedEntry } from "./types.js";
 import { clearPath, clearSession, retireAnchorLine } from "./anchor-line-map.js";
 import { reportDiagnostic } from "../diagnostics.js";
+import {
+  decodeSnapshotLineage,
+  decodeSnapshotLineageIds,
+  decodeSnapshotLineageRange,
+} from "../snapshot-lineage.js";
 
 export function sessionKeyFor(ctx?: { sessionManager?: { getSessionId(): string } }): string {
   const fromSession = ctx?.sessionManager?.getSessionId();
@@ -138,8 +143,6 @@ interface LeaseLineageRow {
 }
 
 const LEASE_UPSERT_CHUNK = 400;
-// Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md
-const LINEAGE_PAGE_CHUNK = 400;
 const GRANT_PAGE_MAX = 4096;
 const leaseUpsertStmts = new WeakMap<
   DatabaseSync,
@@ -239,40 +242,36 @@ function buildStmts(db: DatabaseSync): ServedStmts {
   const metaExpiredHashesExistStmt = db.prepare(
     "SELECT 1 AS one FROM served_session_meta WHERE hashes IS NOT NULL AND updated_at < ? LIMIT 1",
   );
-  const lineageAnchorsStmt = db.prepare(
-    "SELECT anchor, line_id, canon_hash FROM line_lineage WHERE snapshot_id = ?",
+  const lineageBySnapshotStmt = db.prepare(
+    "SELECT lineage FROM file_snapshots WHERE snapshot_id = ?",
   );
-  // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md
-  const lineagePagesCache = new Map<number, ReturnType<DatabaseSync["prepare"]>>();
-  const lineagePagesStmt = (size: number) => {
-    let stmt = lineagePagesCache.get(size);
-    if (stmt === undefined) {
-      const placeholders = Array.from({ length: size }, () => "?").join(",");
-      stmt = db.prepare(
-        "SELECT anchor, line_id, canon_hash FROM line_lineage " +
-          `WHERE snapshot_id = ? AND line_number IN (${placeholders})`,
-      );
-      lineagePagesCache.set(size, stmt);
-    }
-    return stmt;
+  const lineageOf = (snapshotId: number): Uint8Array | null => {
+    const row = lineageBySnapshotStmt.get(snapshotId) as
+      | { lineage?: Uint8Array | null }
+      | undefined;
+    return row?.lineage ?? null;
   };
-  const lineagePageRows = (
+  const lineageAnchorsOf = (snapshotId: number): LeaseLineageRow[] =>
+    decodeSnapshotLineage(lineageOf(snapshotId)).map((row) => ({
+      anchor: row.anchor,
+      line_id: row.lineId,
+      canon_hash: String(row.canonHash),
+    }));
+  const lineageForLines = (
     snapshotId: number,
     lineNumbers: readonly number[],
   ): LeaseLineageRow[] => {
-    const rows: LeaseLineageRow[] = [];
-    for (const record of lineagePagesStmt(lineNumbers.length).all(snapshotId, ...lineNumbers)) {
-      const { anchor, line_id: lineId, canon_hash: canonHash } = record;
-      if (
-        typeof anchor !== "string" ||
-        typeof lineId !== "number" ||
-        typeof canonHash !== "string"
-      ) {
-        continue;
-      }
-      rows.push({ anchor, line_id: lineId, canon_hash: canonHash });
-    }
-    return rows;
+    const blob = lineageOf(snapshotId);
+    const unique = [...new Set(lineNumbers)]
+      .filter((lineNumber) => Number.isInteger(lineNumber) && lineNumber >= 1)
+      .sort((left, right) => left - right);
+    return unique.flatMap((lineNumber) =>
+      decodeSnapshotLineageRange(blob, lineNumber, lineNumber).map((row) => ({
+        anchor: row.anchor,
+        line_id: row.lineId,
+        canon_hash: String(row.canonHash),
+      })),
+    );
   };
   const leaseListCanonStmt = db.prepare(
     "SELECT anchor, canon_hash FROM served_leases WHERE session_id = ? AND file_path = ?",
@@ -295,12 +294,13 @@ function buildStmts(db: DatabaseSync): ServedStmts {
     "SELECT DISTINCT file_path AS file_path FROM served_leases " +
       "WHERE session_id = ? AND anchor = ? ORDER BY file_path ASC",
   );
-  // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md
-  const leaseRetireAbsentStmt = db.prepare(
+  const activeLeaseLineIdsStmt = db.prepare(
+    "SELECT line_id FROM served_leases " +
+      "WHERE file_path = ? AND retired_at IS NULL AND line_id IS NOT NULL",
+  );
+  const retireLeaseLineStmt = db.prepare(
     "UPDATE served_leases SET retired_at = ? " +
-      "WHERE file_path = ? AND retired_at IS NULL AND line_id IS NOT NULL " +
-      "AND NOT EXISTS (SELECT 1 FROM line_lineage ll " +
-      "WHERE ll.snapshot_id = ? AND ll.line_id = served_leases.line_id)",
+      "WHERE file_path = ? AND retired_at IS NULL AND line_id IS NOT NULL AND line_id = ?",
   );
   // Ref: https://github.com/Rianico/pi-better-edit/issues/395
   const leaseRefreshSnapshotHashStmt = db.prepare(
@@ -386,17 +386,8 @@ function buildStmts(db: DatabaseSync): ServedStmts {
     // SAFETY: `node:sqlite` returns untyped rows; the SELECT above lists exactly these columns.
     snapshotByHash: (path: string, snapshotHash: string) =>
       snapshotByHashStmt.get(path, snapshotHash, ANCHOR_GENERATION) as LeaseSnapshot | undefined,
-    lineageForLines: (snapshotId, lineNumbers) => {
-      const rows: LeaseLineageRow[] = [];
-      for (let i = 0; i < lineNumbers.length; i += LINEAGE_PAGE_CHUNK) {
-        const chunk = lineNumbers.slice(i, i + LINEAGE_PAGE_CHUNK);
-        rows.push(...lineagePageRows(snapshotId, chunk));
-      }
-      return rows;
-    },
-    // SAFETY: `node:sqlite` returns untyped rows; the SELECT above lists exactly these columns.
-    lineageAnchorsOf: (...params) =>
-      lineageAnchorsStmt.all(...params) as unknown as LeaseLineageRow[],
+    lineageForLines,
+    lineageAnchorsOf,
     leaseUpsertMany: (sessionKey, path, snapshotHash, updatedAt, grants) => {
       if (grants.length === 0) return;
       withBusyRetry(() => {
@@ -436,7 +427,15 @@ function buildStmts(db: DatabaseSync): ServedStmts {
         (row) => row.file_path,
       ),
     leaseRetireAbsent: (now, path, snapshotId) => {
-      leaseRetireAbsentStmt.run(now, path, snapshotId);
+      const liveLineIds = new Set(
+        decodeSnapshotLineageIds(lineageOf(snapshotId)).map((row) => row.lineId),
+      );
+      // SAFETY: the SELECT names exactly the integer `line_id` column.
+      const active = activeLeaseLineIdsStmt.all(path) as unknown as { line_id: number }[];
+      for (const lease of active) {
+        if (liveLineIds.has(lease.line_id)) continue;
+        retireLeaseLineStmt.run(now, path, lease.line_id);
+      }
     },
     leaseDelete: (sessionKey, path) => {
       withBusyRetry(() => {

@@ -41,6 +41,7 @@ import {
   clearDiagnostics,
   readDiagnostics,
 } from "../support/fixtures";
+import { fixtureLineageFromAnchors, snapshotLineageRows } from "../support/lineage-fixture";
 
 const PRE = "aaa\nbbb\nccc\n";
 const POST = "aaa\nBBB\nccc\n";
@@ -96,21 +97,25 @@ function plantV2File(store: HashStore, absPath: string, content: string): string
   const v2 = contentOnlyHashes(content);
   const v2key = `2:${contentChecksum(content)}`;
   const session = testSessionManager.getSessionId();
-  const info = store.db
+  const lines = content.split("\n");
+  store.db
     .prepare(
-      "INSERT INTO file_snapshots (path, snapshot_hash, line_count, created_at, committed) VALUES (?,?,?,?,1)",
+      "INSERT INTO file_snapshots (path, snapshot_hash, line_count, created_at, committed, lineage) VALUES (?,?,?,?,1,?)",
     )
-    .run(absPath, v2key, v2.length, Date.now());
-  const sid = Number((info as { lastInsertRowid: number | bigint }).lastInsertRowid);
-  const insLine = store.db.prepare(
-    "INSERT INTO line_lineage (snapshot_id, line_number, line_id, canon_hash, anchor) VALUES (?,?,?,?,?)",
-  );
+    .run(
+      absPath,
+      v2key,
+      v2.length,
+      Date.now(),
+      fixtureLineageFromAnchors(v2, {
+        lineIds: v2.map((_, i) => i + 1),
+        canonHashes: v2.map((_, i) => canonDigest(lines[i] ?? "")),
+      }),
+    );
   const insLease = store.db.prepare(
     "INSERT INTO served_leases (session_id, file_path, anchor, line_id, canon_hash, served_snapshot_hash, served_line_number, updated_at, retired_at) VALUES (?,?,?,?,?,?,?,?,NULL)",
   );
-  const lines = content.split("\n");
   for (let i = 0; i < v2.length; i++) {
-    insLine.run(sid, i + 1, i + 1, canonDigest(lines[i] ?? ""), v2[i]);
     insLease.run(
       session,
       absPath,
@@ -134,43 +139,39 @@ function plantV2File(store: HashStore, absPath: string, content: string): string
 /** Snapshot row as the pre-fix build wrote it: current-shaped 3-part key, no generation stamped (DEFAULT 0). */
 function plantPoisonSnapshot(store: HashStore, absPath: string, content: string): void {
   const hashes = contentOnlyHashes(content);
+  const lines = content.split("\n");
   store.db
     .prepare(
-      "INSERT INTO file_snapshots (path, snapshot_hash, line_count, created_at, committed) VALUES (?,?,?,?,1)",
+      "INSERT INTO file_snapshots (path, snapshot_hash, line_count, created_at, committed, lineage) VALUES (?,?,?,?,1,?)",
     )
-    .run(absPath, snapshotHashFor(content), hashes.length, Date.now());
-  const sid = store.db
-    .prepare(
-      "SELECT snapshot_id FROM file_snapshots WHERE path = ? ORDER BY snapshot_id DESC LIMIT 1",
-    )
-    .get(absPath) as { snapshot_id: number };
-  const insLine = store.db.prepare(
-    "INSERT INTO line_lineage (snapshot_id, line_number, line_id, canon_hash, anchor) VALUES (?,?,?,?,?)",
-  );
-  const lines = content.split("\n");
-  for (let i = 0; i < hashes.length; i++) {
-    insLine.run(sid.snapshot_id, i + 1, i + 1, canonDigest(lines[i] ?? ""), hashes[i]);
-  }
+    .run(
+      absPath,
+      snapshotHashFor(content),
+      hashes.length,
+      Date.now(),
+      fixtureLineageFromAnchors(hashes, {
+        lineIds: hashes.map((_, i) => i + 1),
+        canonHashes: hashes.map((_, i) => canonDigest(lines[i] ?? "")),
+      }),
+    );
 }
 
 /** Snapshot + lineage row under an explicit foreign-generation key. */
 function plantSnapshotRow(store: HashStore, absPath: string, key: string, hashes: string[]): void {
   store.db
     .prepare(
-      "INSERT INTO file_snapshots (path, snapshot_hash, line_count, created_at, committed) VALUES (?,?,?,?,1)",
+      "INSERT INTO file_snapshots (path, snapshot_hash, line_count, created_at, committed, lineage) VALUES (?,?,?,?,1,?)",
     )
-    .run(absPath, key, hashes.length, Date.now());
-  const sid = store.db
-    .prepare(
-      "SELECT snapshot_id FROM file_snapshots WHERE path = ? ORDER BY snapshot_id DESC LIMIT 1",
-    )
-    .get(absPath) as { snapshot_id: number };
-  const insLine = store.db.prepare(
-    "INSERT INTO line_lineage (snapshot_id, line_number, line_id, canon_hash, anchor) VALUES (?,?,?,?,?)",
-  );
-  for (let i = 0; i < hashes.length; i++) {
-    insLine.run(sid.snapshot_id, i + 1, i + 1, canonDigest(""), hashes[i]);
-  }
+    .run(
+      absPath,
+      key,
+      hashes.length,
+      Date.now(),
+      fixtureLineageFromAnchors(hashes, {
+        lineIds: hashes.map((_, i) => i + 1),
+        canonHashes: hashes.map(() => canonDigest("")),
+      }),
+    );
 }
 
 beforeAll(() => {
@@ -347,12 +348,12 @@ describe("generation bump refuses pre-v3 anchors", () => {
         .prepare("SELECT COUNT(*) AS n FROM file_snapshots WHERE path = ?")
         .get(absA) as { n: number };
       expect(left.n).toBe(1);
-      const lineageLeft = store.db
+      const lineageTable = store.db
         .prepare(
-          "SELECT COUNT(*) AS n FROM line_lineage WHERE snapshot_id NOT IN (SELECT snapshot_id FROM file_snapshots)",
+          "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'line_lineage'",
         )
         .get() as { n: number };
-      expect(lineageLeft.n).toBe(0);
+      expect(lineageTable.n).toBe(0);
     });
   });
 
@@ -500,14 +501,25 @@ describe("generation bump refuses pre-v3 anchors", () => {
           )
           .get() as { n: number };
         expect(dangling.n).toBe(0);
-        const unretiredLineless = db
+        const activeLeases = db
           .prepare(
-            "SELECT COUNT(*) AS n FROM served_leases sl WHERE sl.retired_at IS NULL AND NOT EXISTS " +
-              "(SELECT 1 FROM file_snapshots fs JOIN line_lineage ll ON ll.snapshot_id = fs.snapshot_id " +
-              "AND ll.anchor = sl.anchor WHERE fs.snapshot_hash = sl.served_snapshot_hash)",
+            "SELECT anchor, served_snapshot_hash FROM served_leases WHERE retired_at IS NULL",
           )
-          .get() as { n: number };
-        expect(unretiredLineless.n).toBe(0);
+          .all() as unknown as { anchor: string; served_snapshot_hash: string }[];
+        const snapshotsByHash = db
+          .prepare("SELECT snapshot_id, snapshot_hash FROM file_snapshots")
+          .all() as unknown as { snapshot_id: number; snapshot_hash: string }[];
+        for (const lease of activeLeases) {
+          const snapshots = snapshotsByHash.filter(
+            (snapshot) => snapshot.snapshot_hash === lease.served_snapshot_hash,
+          );
+          const found = snapshots.some((snapshot) =>
+            snapshotLineageRows(db, snapshot.snapshot_id).some(
+              (row) => row.anchor === lease.anchor,
+            ),
+          );
+          expect(found).toBe(true);
+        }
       };
       sweepNow(store.db);
       checkInvariant(store.db);

@@ -4,6 +4,7 @@ import { join } from "path";
 import { createSessionHandle, loadLeases } from "../../src/served-session/session";
 import { readNormFile } from "../../src/file-reader.js";
 import { getWritableTempRoot, materializedLineHashes } from "../support/fixtures";
+import { snapshotLineageRowsByPathHash } from "../support/lineage-fixture";
 import { loadHashStore, shutdownHashStore } from "../../src/hash-store";
 import { initHasher } from "../../src/hashline/hasher";
 import { snapshotHashFor } from "../../src/snapshot-store";
@@ -236,14 +237,9 @@ async function lineageLineId(
   snapshotHash: string,
   anchor: string,
 ): Promise<number | undefined> {
-  const row = store.db
-    .prepare(
-      "SELECT ll.line_id AS line_id FROM line_lineage ll " +
-        "JOIN file_snapshots fs ON fs.snapshot_id = ll.snapshot_id " +
-        "WHERE fs.path = ? AND fs.snapshot_hash = ? AND ll.anchor = ?",
-    )
-    .get(path, snapshotHash, anchor) as { line_id: number } | undefined;
-  return row?.line_id;
+  return snapshotLineageRowsByPathHash(store.db, path, snapshotHash).find(
+    (row) => row.anchor === anchor,
+  )?.lineId;
 }
 
 async function withTempHome(run: (home: string) => Promise<void>): Promise<void> {

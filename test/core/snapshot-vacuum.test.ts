@@ -23,6 +23,7 @@ import {
 } from "../../src/snapshot-store";
 import { initHasher } from "../../src/hashline/hasher";
 import { getWritableTempRoot } from "../support/fixtures";
+import { fixtureLineageBytes, fixtureLineageFromAnchors } from "../support/lineage-fixture";
 
 beforeAll(async () => {
   await initHasher();
@@ -42,7 +43,6 @@ async function withTempHome(run: (home: string) => Promise<void>): Promise<void>
   }
 }
 
-/** One committed version of `path` plus one lineage row, so cascades are observable. */
 function seedVersion(
   db: DatabaseSync,
   path: string,
@@ -50,17 +50,20 @@ function seedVersion(
   lineCount: number,
   createdAt: number,
 ): number {
-  const row = db
+  const result = db
     .prepare(
-      "INSERT INTO file_snapshots (path, snapshot_hash, line_count, created_at, committed, anchor_generation) " +
-        "VALUES (?, ?, ?, ?, 1, ?) RETURNING snapshot_id",
+      "INSERT INTO file_snapshots (path, snapshot_hash, line_count, created_at, committed, anchor_generation, lineage) " +
+        "VALUES (?, ?, ?, ?, 1, ?, ?)",
     )
-    .get(path, hash, lineCount, createdAt, ANCHOR_GENERATION) as { snapshot_id: number };
-  db.prepare(
-    "INSERT INTO line_lineage (snapshot_id, line_number, line_id, canon_hash, anchor) " +
-      "VALUES (?, 1, ?, ?, ?)",
-  ).run(row.snapshot_id, row.snapshot_id * 1000, `canon-${hash}`, `anchor-${hash}`);
-  return row.snapshot_id;
+    .run(
+      path,
+      hash,
+      lineCount,
+      createdAt,
+      ANCHOR_GENERATION,
+      fixtureLineageBytes([{ lineId: 1, canonHash: 0, rawHash: 0, anchor: "0000" }]),
+    );
+  return Number(result.lastInsertRowid);
 }
 
 function seedLease(
@@ -130,19 +133,12 @@ function seedAnchoredSnapshot(
         "VALUES (?, ?, ?, ?, 1, ?) RETURNING snapshot_id",
     )
     .get(path, hash, anchors.length, createdAt, ANCHOR_GENERATION) as { snapshot_id: number };
-  const insert = db.prepare(
-    "INSERT INTO line_lineage (snapshot_id, line_number, line_id, canon_hash, anchor) " +
-      "VALUES (?, ?, ?, ?, ?)",
+  db.prepare("UPDATE file_snapshots SET lineage = ? WHERE snapshot_id = ?").run(
+    fixtureLineageFromAnchors(anchors, {
+      lineIds: anchors.map((_, index) => row.snapshot_id * 1000 + index),
+    }),
+    row.snapshot_id,
   );
-  anchors.forEach((anchor, index) => {
-    insert.run(
-      row.snapshot_id,
-      index + 1,
-      row.snapshot_id * 1000 + index,
-      `canon-${anchor}`,
-      anchor,
-    );
-  });
   return row.snapshot_id;
 }
 
@@ -169,7 +165,11 @@ function snapshotCount(db: DatabaseSync, path: string): number {
 }
 
 function lineageRows(db: DatabaseSync): number {
-  return (db.prepare("SELECT COUNT(*) AS n FROM line_lineage").get() as { n: number }).n;
+  return (
+    db.prepare("SELECT COUNT(*) AS n FROM file_snapshots WHERE length(lineage) > 0").get() as {
+      n: number;
+    }
+  ).n;
 }
 
 function totalBytes(db: DatabaseSync): number {
@@ -180,11 +180,11 @@ function totalBytes(db: DatabaseSync): number {
 }
 
 /**
- * Priced at the per-line figure `VACUUM_LINEAGE_BYTES_PER_LINE` charges: 220_000 lines x 52 bytes = 11.44 MB per
- * version, so 6 versions (68.64 MB) overflow the 50 MB hard budget and evicting the 2 oldest lands at 45.76 MB.
+ * Priced at the per-line figure `VACUUM_LINEAGE_BYTES_PER_LINE` charges: 720_000 lines x 16 bytes = 11.52 MB per
+ * version, so 6 versions (69.12 MB) overflow the 50 MB hard budget and evicting the 2 oldest lands at 46.08 MB.
  * One path still clears the 10 MB per-path budget, keeping the floor-of-2 case reachable.
  */
-const BIG_LINES = 220_000;
+const BIG_LINES = 720_000;
 const BIG_FILES = 6;
 
 function seedBigStore(db: DatabaseSync): void {
@@ -210,7 +210,7 @@ describe("global LRU vacuum (spec §3.6.1)", () => {
     });
   });
 
-  it("evicts the evicted snapshot's line_lineage with it", async () => {
+  it("evicts the evicted snapshot's embedded lineage with it", async () => {
     await withTempHome(async () => {
       const store = await loadHashStore();
       const db = store.db;

@@ -42,7 +42,6 @@ const TARGET_BEFORE = "1\n2\n3\n";
 
 const STORE_TABLE_SELECTS = {
   file_snapshots: "SELECT * FROM file_snapshots",
-  line_lineage: "SELECT * FROM line_lineage",
   served_leases: "SELECT * FROM served_leases",
   file_undo: "SELECT * FROM file_undo",
   cut_intent: "SELECT * FROM cut_intent",

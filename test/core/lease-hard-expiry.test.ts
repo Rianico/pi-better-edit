@@ -30,6 +30,7 @@ import { anchorRows, getText, setupIntegrationTest, withTempFile } from "../supp
 import { getWritableTempRoot } from "../support/fixtures";
 import { initHasher } from "../../src/hashline/hasher";
 import { ANCHOR_GENERATION } from "../../src/hashline/hash-identity.js";
+import { fixtureLineageBytes } from "../support/lineage-fixture";
 
 beforeAll(async () => {
   await initHasher();
@@ -69,16 +70,19 @@ function plantSnapshot(store: HashStore, path: string, content: string): string 
 }
 
 function plantVersion(db: DatabaseSync, path: string, hash: string, createdAt: number): number {
-  const row = db
+  const result = db
     .prepare(
-      "INSERT INTO file_snapshots (path, snapshot_hash, line_count, created_at, committed, anchor_generation) " +
-        "VALUES (?, ?, 1, ?, 1, ?) RETURNING snapshot_id",
+      "INSERT INTO file_snapshots (path, snapshot_hash, line_count, created_at, committed, anchor_generation, lineage) " +
+        "VALUES (?, ?, 1, ?, 1, ?, ?)",
     )
-    .get(path, hash, createdAt, ANCHOR_GENERATION) as { snapshot_id: number };
-  db.prepare(
-    "INSERT INTO line_lineage (snapshot_id, line_number, line_id, canon_hash, anchor) VALUES (?, 1, ?, ?, ?)",
-  ).run(row.snapshot_id, row.snapshot_id * 1000, `canon-${hash}`, `anchor-${hash}`);
-  return row.snapshot_id;
+    .run(
+      path,
+      hash,
+      createdAt,
+      ANCHOR_GENERATION,
+      fixtureLineageBytes([{ lineId: 1, canonHash: 0, rawHash: 0, anchor: "0000" }]),
+    );
+  return Number(result.lastInsertRowid);
 }
 
 function plantLease(

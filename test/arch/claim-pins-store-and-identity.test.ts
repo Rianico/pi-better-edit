@@ -13,12 +13,7 @@
 import { readFileSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
 
-import {
-  ORPHAN_LINEAGE_SQL,
-  RESOLVABLE_LEASE_SQL,
-  loadHashStore,
-  type HashStore,
-} from "../../src/hash-store";
+import { RESOLVABLE_LEASE_SQL, loadHashStore, type HashStore } from "../../src/hash-store";
 import { ALPHA } from "../../src/hashline/alphabet";
 import { applyEdit } from "../../src/hashline/apply";
 import {
@@ -38,7 +33,8 @@ import {
   upsertSnapshotFor,
   vacuumSnapshots,
 } from "../../src/snapshot-store";
-import { grantLeasesInTransaction } from "../../src/served-session/session";
+import { grantLeasesInTransaction, retireAbsentLeases } from "../../src/served-session/session";
+import { SNAPSHOT_LINEAGE_BYTES_PER_LINE } from "../../src/snapshot-lineage";
 import { lineSpanForOffsets } from "../../src/read-expansion/line-arithmetic";
 import { findMarkdownSection } from "../../src/read-expansion/markdown-section";
 import { splitLines } from "../../src/utils";
@@ -150,17 +146,24 @@ describe("M2 claim pins — snapshot store", () => {
     ).toBe(0);
   });
 
-  it("M2#3: pruning purges lineage by hand, so no FK pragma is needed to avoid orphans", async () => {
+  it("M2#3: pruning removes a snapshot's embedded lineage with the row, even with FK enforcement off", async () => {
     const store = await loadHashStore();
     const missing = "/claim-pins/m2-3-never-existed.ts";
     await upsertSnapshotFor(descriptorFor(missing, "one\ntwo\nthree\n"));
     expect(
       countRows(
         store,
-        "SELECT COUNT(*) AS n FROM line_lineage ll WHERE ll.snapshot_id IN (SELECT snapshot_id FROM file_snapshots WHERE path = ?)",
+        "SELECT COUNT(*) AS n FROM file_snapshots WHERE path = ? AND length(lineage) = ?",
         missing,
+        3 * SNAPSHOT_LINEAGE_BYTES_PER_LINE,
       ),
-    ).toBe(3);
+    ).toBe(1);
+    expect(
+      countRows(
+        store,
+        "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'line_lineage'",
+      ),
+    ).toBe(0);
 
     store.db.exec("PRAGMA foreign_keys = OFF");
     try {
@@ -175,9 +178,6 @@ describe("M2 claim pins — snapshot store", () => {
 
     expect(
       countRows(store, "SELECT COUNT(*) AS n FROM file_snapshots WHERE path = ?", missing),
-    ).toBe(0);
-    expect(
-      countRows(store, `SELECT COUNT(*) AS n FROM line_lineage WHERE ${ORPHAN_LINEAGE_SQL}`),
     ).toBe(0);
   });
 
@@ -203,32 +203,42 @@ describe("M2 claim pins — snapshot store", () => {
     expect(snapshotIdsOf(store, neighbour)).toHaveLength(10);
   });
 
-  it("M2#10: the cache-hit retirement runs as a correlated NOT EXISTS, never a NOT IN list", async () => {
+  it("M2#10: cache-hit retirement resolves packed lineage ids and updates active leases by indexed line_id", async () => {
     const store = await loadHashStore();
-    const sql = preparedSql("src/served-session/session.ts", "leaseRetireAbsentStmt", {});
+    const source = readFileSync("src/served-session/session.ts", "utf-8");
+    expect(source).not.toContain("FROM line_lineage");
+    expect(source).not.toContain("NOT IN (SELECT");
+    const sql = preparedSql("src/served-session/session.ts", "retireLeaseLineStmt", {});
     expect(sql).toContain("UPDATE served_leases SET retired_at");
-    expect(sql).toContain("NOT EXISTS (SELECT 1 FROM line_lineage ll");
+    expect(sql).toContain("line_id = ?");
     expect(sql.match(/\?/g) ?? []).toHaveLength(3);
 
     const plan = queryPlan(store, sql, [1, "/claim-pins/m2-10.ts", 1]);
-    expect(plan.filter((line) => line.includes("LIST SUBQUERY"))).toEqual([]);
-    expect(plan.filter((line) => line.includes("TEMP B-TREE"))).toEqual([]);
-    expect(plan.filter((line) => line.includes("CORRELATED SCALAR SUBQUERY"))).toHaveLength(1);
-    expect(
-      plan.some((line) =>
-        line.includes(
-          "SEARCH ll USING COVERING INDEX idx_lineage_snapshot_line_id (snapshot_id=? AND line_id=?)",
-        ),
-      ),
-    ).toBe(true);
+    expect(plan.some((line) => line.includes("idx_leases_file_retired"))).toBe(true);
 
-    const notIn = sql.replace(
-      "AND NOT EXISTS (SELECT 1 FROM line_lineage ll WHERE ll.snapshot_id = ? AND ll.line_id = served_leases.line_id)",
-      "AND served_leases.line_id NOT IN (SELECT ll.line_id FROM line_lineage ll WHERE ll.snapshot_id = ?)",
+    const path = "/claim-pins/m2-10-behavior.ts";
+    materialize(store, path, "alpha\nbeta\n");
+    const snapshot = store.db
+      .prepare("SELECT snapshot_id FROM file_snapshots WHERE path = ?")
+      .get(path) as { snapshot_id: number };
+    const now = Date.now();
+    const insertLease = store.db.prepare(
+      "INSERT INTO served_leases (session_id, file_path, anchor, line_id, canon_hash, " +
+        "served_snapshot_hash, served_line_number, updated_at, retired_at) " +
+        "VALUES (?, ?, ?, ?, ?, ?, 1, ?, NULL)",
     );
-    expect(notIn).not.toBe(sql);
-    const notInPlan = queryPlan(store, notIn, [1, "/claim-pins/m2-10.ts", 1]);
-    expect(notInPlan.some((line) => line.includes("LIST SUBQUERY"))).toBe(true);
+    insertLease.run("m2-10", path, "AAAA", 1, "0", snapshotHashFor("alpha\nbeta\n"), now);
+    insertLease.run("m2-10", path, "BBBB", 999, "0", snapshotHashFor("alpha\nbeta\n"), now);
+    retireAbsentLeases(store.db, path, snapshot.snapshot_id, now + 1);
+    const rows = store.db
+      .prepare(
+        "SELECT line_id, retired_at FROM served_leases WHERE session_id = ? ORDER BY line_id",
+      )
+      .all("m2-10") as unknown as { line_id: number; retired_at: number | null }[];
+    expect(rows).toEqual([
+      { line_id: 1, retired_at: null },
+      { line_id: 999, retired_at: now + 1 },
+    ]);
   });
 
   it("M2#11: the vacuum pin probe stays index-covered by idx_leases_file_snapshot", async () => {
@@ -331,10 +341,9 @@ describe("M2 claim pins — served sessions", () => {
     expect(leases.map((lease) => lease.retired_at !== null)).toEqual([true]);
   });
 
-  it("M2#9: the chunk and page budgets are 400, 400 and 4096", () => {
+  it("M2#9: the lease chunk and grant page budgets are 400 and 4096", () => {
     const source = readFileSync("src/served-session/session.ts", "utf-8");
     expect(source).toContain("const LEASE_UPSERT_CHUNK = 400;");
-    expect(source).toContain("const LINEAGE_PAGE_CHUNK = 400;");
     expect(source).toContain("const GRANT_PAGE_MAX = 4096;");
   });
 

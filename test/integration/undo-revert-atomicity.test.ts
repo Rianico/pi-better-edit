@@ -10,20 +10,14 @@ import {
 import { loadHashStore, type HashStore } from "../../src/hash-store";
 import { snapshotHashFor } from "../../src/snapshot-store";
 import { loadLeases, sessionKeyFor, type ServedLease } from "../../src/served-session/session";
+import { snapshotLineageRowsByPathHash } from "../support/lineage-fixture";
 
 const ORIGINAL = "first line\nsecond line\nthird line\n";
 const EDITED = "first line\nsecond line edited\nthird line\n";
 
 /** The `file_snapshots.snapshot_id` committed for `(path, snapshotHash)`, if any. */
 function lineageCount(store: HashStore, path: string, snapshotHash: string): number {
-  const row = store.db
-    .prepare(
-      "SELECT COUNT(*) AS n FROM line_lineage ll " +
-        "JOIN file_snapshots fs ON fs.snapshot_id = ll.snapshot_id " +
-        "WHERE fs.path = ? AND fs.snapshot_hash = ?",
-    )
-    .get(path, snapshotHash) as { n: number };
-  return row.n;
+  return snapshotLineageRowsByPathHash(store.db, path, snapshotHash).length;
 }
 
 function nextCounter(store: HashStore, path: string): number | undefined {
@@ -35,12 +29,6 @@ function nextCounter(store: HashStore, path: string): number | undefined {
 
 /** Evicts the pinned restored snapshot, seeding the retention miss the vacuum can produce. */
 function evictSnapshot(store: HashStore, path: string, snapshotHash: string): void {
-  store.db
-    .prepare(
-      "DELETE FROM line_lineage WHERE snapshot_id IN " +
-        "(SELECT snapshot_id FROM file_snapshots WHERE path = ? AND snapshot_hash = ?)",
-    )
-    .run(path, snapshotHash);
   store.db
     .prepare("DELETE FROM file_snapshots WHERE path = ? AND snapshot_hash = ?")
     .run(path, snapshotHash);

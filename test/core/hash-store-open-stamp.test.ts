@@ -34,6 +34,7 @@ import { splitLines } from "../../src/utils";
 import { initHasher } from "../../src/hashline/hasher";
 import { snapshotHashFor, upsertSnapshot } from "../../src/snapshot-store";
 import { getWritableTempRoot } from "../support/fixtures";
+import { fixtureLineageFromAnchors } from "../support/lineage-fixture";
 
 const STAMP_KEY = "store_stamp";
 const PRUNE_RUN_KEY = "served_prune_at";
@@ -130,7 +131,7 @@ function startTrace(): { stop: () => StatementTrace } {
     const flat = sql.replace(/\s+/g, " ").trim();
     execs.push(flat);
     if (/^BEGIN IMMEDIATE/i.test(flat)) beginImmediate += 1;
-    if (/^DELETE FROM (served_leases|file_snapshots|line_lineage)\b/i.test(flat)) sweepDeletes += 1;
+    if (/^DELETE FROM (served_leases|file_snapshots)\b/i.test(flat)) sweepDeletes += 1;
     if (/^PRAGMA user_version\s*=/i.test(flat)) headerStamps += 1;
     if (/^(BEGIN IMMEDIATE|COMMIT|DELETE|INSERT|UPDATE|ALTER TABLE|DROP TABLE)/i.test(flat)) {
       writes.push(flat.slice(0, 80));
@@ -175,15 +176,17 @@ function plantSnapshot(store: HashStore, path: string, content: string): void {
 }
 
 function plantForeignGenerationRow(db: DatabaseSync, path: string): void {
-  const row = db
-    .prepare(
-      "INSERT INTO file_snapshots (path, snapshot_hash, line_count, created_at, committed, anchor_generation) " +
-        "VALUES (?,?,?,?,1,?) RETURNING snapshot_id",
-    )
-    .get(path, `${CANON_VERSION}:999:foreign`, 3, Date.now(), 999) as { snapshot_id: number };
   db.prepare(
-    "INSERT INTO line_lineage (snapshot_id, line_number, line_id, canon_hash, anchor) VALUES (?,?,?,?,?)",
-  ).run(row.snapshot_id, 0, 987654, "deadbeefdeadbeef", "zzz1");
+    "INSERT INTO file_snapshots (path, snapshot_hash, line_count, created_at, committed, anchor_generation, lineage) " +
+      "VALUES (?,?,?,?,1,?,?)",
+  ).run(
+    path,
+    `${CANON_VERSION}:999:foreign`,
+    3,
+    Date.now(),
+    999,
+    fixtureLineageFromAnchors(["zzz1"]),
+  );
 }
 
 function countRows(db: DatabaseSync, sql: string, ...params: (string | number)[]): number {
@@ -275,7 +278,7 @@ describe("stamp-gated open (#87c)", () => {
       await loadHashStore();
       const firstTrace = first.stop();
       expect(firstTrace.beginImmediate).toBe(1);
-      expect(firstTrace.sweepDeletes).toBe(2);
+      expect(firstTrace.sweepDeletes).toBe(1);
       expect(schemaEnsureSites(firstTrace)).toBe(2);
       expectCurrentStamp();
 
@@ -318,7 +321,7 @@ describe("stamp-gated open (#87c)", () => {
         const reopened = await loadHashStore();
         const recorded = trace.stop();
         expect(recorded.beginImmediate).toBe(1);
-        expect(recorded.sweepDeletes).toBe(4);
+        expect(recorded.sweepDeletes).toBe(3);
         expect(schemaEnsureSites(recorded)).toBe(2);
         expect(
           countRows(
@@ -330,7 +333,7 @@ describe("stamp-gated open (#87c)", () => {
         expect(
           countRows(
             reopened.db,
-            "SELECT COUNT(*) AS n FROM line_lineage WHERE snapshot_id NOT IN (SELECT snapshot_id FROM file_snapshots)",
+            "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'line_lineage'",
           ),
         ).toBe(0);
         expectCurrentStamp();
@@ -526,7 +529,7 @@ describe("the stamp is the open's last step (#87d)", () => {
       await loadHashStore();
       const recorded = trace.stop();
       expect(recorded.beginImmediate).toBe(1);
-      expect(recorded.sweepDeletes).toBe(4);
+      expect(recorded.sweepDeletes).toBe(3);
       expectCurrentStamp();
     });
   });
@@ -573,7 +576,7 @@ describe("the stamp is the open's last step (#87d)", () => {
       const slowCounts = countsOf(slow);
       expect(slowCounts, `slow-path open: ${JSON.stringify(slowCounts)}`).toEqual({
         beginImmediate: 1,
-        sweepDeletes: 4,
+        sweepDeletes: 3,
         metaUpserts: 2,
         headerStamps: 1,
       });
@@ -685,8 +688,8 @@ describe("periodic served-mirror prune (#87c)", () => {
  * seven sibling tests in this file, each in its own shape.
  */
 describe("two sequential opens in one process (#87c)", () => {
-  const FIRST_OPEN_LEG = { beginImmediate: 1, sweepDeletes: 2, metaUpserts: 2, headerStamps: 1 };
-  const SLOW_LEG = { beginImmediate: 1, sweepDeletes: 4, metaUpserts: 2, headerStamps: 1 };
+  const FIRST_OPEN_LEG = { beginImmediate: 1, sweepDeletes: 1, metaUpserts: 2, headerStamps: 1 };
+  const SLOW_LEG = { beginImmediate: 1, sweepDeletes: 3, metaUpserts: 2, headerStamps: 1 };
   const FAST_LEG = { beginImmediate: 0, sweepDeletes: 0, metaUpserts: 0, headerStamps: 0 };
 
   it("runs slow then fast, then fast then slow, on one store in one process", async () => {

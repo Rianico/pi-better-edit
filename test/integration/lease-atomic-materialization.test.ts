@@ -11,6 +11,7 @@ import { loadHashStore, type HashStore } from "../../src/hash-store";
 import { snapshotHashFor } from "../../src/snapshot-store";
 import { HASH_LEN } from "../../src/hashline/hash-identity.js";
 import { loadLeases, sessionKeyFor, type ServedLease } from "../../src/served-session/session";
+import { snapshotLineageRowsByPathHash } from "../support/lineage-fixture";
 
 const ORIGINAL = "alpha\nbravo\ncharlie\n";
 const EDITED = "alpha\nbravo edited\ncharlie\n";
@@ -25,14 +26,7 @@ function snapshotExists(store: HashStore, path: string, content: string): boolea
 }
 
 function lineageCount(store: HashStore, path: string, content: string): number {
-  const row = store.db
-    .prepare(
-      "SELECT COUNT(*) AS n FROM line_lineage ll " +
-        "JOIN file_snapshots fs ON fs.snapshot_id = ll.snapshot_id " +
-        "WHERE fs.path = ? AND fs.snapshot_hash = ?",
-    )
-    .get(path, snapshotHashFor(content)) as { n: number };
-  return row.n;
+  return snapshotLineageRowsByPathHash(store.db, path, snapshotHashFor(content)).length;
 }
 
 function leasesForSnapshot(
@@ -175,12 +169,12 @@ describe("lease grant inside the materialization transaction (#116)", () => {
     });
   });
 
-  it("lineage failure leaves no leases without their lineage", async () => {
+  it("packed lineage payload failure leaves no leases without their lineage", async () => {
     await withTempFile("lease_lineage_atomic.txt", ORIGINAL, async ({ cwd, path }) => {
       const { ctx, readTool } = setupIntegrationTest(cwd);
       const store = await loadHashStore();
       store.db.exec(
-        "CREATE TRIGGER lease_lineage_atomic_fail BEFORE INSERT ON line_lineage " +
+        "CREATE TRIGGER lease_lineage_atomic_fail BEFORE INSERT ON file_snapshots " +
           "BEGIN SELECT RAISE(ABORT, 'induced lineage failure'); END",
       );
       try {

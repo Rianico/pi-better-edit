@@ -20,6 +20,7 @@ import { reportDiagnostic } from "./diagnostics.js";
 
 import { reportInfo } from "./diagnostics.js";
 import { migrateLegacyState } from "./state-migration.js";
+import { migrateLineageToPackedColumns } from "./snapshot-lineage.js";
 
 import { stateRoot } from "./config-dir.js";
 export { STORE_CONFIG_DIR_ENV_VAR, configDirOverride, stateRoot } from "./config-dir.js";
@@ -164,8 +165,6 @@ const MIGRATION_COLUMNS = {
     pre_image_mixed: "INTEGER",
     session_id: "TEXT",
   },
-  // Ref: docs/spec/content-addressed-line-identity-mvcc.md (#344): nullable, so a legacy row reads as no raw evidence and fails closed.
-  line_lineage: { raw_hash: "TEXT" },
   served_session_meta: {
     outline_folds: "TEXT",
     hashes: "TEXT",
@@ -328,9 +327,6 @@ export const FOREIGN_GENERATION_SNAPSHOT_SQL = `anchor_generation != ${ANCHOR_GE
 /** `served_leases` rows whose served snapshot hash carries a foreign anchor generation. */
 export const FOREIGN_GENERATION_LEASE_SQL = `served_snapshot_hash NOT LIKE '${FOREIGN_LEASE_LIKE}'`;
 
-/** `line_lineage` rows naming a snapshot that no longer exists. */
-export const ORPHAN_LINEAGE_SQL = `snapshot_id NOT IN (SELECT snapshot_id FROM file_snapshots)`;
-
 /**
  * `served_leases` rows naming no surviving COMMITTED snapshot for their own path. The grant lookup
  * is path-scoped (`path = ? AND snapshot_hash = ? AND committed = 1`), so a lease naming a hash that
@@ -395,6 +391,7 @@ export function ensureSnapshotTables(db: DatabaseSync): void {
       "line_count INTEGER NOT NULL, " +
       "created_at INTEGER NOT NULL, " +
       "committed INTEGER NOT NULL DEFAULT 1, " +
+      "lineage BLOB, " +
       "UNIQUE (path, snapshot_hash)" +
       ")",
   );
@@ -405,27 +402,11 @@ export function ensureSnapshotTables(db: DatabaseSync): void {
       "next_id INTEGER NOT NULL" +
       ")",
   );
-  db.exec(
-    "CREATE TABLE IF NOT EXISTS line_lineage (" +
-      "snapshot_id INTEGER NOT NULL, " +
-      "line_number INTEGER NOT NULL, " +
-      "line_id INTEGER NOT NULL, " +
-      "canon_hash TEXT NOT NULL, " +
-      "anchor TEXT NOT NULL, " +
-      "raw_hash TEXT, " +
-      "PRIMARY KEY (snapshot_id, line_number), " +
-      "FOREIGN KEY (snapshot_id) REFERENCES file_snapshots(snapshot_id) ON DELETE CASCADE" +
-      ")",
-  );
-  db.exec(
-    "CREATE UNIQUE INDEX IF NOT EXISTS idx_lineage_snapshot_line_id " +
-      "ON line_lineage (snapshot_id, line_id)",
-  );
+  // Ref: https://github.com/Rianico/pi-better-edit/issues/420
+  migrateLineageToPackedColumns(db);
   renameGenerationColumn(db, "file_snapshots");
   // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md
   addColumnIfMissing(db, "file_snapshots", "stat_key");
-  // Ref: docs/spec/content-addressed-line-identity-mvcc.md (#344): nullable so legacy rows survive the ALTER as NULL.
-  addColumnIfMissing(db, "line_lineage", "raw_hash");
   db.exec("CREATE INDEX IF NOT EXISTS idx_snapshots_path_stat ON file_snapshots (path, stat_key)");
   if (sweepSettledByOpen(db) || storeStampMatches(db)) return;
 
@@ -449,8 +430,6 @@ export function ensureSnapshotTables(db: DatabaseSync): void {
     }
     // pi-lens-ignore: sql-injection -- the WHERE fragment is a module-level constant built from literals; no external input
     db.exec(`DELETE FROM file_snapshots WHERE ${FOREIGN_GENERATION_SNAPSHOT_SQL}`);
-    // pi-lens-ignore: sql-injection -- the WHERE fragment is a module-level constant built from literals; no external input
-    db.exec(`DELETE FROM line_lineage WHERE ${ORPHAN_LINEAGE_SQL}`);
     if (hasLeases) {
       // pi-lens-ignore: sql-injection -- the WHERE fragment is a module-level constant built from literals; no external input
       db.exec(`DELETE FROM served_leases WHERE ${DANGLING_LEASE_SQL}`);
