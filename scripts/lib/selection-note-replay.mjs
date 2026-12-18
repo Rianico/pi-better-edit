@@ -87,16 +87,17 @@ class CorpusError extends Error {}
  * bracket are part of the anchor, not of the label, and the label matches are greedy so a name
  * containing a comma or a parenthesis still parses.
  */
-const SHIPPED_CLAUSE = /(?:; | · )(in|starts in) (.*) \((?:span |L)(\d+)(?:-(\d+))?\)\)?\]$/;
-const LEGACY_CLAUSE = /; in (.*), lines (\d+)-(\d+)\)?\]$/;
+const SHIPPED_CLAUSE =
+  /(?:; | · )(in|starts in) ([^[\]\r\n]{1,200}) \((?:span |L)(\d{1,9})(?:-(\d{1,9}))?\)\)?\]$/;
+const LEGACY_CLAUSE = /; in ([^[\]\r\n]{1,200}), lines (\d{1,9})-(\d{1,9})\)?\]$/;
 /** A page header's body: legacy or compact range, or a whole-file count. */
 const PAGE_LEGACY_RANGE = / \((?:verbatim, )?lines (\d+)-(\d+) of (\d+) total/;
 const PAGE_COMPACT_RANGE = / \((?:(?:verbatim|outline), )?L(\d+)(?:-(\d+))? of (\d+)/;
 const PAGE_LEGACY_TOTAL = / \((?:verbatim, )?(\d+) lines total/;
 const PAGE_COMPACT_TOTAL = / \((?:(?:verbatim|outline), )?(\d+) lines(?=[;)])/;
 /** A multi-window section header names its own range; legacy sections also named the total. */
-const SECTION_LEGACY = /^\[Lines (\d+)-(\d+) of (\d+) total/;
-const SECTION_COMPACT = /^\[L(\d+)(?:-(\d+))?(?=[ ·;\]])/;
+const SECTION_LEGACY = /^\[Lines (\d+)-(\d+) of (\d+) total(?:; [^[\]]{1,200})?\]$/;
+const SECTION_COMPACT = /^\[L(\d+)(?:-(\d+))?(?: · [^[\]]{1,200})?\]$/;
 /** The default corpus: pi's session directory under the agent root. */
 export function sessionsRoot(env = process.env, home = homedir()) {
   const agentDir = env.PI_CODING_AGENT_DIR?.trim() || join(home, ".pi", "agent");
@@ -311,30 +312,39 @@ function sourceOfLabel(label) {
 function notesInPage(text) {
   const notes = [];
   let pageTotalLines;
+  let previousLine = "";
+  let previousWasPageHeader = false;
   for (const line of text.split("\n")) {
-    if (!line.startsWith("[") || !line.endsWith("]")) continue;
-    const page = pageRangeOf(line);
-    if (page !== undefined) {
-      if (page.totalLines !== undefined) pageTotalLines = page.totalLines;
-      const note = clauseOf(line);
-      if (note === undefined) continue;
-      notes.push({
-        note,
-        window: { start: page.start, end: page.end },
-        ...(page.totalLines === undefined ? {} : { totalLines: page.totalLines }),
-      });
-      continue;
+    const atBlockStart = previousLine === "" || previousWasPageHeader;
+    let currentIsPageHeader = false;
+    if (atBlockStart && line.startsWith("[") && line.endsWith("]")) {
+      const page = pageRangeOf(line);
+      if (page !== undefined) {
+        currentIsPageHeader = true;
+        if (page.totalLines !== undefined) pageTotalLines = page.totalLines;
+        const note = clauseOf(line);
+        if (note !== undefined) {
+          notes.push({
+            note,
+            window: { start: page.start, end: page.end },
+            ...(page.totalLines === undefined ? {} : { totalLines: page.totalLines }),
+          });
+        }
+      } else {
+        const section = sectionRangeOf(line);
+        const note = section === undefined ? undefined : clauseOf(line);
+        if (section !== undefined && note !== undefined) {
+          const totalLines = section.totalLines ?? pageTotalLines;
+          notes.push({
+            note,
+            window: { start: section.start, end: section.end },
+            ...(totalLines === undefined ? {} : { totalLines }),
+          });
+        }
+      }
     }
-    const section = sectionRangeOf(line);
-    if (section === undefined) continue;
-    const note = clauseOf(line);
-    if (note === undefined) continue;
-    const totalLines = section.totalLines ?? pageTotalLines;
-    notes.push({
-      note,
-      window: { start: section.start, end: section.end },
-      ...(totalLines === undefined ? {} : { totalLines }),
-    });
+    previousLine = line;
+    previousWasPageHeader = currentIsPageHeader;
   }
   return notes;
 }

@@ -158,7 +158,7 @@ describe("fmtReadPreview — windows", () => {
     );
     expect(result.text).toContain("[L1-2]");
     expect(result.text).toContain("[L5]");
-    expect(result.text).not.toContain("[Lines 5-6");
+    expect(result.text).not.toContain("[L5-6]");
     expect(result.served.map((row) => row.position)).toEqual([0, 1, 4]);
   });
 

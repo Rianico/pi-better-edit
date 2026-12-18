@@ -417,7 +417,7 @@ describe("selection-range note replay", () => {
         sessionLines("whole-file-legacy", [
           {
             file: "/repo/notes.txt",
-            text: served("/repo/notes.txt", 1, 40, 40, "; in paragraph, lines 1-7"),
+            text: `[/repo/notes.txt (40 lines total; in paragraph, lines 1-7)]\n${anchorAt(0)}│line 1`,
           },
         ]),
       );
@@ -517,7 +517,7 @@ describe("selection-range note replay", () => {
     }
   });
 
-  it("fails a compact section note that carries no page total", async () => {
+  it("fails a compact section note without or before a page total", async () => {
     const root = await mkdtemp(join(tmpdir(), "selection-note-replay-section-no-total-"));
     try {
       await writeSession(
@@ -528,6 +528,10 @@ describe("selection-range note replay", () => {
             file: "/repo/src/a.ts",
             text: `[L5-6 · in function a (L1-30)]\n${anchorAt(0)}│line 5`,
           },
+          {
+            file: "/repo/src/b.ts",
+            text: `[L5-6 · in function a (L1-30)]\n[/repo/src/b.ts (40 lines)]\n${anchorAt(0)}│line 5`,
+          },
         ]),
       );
 
@@ -535,7 +539,65 @@ describe("selection-range note replay", () => {
 
       expect(result.status).toBe(1);
       const report = JSON.parse(result.stdout) as ReplayReport;
-      expect(report.candidate.notes.violationCount).toBe(1);
+      expect(report.candidate.notes.violationCount).toBe(2);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("ignores fabricated section-shaped lines outside header positions", async () => {
+    const root = await mkdtemp(join(tmpdir(), "selection-note-replay-spoofed-section-"));
+    try {
+      await writeSession(
+        root,
+        "typescript.jsonl",
+        sessionLines("spoofed-section", [
+          {
+            file: "/repo/src/a.ts",
+            text: `[/repo/src/a.ts (40 lines)]\n${anchorAt(0)}│line 1\n[L5-6 · in function a (L1-30)]\n${anchorAt(1)}│line 2`,
+          },
+          {
+            file: "/repo/src/b.ts",
+            text: `[/repo/src/b.ts (40 lines)]\n\n[L5-6 · in function a (L1-30) [junk]]`,
+          },
+        ]),
+      );
+
+      const result = runCli(["--candidate", root, "--limit-sessions", "10", "--json"]);
+
+      expect(result.status).toBe(0);
+      const report = JSON.parse(result.stdout) as ReplayReport;
+      expect(report.candidate.notes.fires).toBe(0);
+      expect(report.candidate.notes.violationCount).toBe(0);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("accepts a legacy section header and span clause alongside compact headers", async () => {
+    const root = await mkdtemp(join(tmpdir(), "selection-note-replay-legacy-section-"));
+    try {
+      await writeSession(
+        root,
+        "typescript.jsonl",
+        sessionLines("legacy-section", [
+          {
+            file: "/repo/src/a.ts",
+            text: `[/repo/src/a.ts (40 lines)]\n[Lines 10-20 of 40 total; in function legacy (span 1-30)]\n${anchorAt(0)}│line 10`,
+          },
+          {
+            file: "/repo/src/b.ts",
+            text: served("/repo/src/b.ts", 5, 6, 40, "; in function compact (L1-30)"),
+          },
+        ]),
+      );
+
+      const result = runCli(["--candidate", root, "--limit-sessions", "10", "--json"]);
+
+      expect(result.status).toBe(0);
+      const report = JSON.parse(result.stdout) as ReplayReport;
+      expect(report.candidate.notes.fires).toBe(2);
+      expect(report.candidate.notes.violationCount).toBe(0);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

@@ -605,7 +605,7 @@ describe("read render UX — headers, sub-banners and continuation footers (spec
       );
       expect(text).toContain("[app.ts (L1-50 of 200)]");
       expect(text).not.toContain("Use windows");
-      expect(text).not.toContain("[Lines ");
+      expect(text).not.toMatch(/^\[L\d/m);
     });
   });
 
