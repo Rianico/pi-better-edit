@@ -1,1 +1,1 @@
-Undo your last edit to the file at `path`, reverting it to its previous state. Use when an edit produced incorrect results (e.g., wrong content, duplicated lines, broken syntax). Each session has its own undo entry, and this call reads only yours. If the file changed after your edit, the call refuses with `[E_UNDO_STALE]` and nothing is written. The entry is kept.
+Undo your session's last `edit` to `path`. Refuses with `[E_UNDO_STALE]` if the file changed since your edit.

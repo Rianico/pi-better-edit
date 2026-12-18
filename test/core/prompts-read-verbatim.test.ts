@@ -2,41 +2,23 @@ import { describe, expect, it } from "vitest";
 import { loadGuide, loadP } from "../../src/prompts";
 
 describe("read prompts serve mode: verbatim", () => {
-  it("loads the new read.md description with the mode choice", () => {
+  it("loads the lean read.md description with the mode choice", () => {
     const description = loadP("../prompts/read.md");
     expect(description).toContain('mode: "verbatim"');
     expect(description).toContain('mode: "outline"');
     expect(description).toContain("HASH│content");
     expect(description).not.toContain("{{");
     expect(description).not.toContain("shares the 238,328-line");
-    expect(description).toContain("is not capped");
   });
 
-  it("loads six read guidelines including the outline workflow, verbatim, and image bullets", () => {
+  it("keeps read-guidelines.md pruned to zero redundant prose", () => {
     const guidelines = loadGuide("../prompts/read-guidelines.md");
-    expect(guidelines).toHaveLength(6);
-    expect(guidelines.some((guideline) => guideline.includes("never served"))).toBe(true);
-    expect(guidelines.some((guideline) => guideline.includes('mode: "verbatim"'))).toBe(true);
-    expect(guidelines.some((guideline) => guideline.includes('mode: "outline"'))).toBe(true);
-    expect(guidelines.some((guideline) => guideline.includes("above about 200 lines"))).toBe(true);
-    expect(guidelines.some((guideline) => guideline.includes("start with"))).toBe(true);
-    expect(guidelines.some((guideline) => guideline.includes("do not read the body"))).toBe(true);
-    expect(
-      guidelines.some((guideline) => guideline.includes("edit from the anchor directly")),
-    ).toBe(true);
-    expect(guidelines.some((guideline) => guideline.includes("read only the window"))).toBe(true);
-    expect(guidelines.some((guideline) => guideline.includes("Do not read the whole file"))).toBe(
-      true,
-    );
-    expect(guidelines.some((guideline) => guideline.includes("image attachment"))).toBe(true);
-    expect(guidelines.some((guideline) => guideline.includes("widened"))).toBe(false);
-    expect(guidelines.some((guideline) => guideline.includes("re-read"))).toBe(false);
+    expect(guidelines).toEqual([]);
   });
 
-  it("loads the snippet with the mode choice", () => {
+  it("loads the lean snippet with HASH│content and mode", () => {
     const snippet = loadP("../prompts/read-snippet.md");
-    expect(snippet).toContain('mode: "verbatim"');
-    expect(snippet).toContain('mode: "outline"');
+    expect(snippet).toContain("mode?");
     expect(snippet).toContain("HASH│content");
   });
 });

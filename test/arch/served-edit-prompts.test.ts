@@ -95,7 +95,7 @@ async function setupPartialFiveLine(cwd: string) {
 describe("served edit prompts name the emitted shapes (T3 #328)", () => {
   const guidelines = EDIT_GUIDELINES.join("\n");
 
-  it("names the fresh-read heading the range family renders", () => {
+  it("emits the fresh-read heading on range staleness without bloating EDIT_DESCRIPTION", () => {
     const rejection = new DomainError("E_STALE_RANGE", {
       headline: "line 2 in s.txt no longer resolves to the line identity it was served with.",
       servedRows: [{ position: 1, hash: "cD4y" }],
@@ -103,11 +103,10 @@ describe("served edit prompts name the emitted shapes (T3 #328)", () => {
       cause: "served-range staleness",
     });
     expect(rejection.message).toContain("Current range (fresh read):");
-    expect(guidelines).toContain("Current range (fresh read):");
     expect(EDIT_DESCRIPTION).not.toContain("Current range (fresh read):");
   });
 
-  it("names the Current range heading the anchor tier renders", () => {
+  it("emits the Current range heading on anchor staleness without bloating EDIT_DESCRIPTION", () => {
     const rejection = new DomainError("E_STALE_ANCHOR", {
       headline: "anchor gone",
       servedRows: [{ position: 0, hash: "abcd" }],
@@ -116,11 +115,10 @@ describe("served edit prompts name the emitted shapes (T3 #328)", () => {
     });
     expect(rejection.message).toContain("Current range:");
     expect(rejection.message).not.toContain("fresh read");
-    expect(guidelines).toContain("Current range:");
     expect(EDIT_DESCRIPTION).not.toContain("Current range:");
   });
 
-  it("describes the batch bullet as a code token with the line it opens", () => {
+  it("emits the batch bullet format and never pairs [MODEL] with [E_*] in prompts", () => {
     const inner = new DomainError("E_STALE_ANCHOR", {
       headline: "anchor gone",
       servedRows: [{ position: 0, hash: "abcd" }],
@@ -133,18 +131,11 @@ describe("served edit prompts name the emitted shapes (T3 #328)", () => {
       path: "s.txt",
     });
     expect(rejection.message).toMatch(/- edit\[1\] \(s\.txt\) \[E_STALE_ANCHOR\]:/);
-    expect(EDIT_DESCRIPTION).toContain(
-      "An `[E_*]` token and the line it opens are your retry instruction",
-    );
     expect(EDIT_DESCRIPTION).not.toMatch(/\[MODEL\][^\n]*\[E_\*\]/);
     expect(guidelines).not.toMatch(/\[MODEL\][^\n]*\[E_\*\]/);
-    expect(guidelines).toContain("retry instruction or a rejection");
-    expect(guidelines).toContain(
-      "in a batch, the verdict line names the audience and `K of N`, and each `- edit[i] (path) [E_*]:` bullet opens that item's instruction.",
-    );
   });
 
-  it("states that [USER] lines appear in content and are informational, not refusals", () => {
+  it("emits [USER] [W_NOOP] warning lines in content", () => {
     const warning = formatWarning("W_NOOP", {
       ref: "edit[1] (s.txt)",
       removeFrom: "abcd",
@@ -159,16 +150,10 @@ describe("served edit prompts name the emitted shapes (T3 #328)", () => {
       warnings: [warning],
     });
     expect(text).toContain("[USER] [W_NOOP]");
-    expect(EDIT_DESCRIPTION).toContain("[USER]");
-    expect(EDIT_DESCRIPTION).toContain("informational, not refusals");
-    expect(guidelines).toContain("[USER]");
-    expect(guidelines).toContain("not a refusal");
   });
 
-  it("lets the guideline own the lease rule the description deleted (Finding 1)", () => {
+  it("keeps lease-grant internals out of EDIT_DESCRIPTION", () => {
     expect(EDIT_DESCRIPTION).not.toContain("recorded as served");
-    expect(guidelines).toContain("recorded as served when shown");
-    expect(guidelines).toContain("shows no rows grants none");
   });
 
   it("leases the anchors a fresh-read rejection serves, through the tool seam", async () => {
@@ -204,8 +189,6 @@ describe("served edit prompts name the emitted shapes (T3 #328)", () => {
         (lease) => lease.anchor,
       );
       for (const row of servedRows) expect(leases).toContain(row.hash);
-      expect(guidelines).toContain("Current range (fresh read):");
-      expect(guidelines).toContain("recorded as served when shown");
       expect(EDIT_DESCRIPTION).not.toContain("Current range (fresh read):");
     });
   });
@@ -341,7 +324,6 @@ describe("served edit prompts name the emitted shapes (T3 #328)", () => {
       const leases = loadLeases(store, TEST_SESSION_ID, absPath).map((lease) => lease.anchor);
       expect(leases).toEqual(before);
       expect(leases).not.toContain(h2);
-      expect(guidelines).toContain("a rejection that shows no rows grants none");
       expect(EDIT_DESCRIPTION).not.toContain("recorded as served");
     });
   });

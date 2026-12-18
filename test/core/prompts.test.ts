@@ -32,20 +32,20 @@ describe("loadP", () => {
 
 describe("loadGuide", () => {
   it("loads guidelines as array", () => {
-    const guidelines = loadGuide("../prompts/read-guidelines.md");
+    const guidelines = loadGuide("../prompts/edit-guidelines.md");
     expect(Array.isArray(guidelines)).toBe(true);
     expect(guidelines.length).toBeGreaterThan(0);
   });
 
   it("filters lines starting with dash", () => {
-    const guidelines = loadGuide("../prompts/read-guidelines.md");
+    const guidelines = loadGuide("../prompts/edit-guidelines.md");
     for (const guideline of guidelines) {
       expect(guideline).not.toMatch(/^- /);
     }
   });
 
   it("returns non-empty strings", () => {
-    const guidelines = loadGuide("../prompts/read-guidelines.md");
+    const guidelines = loadGuide("../prompts/edit-guidelines.md");
     for (const guideline of guidelines) {
       expect(guideline.length).toBeGreaterThan(0);
     }

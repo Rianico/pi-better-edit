@@ -311,7 +311,7 @@ function assertPromptAssets(code, artifactPath, packageRoot, packed) {
         `prompt asset ${ref} resolves to ${packedRelative}, which the packed file set does not contain`,
       );
     }
-    if (readFileSync(resolved, "utf8").trim().length === 0) {
+    if (readFileSync(resolved, "utf8").trim().length === 0 && !/-guidelines\.md$/.test(ref)) {
       fail(`prompt asset ${ref} is empty`);
     }
   }

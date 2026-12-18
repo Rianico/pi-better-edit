@@ -1,5 +1,0 @@
-- undo_last_edit: reverts your most recent `edit` to the file at `path`, and every item of its `edits`. The exception is an edit that was a foreign `cut`: undo then restores the source file too. Its scope is one session. Your entry covers only your own edit, so your undo never reverts another session's edit. The file must still hold the bytes your edit wrote.
-- undo_last_edit: another session's edit or `write`, a formatter, or any out-of-band write changes the bytes your entry recorded. The undo refuses with `[E_UNDO_STALE]`: nothing is written, and your entry is kept. A byte-identical rewrite is not a change.
-- undo_last_edit: a conflict is terminal for that entry. Do not retry the same undo after a read. Read the file, then issue a new edit.
-- undo_last_edit: your own `write` to the file clears your entry, and your next `edit` replaces it. A peer session's `write` or `edit` leaves your entry in place, and so does a read or a bash view.
-- undo_last_edit: an edit is bad when its post-edit diff shows `-HASH│` rows for lines you meant to keep. Examples are a closing brace, an import, or a declaration.
