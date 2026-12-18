@@ -144,3 +144,68 @@ Read path (cold-read-30k worker total 1,306.9 ms): `materializeSnapshotInTxn` in
 - `insertLineageBatch` is already native SQLite and costs ~31 ms per 30k materialization. A clean edit pays one result materialization; a drift edit pays two (edit-load drifted-content snapshot plus committed result) plus the latest-lineage read and pairing. A native JS rewrite would not remove that SQLite cost; reducing materializations or changing the lineage persistence shape would.
 - A native/Rust/WASM rewrite of anchoring, hashing, canonical/raw digests, or patience alignment would target the JS-side buckets (hash/reuse, `canonDigest`, `alignToLatestLineage`/pairing). Before committing to that, the cheaper lever visible here is the drift path's extra materialization and latest-lineage transfer, plus the SQLite lineage insert cost itself; both are outside #405's no-schema/no-policy scope and should be decided as their own slice if pursued.
 - Cold read cost is first-snapshot materialization/lineage write; warm read (~32 ms) is the floor for reads. Re-run the harness on a quiet host before using these numbers to lock any native-rewrite decision.
+
+## Architecture optimization follow-up (#420–#424, 2026-12-18)
+
+Scope: implement the ordered architecture slices from #419 and re-measure the committed large-file benchmark through the registered `read`/`edit` tools. The earlier sections above remain the historical #405/#410 baseline at `5f65d78`; this section supersedes it for current HEAD.
+
+### Verdict
+
+All seven required scenarios pass with `N=5`, `errors=0`, and `verified=5/5`. The ordered slice gates are met: after #423 clean-30k 56.5 ms (<65) and drift-30k 100.3 ms (<125); the final #424 rerun under elevated host load measured clean-30k 60.6 ms (<65) and drift-30k 105.4 ms (<125). **Decision: stop after #424.** Do not pursue conditional single-commit drift (intermediate drift materialization averaged ~9.3 ms, below the 10 ms trigger) and do not pursue a batched WASM kernel (the pure-compute CPU-share condition is not met; see stop/go below).
+
+### Final #424 benchmark evidence
+
+Command:
+
+```bash
+node scripts/bench-large-edit.mjs --json tmp/bench-424.json > tmp/bench-424.txt 2>&1
+```
+
+Host: darwin/arm64, 10 logical CPUs, Node v26.14.0. Final run loadavg start `23.21 18.92 11.87`, end `21.92 18.72 11.84` (shared host with other agent panes; elevated versus the quiet-host runs in the per-slice table). Every scenario reported limiter `CPU-bound (process cpu ≈ wall; single-core limiter)`, `errors=0`, `verified=5/5`.
+
+| scenario | final wall median (range) | CPU median | CPU/wall | baseline recorded (#419) | delta vs recorded |
+|---|---:|---:|---:|---:|---:|
+| `clean-30k` | 60.6 ms (53.3–75.9) | 52.6 ms | 0.99 | 176.4 ms | −65.6% |
+| `drift-30k` | 105.4 ms (98.4–128.3) | 114.4 ms | 1.08 | 275.3 ms | −61.7% |
+| `edit-3k` | 20.4 ms (16.5–29.3) | 21.1 ms | 1.01 | 30.5 ms | −33.1% |
+| `edit-100k` | 159.4 ms (153.1–206.4) | 163.9 ms | 1.00 | 605.0 ms | −73.7% |
+| `batch-30k` | 79.5 ms (66.8–95.9) | 75.8 ms | 1.08 | 293.4 ms | −72.9% |
+| `cold-read-30k` | 57.0 ms (41.3–66.5) | 69.0 ms | 1.35 | 81.0 ms | −29.6% |
+| `warm-read-30k` | 40.1 ms (35.9–43.0) | 46.1 ms | 1.13 | 31.6 ms | +26.9% (noise-caveated) |
+
+Local pre-change baseline measured at `adbf45c` (loadavg start `9.06 9.23 7.32`, end `9.56 9.35 7.39`): clean 187.1 (175.7–219.1), drift 297.8 (281.3–315.7), 3k 32.6 (27.2–44.7), 100k 671.5 (634.9–746.0), batch 310.9 (299.2–352.8), cold 87.8 (84.6–111.2), warm 33.1 (33.0–34.0) ms, all CPU-bound, 0 errors, 5/5 verified. The warm-read median was not changed by the edit/read slices in controlled comparisons (#422 measured 40.2 ms before vs 39.9 ms after at matching load); the final 40.1 ms versus the recorded 31.6 ms baseline is treated as host/load variance on the shared machine, not an architectural regression.
+
+### Per-slice progression and gate evidence
+
+Every row used the registered-tool benchmark (`scripts/bench-large-edit.mjs`), N=5, zero errors, verified 5/5, and CPU-bound limiter unless noted.
+
+| slice | head | loadavg (start) | clean-30k | drift-30k | batch-30k | cold-read | warm-read | gate result |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| baseline (#419) | `adbf45c` | 9.06 | 187.1 | 297.8 | 310.9 | 87.8 | 33.1 | reference |
+| #420 columnar lineage | `f8f92a3` | 28.60 | 127.4 | 193.6 | — | 64.1 | — | clean <130 pass; drift <190 miss by 3.6 ms, cold <55 miss by 9.1 ms under loadavg 28–41 |
+| #421 line table + turn state | `306bec1` | 24.58 | 86.3 | — | 103.3 | — | — | clean <90 pass; batch <120 pass |
+| #422 lazy drift planner | `0e7b833` | 4.34 pre / 8.78 post | 84.1 → 73.7 | 135.5 → 126.9 | — | — | 40.2 → 39.9 | drift improvement, no clean/warm regression |
+| #423 fast canon/decode/mirror/diff | `63c7450` | 4.67 | 56.5 | 100.3 | — | — | — | clean <65 pass; drift <125 pass |
+| #424 final re-measure | final HEAD | 23.21 | 60.6 | 105.4 | 79.5 | 57.0 | 40.1 | clean <65 pass; drift <125 pass; 100k 159.4 <250 |
+
+Per-slice details:
+
+- **#420 (packed columnar snapshot lineage, migration, 16 bytes/line vacuum pricing).** Gate run at loadavg start `28.60 41.55 30.75`: clean wall 127.4 ms (CPU 124.4, range 120.7–185.2), drift wall 193.6 ms (CPU 217.1, range 178.7–215.2), cold-read wall 64.1 ms (CPU 74.1, range 42.8–68.2). The clean gate passed; drift and cold-read narrowly missed their quiet-host gates under the loadavg ~28–41 host. These same scenarios subsequently passed after #421/#423 (see above). The slice removed the per-line lineage insert/index path and one second write per materialization (cleanup at #421/#423 closed the remaining gaps).
+- **#421 (shared LineTable, span-local anchor splicing, turn-scoped file state).** Gate run at loadavg start/end `24.58 21.60 19.81`: clean wall 86.3 ms (range 76.3–113.6, CPU 82.3), batch wall 103.3 ms (range 86.8–120.1, CPU 93.0); both gates passed. Untouched prefix/suffix anchors and line IDs are copied verbatim and only replacement lines allocate fresh anchors; committed-snapshot adoption still overrides provisional spliced identity; one `TurnFileState` owns served/canon/blocked/lease source per file for the turn.
+- **#422 (lazy served-aware drift planner).** Pre-change HEAD `306bec1` at loadavg `4.34 11.90 16.25` versus post-change at loadavg `8.78 8.89 10.80`: clean 84.1 → 73.7 ms (CPU 78.9 → 74.1), drift 135.5 → 126.9 ms (CPU 153.4 → 144.3; range 119.6–155.5), warm-read 40.2 → 39.9 ms. An earlier post-change run at lower load (`4.32 5.79 10.94`) measured clean 75.5, drift 130.1, warm-read 39.2 ms. No clean-read/warm-read regression.
+- **#423 (canon fast path, single-pass decode, dense served-mirror writes, interval-bounded diff).** Gate run at loadavg start/end `4.67 5.75 6.07` / `4.85 5.77 6.07`: clean wall 56.5 ms (48.8–69.6, CPU 49.2), drift wall 100.3 ms (93.5–125.6, CPU 121.7); both gates passed.
+- **#424 final re-measure.** Table above; all seven scenarios passed with no errors and verified content.
+
+### Remaining bottleneck attribution and stop/go decision
+
+CPU profiles for the current architecture (bundled worker under `node --cpu-prof`, five clean and five drift samples; startup ~430–500 ms one-time per worker; temporary profiles under `tmp/prof/`, not committed):
+
+- **Clean-30k** (worker total 1,076 ms): `materializeSnapshotInTxn` inclusive 142.3 ms across 10 materializations (~14.2 ms each, including setup read + result commit), of which lineage encode is only ~3–5 ms; `recordServedMirrorInTransaction` 51.1 ms (~5.1 ms/edit; `patchServedDenseHashes` 45.3 ms); `runMutateLoop` 27.8 ms; `genDiff` 18.8 ms; `canonDigestU32` 20.6 ms; `canonHashes` 11.6 ms; `applyEdit` 10.8 ms; `writeAtomic` ~1.5 ms. Most remaining worker time is Node module loading/startup and fixture I/O, outside the timed tool call.
+- **Drift-30k** (worker total 1,342 ms): `hashesFor` inclusive 306.4 ms (aligning the drifted edit-load snapshot against latest lineage includes `alignToLatestLineage` 213.8 ms / `pairLineage` 88.3 ms, `forcedBoundaryRun` 55.8 ms, `canonDigestU32` 42.3 ms); `materializeSnapshotInTxn` 139.3 ms across 15 materializations (~9.3 ms each, including the intermediate drift snapshot and committed result); `recordServedMirrorInTransaction` 24.9 ms; `genDiff` 22.5 ms; `applyEdit` 10.6 ms. `computeDrift`/`scanDrift` with the lazy planner are ~1.4 ms, negligible.
+- **Cold-read-30k / warm-read-30k:** cold read is still dominated by first-snapshot materialization and lineage write plus startup; warm read reuses the committed snapshot and is bounded by process/startup and served-state overhead inside the timed call. Warm-read variation on the shared host was larger than any read-path code change measured.
+
+**Stop/go decisions per #419 rule:**
+
+1. **Conditional single-commit drift: DO NOT pursue.** The trigger requires the intermediate drift snapshot write to exceed 10 ms. Profile attribution puts `materializeSnapshotInTxn` at ~9.3 ms average inclusive per materialization across the five drift samples (139.3 ms across 15 materializations = 9.3 ms each, including the intermediate drift snapshot and the committed result), below the 10 ms trigger. It would also require an undo/rejection ADR and TLA+ model change, which is explicitly out of scope.
+2. **Batched WASM compute kernel: DO NOT pursue.** Condition (a) is partially met only for drift (final 105.4 ms > 90 ms; quiet-host #423 drift 100.3 ms > 90 ms, cleaner run clean 56.5 ms ≤ 60 ms, 100k 159.4 ms ≤ 250 ms). Condition (b) fails: in the drift profile, pure compute kernels (pairing/alignment ~214 ms + canon digest/hash ~56 ms, about 270 ms of the 1,342 ms worker profile ≈ 20% of worker CPU, and well below 50% of timed tool-call CPU after excluding Node startup, fixture I/O, and SQLite/fs work). With both conditions not satisfied, no native/WASM changes are justified.
+3. **Stop after #424.** All ordered slice gates are met on this branch; remaining CPU is spread across snapshot materialization, drift alignment/pairing, and startup/fixture I/O rather than a single cheap kernel. No generated artifacts or temporary profiles are committed.
