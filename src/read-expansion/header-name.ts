@@ -7,7 +7,7 @@ export function sanitizeHeaderName(value: string): string {
   const collapsed = value
     .replace(/[[\]]/g, "")
     .replace(/\s+/g, " ")
-    .replace(/[\p{Cc}\u200E\u200F\u202A-\u202E\u2066-\u2069]/gu, "")
+    .replace(/[\p{Cc}\p{Cf}]/gu, "")
     .trim();
-  return collapsed.slice(0, HEADER_NAME_MAX).trim();
+  return Array.from(collapsed).slice(0, HEADER_NAME_MAX).join("").trim();
 }

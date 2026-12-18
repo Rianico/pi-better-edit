@@ -226,7 +226,7 @@ describe("outline row header grammar", () => {
   });
 
   it("sanitizes hostile symbol names and caps chain levels", () => {
-    const hostileName = `evil]\n[L1 · export function x\u0001\u202E${"a".repeat(200)}`;
+    const hostileName = `evil]\n[L1 · export function x\u0001\u061C\u200B\u202E${"a".repeat(200)}`;
     const hostile = row({
       name: hostileName,
       kind: "function",
@@ -241,7 +241,21 @@ describe("outline row header grammar", () => {
     expect(header).toBe(`[L10 · export function ${sanitized} (10-11)]`);
     expect(header).not.toContain("\n");
     expect(header).not.toContain("\u202E");
+    expect(header).not.toContain("\u061C");
+    expect(header).not.toContain("\u200B");
     expect(header.indexOf("[", 1)).toBe(-1);
+    const astral = formatOutlineRowHeader(
+      row({
+        name: "😀".repeat(70),
+        kind: "function",
+        line: 1,
+        startLine: 1,
+        endLine: 1,
+        chain: [level("😀".repeat(70), "function", 1, 1)],
+      }),
+    );
+    expect(astral).toBe(`[L1 · function ${"😀".repeat(60)}]`);
+    expect(astral.isWellFormed()).toBe(true);
 
     const deepChain = ["a", "b", "c", "d", "e"].map((name, index) =>
       level(name, "function", index + 1, index + 1),
@@ -274,6 +288,18 @@ describe("outline row header grammar", () => {
         }),
       ),
     ).toBe("[L5 · export re-export (5-7)]");
+    expect(
+      formatOutlineRowHeader(
+        row({
+          name: "lonely",
+          kind: "function",
+          line: 3,
+          startLine: 3,
+          endLine: 3,
+          chain: [],
+        }),
+      ),
+    ).toBe("[L3 · function]");
   });
 });
 

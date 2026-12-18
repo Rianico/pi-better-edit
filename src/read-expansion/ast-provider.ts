@@ -186,9 +186,11 @@ function isTypeScriptOutlineLanguage(language: string): boolean {
 }
 
 const TS_EXPORT_CLIMB_TYPES: ReadonlySet<string> = new Set([
-  ...TYPESCRIPT_DECORATION.wrapperTypes,
-  ...TYPESCRIPT_DECORATION.assignmentWrapperTypes,
-  ...TYPESCRIPT_DECORATION.assignmentNodeTypes,
+  "export_statement",
+  "ambient_declaration",
+  "lexical_declaration",
+  "variable_declaration",
+  "variable_declarator",
 ]);
 
 function isExportedTypeScriptNode(node: SyntaxNodeLike): boolean {
@@ -209,15 +211,24 @@ function isExportedOutlineNode(node: SyntaxNodeLike, language: string): boolean 
 
 function isReExportStatement(node: SyntaxNodeLike): boolean {
   if (node.type !== "export_statement") return false;
-  if ((node.text ?? "").trimStart().startsWith("export default")) return false;
   const named = node.namedChildren;
   if (!named.some((child) => child.type === "string")) return false;
-  return named.every(
-    (child) =>
-      child.type === "string" ||
-      child.type === "export_clause" ||
-      child.type === "namespace_export",
-  );
+  if (
+    !named.every(
+      (child) =>
+        child.type === "string" ||
+        child.type === "export_clause" ||
+        child.type === "namespace_export",
+    )
+  ) {
+    return false;
+  }
+  const normalized = (node.text ?? "").replace(/\s+/g, " ").trim();
+  if (/^export default\b/.test(normalized)) return false;
+  if (named.some((child) => child.type === "export_clause" || child.type === "namespace_export")) {
+    return true;
+  }
+  return normalized === "" || normalized.startsWith("export *");
 }
 function reExportNameCount(node: SyntaxNodeLike): number | undefined {
   const clause = node.namedChildren.find((child) => child.type === "export_clause");

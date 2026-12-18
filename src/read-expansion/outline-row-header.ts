@@ -25,7 +25,8 @@ function levelLabel(level: OutlineChainLevel): string {
  */
 export function formatOutlineRowDescription(symbol: OutlineSymbol): string {
   const levels = symbol.chain.slice(-HEADER_CHAIN_MAX_LEVELS);
-  const innermost = levels[levels.length - 1]!;
+  const innermost = levels.at(-1);
+  if (innermost === undefined) return outlineKindLabel(symbol.kind);
   const chain = levels.map(levelLabel).join(" > ");
   const start = innermost.startLine;
   const end = innermost.endLine;

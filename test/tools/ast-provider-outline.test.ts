@@ -712,6 +712,25 @@ export * as ns from "./z.js";
       ]);
     });
   });
+  it("excludes whitespace-variant default exports from re-export rows", async () => {
+    const source = `export default "x";
+export  default "y";
+export\tdefault "z";
+export\ndefault "w";
+`;
+    await withTempFile("app.ts", source, async ({ path }) => {
+      primeGrammarForTests(
+        "typescript",
+        gunzipSync(
+          readFileSync(join("test", "fixtures", "grammars", "tree-sitter-typescript.wasm.gz")),
+        ),
+      );
+      const provider = createAstSpanProvider({ readTextFile: reader(source) });
+      const rows = await provider.outline(path);
+      expect(rows.filter((row) => row.kind === "re-export")).toEqual([]);
+      expect(rows).toEqual([]);
+    });
+  });
   it("pins the Go declaration lines end to end", async () => {
     const source = `package shapes
 
