@@ -75,7 +75,7 @@ describe("read admission — JSON-stringified windows (#271)", () => {
           ctx,
         ),
       );
-      expect(text).toContain("(lines 2-3 of 12 total)");
+      expect(text).toContain("(L2-3 of 12)");
       expect(rowsOf(text)).toEqual(["line 2", "line 3"]);
     });
   });

@@ -302,8 +302,8 @@ describe("bash inert count tail rendering (#185)", () => {
       expect(result).toBeDefined();
       const text = result!.content[0]!.text;
       expect(text.startsWith("hi\n")).toBe(true);
-      expect(text).toContain("[Bash view: a.txt (2 lines total)]");
-      expect(text).toContain("[Bash view: b.txt (2 lines total)]");
+      expect(text).toContain("[Bash view: a.txt (2 lines)]");
+      expect(text).toContain("[Bash view: b.txt (2 lines)]");
       const rows = rowsOf(text);
       expect(rows.map((row) => row.split("\u2502").slice(1).join("\u2502"))).toEqual([
         "alpha",

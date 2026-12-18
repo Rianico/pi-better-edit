@@ -59,12 +59,16 @@ export function create(): number {
 }
 `;
 
+function outlineSymbol(name: string, kind: OutlineSymbol["kind"], line: number): OutlineSymbol {
+  const level = { name, kind, startLine: line, endLine: line, exported: false };
+  return { name, kind, line, startLine: line, endLine: line, exported: false, chain: [level] };
+}
 const SYMBOLS: readonly OutlineSymbol[] = [
-  { name: "VERSION", kind: "constant", line: 1 },
-  { name: "helper", kind: "function", line: 2 },
-  { name: "Rectangle", kind: "class", line: 5 },
-  { name: "area", kind: "method", line: 6 },
-  { name: "create", kind: "function", line: 10 },
+  outlineSymbol("VERSION", "constant", 1),
+  outlineSymbol("helper", "function", 2),
+  outlineSymbol("Rectangle", "class", 5),
+  outlineSymbol("area", "method", 6),
+  outlineSymbol("create", "function", 10),
 ];
 
 /** The outline's served rows keyed by rendered content, so each edit names declaration anchors. */

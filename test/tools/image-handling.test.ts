@@ -72,7 +72,7 @@ describe("read tool image delegation", () => {
       const text = getText(
         await readTool.execute("r1", { file: "hello.txt" }, undefined, undefined, ctx),
       );
-      expect(text).toContain("[hello.txt (1 lines total)]");
+      expect(text).toContain("[hello.txt (1 lines)]");
       expect(text).toMatch(/[A-Za-z0-9]{4}│hello/);
       const image = await readTool.execute("r2", { file: "pic.png" }, undefined, undefined, ctx);
       expect(imageBlocksOf(image)).toHaveLength(1);

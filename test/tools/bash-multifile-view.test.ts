@@ -135,9 +135,9 @@ describe("bash multi-file view fixtures (#183, ADR-0049 M7)", () => {
       const result = await bashResult(handlers.get("tool_result")!, command, ctx, observed);
       expect(result).toBeDefined();
       const text = result!.content[0]!.text;
-      expect(text).toContain("[Bash view: a.txt (2 lines total)]");
-      expect(text).toContain("[Bash view: b.txt (2 lines total)]");
-      expect(text.startsWith("[Bash view: a.txt (2 lines total)]")).toBe(true);
+      expect(text).toContain("[Bash view: a.txt (2 lines)]");
+      expect(text).toContain("[Bash view: b.txt (2 lines)]");
+      expect(text.startsWith("[Bash view: a.txt (2 lines)]")).toBe(true);
       const rows = rowsOf(text);
       expect(rows.map(rowContent)).toEqual(["a1", "a2", "b1", "b2"]);
 
@@ -184,7 +184,7 @@ describe("bash multi-file view fixtures (#183, ADR-0049 M7)", () => {
       const result = await bashResult(handlers.get("tool_result")!, command, ctx, observed);
       expect(result).toBeDefined();
       const text = result!.content[0]!.text;
-      expect(text).toContain("[Bash view: empty.txt (0 lines total)]");
+      expect(text).toContain("[Bash view: empty.txt (0 lines)]");
       const rows = rowsOf(text);
       expect(rows.map(rowContent)).toEqual(["a1", "b1"]);
 
@@ -303,8 +303,8 @@ describe("bash multi-file view fixtures (#183, ADR-0049 M7)", () => {
       const result = await bashResult(handlers.get("tool_result")!, command, ctx, observed);
       expect(result).toBeDefined();
       const text = result!.content[0]!.text;
-      expect(text).toContain("[Bash view: a.txt (lines 2-2 of 2 total)]");
-      expect(text).toContain("[Bash view: b.txt (2 lines total)]");
+      expect(text).toContain("[Bash view: a.txt (L2 of 2)]");
+      expect(text).toContain("[Bash view: b.txt (2 lines)]");
       const rows = rowsOf(text);
       expect(rows.map(rowContent)).toEqual(["a2", "b1", "b2"]);
 
@@ -349,8 +349,8 @@ describe("bash multi-file view fixtures (#183, ADR-0049 M7)", () => {
       const result = await bashResult(handlers.get("tool_result")!, command, ctx, observed);
       expect(result).toBeDefined();
       const text = result!.content[0]!.text;
-      expect(text).toContain("[Bash view: a.txt (2 lines total)]");
-      expect(text).toContain("[Bash view: b.txt (0 lines total)]");
+      expect(text).toContain("[Bash view: a.txt (2 lines)]");
+      expect(text).toContain("[Bash view: b.txt (0 lines)]");
       expect(rowsOf(text).map(rowContent)).toEqual(["a1", "a2"]);
     });
   });

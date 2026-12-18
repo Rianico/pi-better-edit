@@ -2224,7 +2224,7 @@ describe("bash view — pureView section banners (#134)", () => {
       const text = await drive(dir, { "f.txt": body }, "cat f.txt", body, "bv-a1");
       expect(text).toBeDefined();
       const lines = text!.split("\n");
-      expect(lines[0]).toBe("[Bash view: f.txt (30 lines total)]");
+      expect(lines[0]).toBe("[Bash view: f.txt (30 lines)]");
       expect(lines[1]).toMatch(/│line1$/);
       expect(READ_HEADER.test(lines[0]!)).toBe(false);
       expect(text!.split("\n").some((l) => READ_HEADER.test(l))).toBe(false);
@@ -2241,14 +2241,14 @@ describe("bash view — pureView section banners (#134)", () => {
         catNumberedLocal(body),
         "bv-a1n",
       );
-      expect(text!.split("\n")[0]).toBe("[Bash view: f.txt (10 lines total)]");
+      expect(text!.split("\n")[0]).toBe("[Bash view: f.txt (10 lines)]");
     });
   });
 
   it("A2 — a one-line file reads singular", async () => {
     await withTempDir("bash-view-", async (dir) => {
       const text = await drive(dir, { "one.txt": "line1\n" }, "cat one.txt", "line1\n", "bv-a2");
-      expect(text!.split("\n")[0]).toBe("[Bash view: one.txt (1 lines total)]");
+      expect(text!.split("\n")[0]).toBe("[Bash view: one.txt (1 lines)]");
     });
   });
 
@@ -2257,7 +2257,7 @@ describe("bash view — pureView section banners (#134)", () => {
       const body = numberedLines(30);
       const head2 = `${body.split("\n").slice(0, 2).join("\n")}\n`;
       const text = await drive(dir, { "f.txt": body }, "head -n 2 f.txt", head2, "bv-a3");
-      expect(text!.split("\n")[0]).toBe("[Bash view: f.txt (lines 1-2 of 30 total)]");
+      expect(text!.split("\n")[0]).toBe("[Bash view: f.txt (L1-2 of 30)]");
     });
   });
 
@@ -2266,7 +2266,7 @@ describe("bash view — pureView section banners (#134)", () => {
       const body = numberedLines(30);
       const slice = `${body.split("\n").slice(4, 10).join("\n")}\n`;
       const text = await drive(dir, { "f.txt": body }, "sed -n '5,10p' f.txt", slice, "bv-a4a");
-      expect(text!.split("\n")[0]).toBe("[Bash view: f.txt (lines 5-10 of 30 total)]");
+      expect(text!.split("\n")[0]).toBe("[Bash view: f.txt (L5-10 of 30)]");
     });
   });
 
@@ -2275,11 +2275,11 @@ describe("bash view — pureView section banners (#134)", () => {
       const body = numberedLines(30);
       const tail = `${body.split("\n").slice(15, 30).join("\n")}\n`;
       const text = await drive(dir, { "f.txt": body }, "tail -n 15 f.txt", tail, "bv-a4b");
-      expect(text!.split("\n")[0]).toBe("[Bash view: f.txt (lines 16-30 of 30 total)]");
+      expect(text!.split("\n")[0]).toBe("[Bash view: f.txt (L16-30 of 30)]");
     });
   });
 
-  it("A4 — a single-line `sed -n '5p'` still says `lines 5-5`", async () => {
+  it("A4 — a single-line `sed -n '5p'` still says `L5 of 30`", async () => {
     await withTempDir("bash-view-", async (dir) => {
       const body = numberedLines(30);
       const text = await drive(
@@ -2289,7 +2289,7 @@ describe("bash view — pureView section banners (#134)", () => {
         `${body.split("\n")[4]}\n`,
         "bv-a4c",
       );
-      expect(text!.split("\n")[0]).toBe("[Bash view: f.txt (lines 5-5 of 30 total)]");
+      expect(text!.split("\n")[0]).toBe("[Bash view: f.txt (L5 of 30)]");
     });
   });
 
@@ -2304,7 +2304,7 @@ describe("bash view — pureView section banners (#134)", () => {
         union,
         "bv-a5",
       );
-      expect(text!.split("\n")[0]).toBe("[Bash view: f.txt (lines 16-20 of 30 total)]");
+      expect(text!.split("\n")[0]).toBe("[Bash view: f.txt (L16-20 of 30)]");
       expect(text!.split("\n").some((l) => READ_HEADER.test(l))).toBe(false);
     });
   });
@@ -2736,7 +2736,7 @@ describe("bash compound envelope (#135 C4)", () => {
         "w5num",
       );
       expect(text).toBeDefined();
-      expect(text!.split("\n")[1]).toBe("[Bash view: f.txt (10 lines total)]");
+      expect(text!.split("\n")[1]).toBe("[Bash view: f.txt (10 lines)]");
       expect(rowsOf(text!)).toHaveLength(10);
       const ok = await editTool.execute(
         "e1",
@@ -2787,7 +2787,7 @@ describe("bash compound envelope (#135 C4)", () => {
         "w5mix",
       );
       expect(text).toBeDefined();
-      expect(text).toContain("[Bash view: f.txt (lines 1-2 of 10 total)]");
+      expect(text).toContain("[Bash view: f.txt (L1-2 of 10)]");
       expect(text).toContain("[f.txt (2 matches)]");
       expect(rowsOf(text!)).toHaveLength(4);
       const allHashes = await lineHashes(body, join(dir, "f.txt"));

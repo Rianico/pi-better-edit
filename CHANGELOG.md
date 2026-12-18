@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+* **read:** replace the page, section, and selection-range header text with one compact grammar (`L1-5 of 40`, `L52 of 40`, `(La-b)`), mark outline pages in the page header, drive outline rows from each symbol with `export`, `type` and `re-export` labels, spans, fold-gap markers and no silenced one-line or repeated-chain rows, and exclude anonymous object-type members. Old transcripts keep rendering unchanged; chrome messages, anchors, leases and the fold gate are untouched. (#425)
+
 ### Performance Improvements
 
 * **edit:** reuse the mutate loop's working-buffer anchors in finalize instead of recomputing the stable-anchor map for the applied result, removing one full-file hash pass per edit. When an edit's own removed hashes would shift a colliding fresh allocation, the loop derives that finalize-authoritative map once so anchors, committed-snapshot adoption, removed/blocked handling and duplicate-line identity stay byte-identical. (#411)

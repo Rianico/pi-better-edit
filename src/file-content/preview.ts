@@ -18,7 +18,7 @@ import { fmtRegion } from "../hashline/apply.js";
 import { loadHashStore } from "../hash-store.js";
 import { snapshotIOFor } from "../snapshot-store";
 import type { ServedRow } from "../served-session/serve-render.js";
-import { formatSectionHeader } from "./served-header.js";
+import { formatOutlineFoldMarker, formatSectionHeader } from "./served-header.js";
 import { mergeRanges, visibleLineTotal, walkLines, type LineRange } from "./line-walker.js";
 
 function normPosInt(value: number | undefined, name: string): number | undefined {
@@ -415,6 +415,7 @@ function buildWindowedPreview(params: {
   windows: ReadWindow[];
   /** Finished clauses aligned with `windows`; the note seam owns them. */
   noteClauses?: readonly (string | undefined)[];
+  foldMarkers?: boolean;
   /** The lines the walk retained, one array per window in request order. */
   ranges: string[][];
   totalLines: number;
@@ -435,6 +436,7 @@ function buildWindowedPreview(params: {
   const {
     windows,
     noteClauses,
+    foldMarkers,
     ranges,
     totalLines,
     allHashes,
@@ -449,7 +451,7 @@ function buildWindowedPreview(params: {
   let shownRange: ShownRange | undefined;
   let remainingBytes = maxLineBytes;
   let remainingLines = maxTruncLines;
-
+  let previousServedLine: number | undefined;
   for (const [index, window] of windows.entries()) {
     if (window.offset > totalLines) {
       sections.push(
@@ -462,7 +464,7 @@ function buildWindowedPreview(params: {
     const selectedHashes = rangedHashes?.[index] ?? allHashes.slice(window.offset - 1, endIdx);
     if (remainingBytes <= 0 || remainingLines <= 0) {
       sections.push(
-        `${formatSectionHeader(window.offset, endIdx, totalLines, undefined, noteClauses?.[index])}\n[Read budget exhausted; this window is not shown. Re-read it on its own.]`,
+        `${formatSectionHeader(window.offset, endIdx, undefined, noteClauses?.[index])}\n[Read budget exhausted; this window is not shown. Re-read it on its own.]`,
       );
       const skipped = truncateHead(fmtRows(selectedHashes, selected, verbatim), {
         maxBytes: Math.max(0, remainingBytes),
@@ -500,10 +502,20 @@ function buildWindowedPreview(params: {
         : `${formatSectionHeader(
             built.shownRange?.startLine ?? window.offset,
             built.shownRange?.endLine ?? endIdx,
-            totalLines,
             stoppedAtBytes,
             noteClauses?.[index],
           )}\n${built.text}`;
+    if (foldMarkers === true) {
+      const servedLines = built.served.map((row) => row.position + 1);
+      if (servedLines.length > 0) {
+        const firstLine = servedLines[0]!;
+        if (previousServedLine !== undefined && firstLine > previousServedLine) {
+          const marker = formatOutlineFoldMarker(firstLine - previousServedLine - 1);
+          if (marker !== undefined) sections.push(marker);
+        }
+        previousServedLine = servedLines[servedLines.length - 1]!;
+      }
+    }
     sections.push(block);
     shownRange = built.shownRange;
     for (const row of built.served) hashByPosition.set(row.position, row.hash);
@@ -628,6 +640,8 @@ export async function fmtReadPreview(
     noteClauses?: readonly (string | undefined)[];
     render?: "served" | "verbatim";
     derivedWindows?: boolean;
+    leadingHeader?: string;
+    foldMarkers?: boolean;
   },
   anchors?: RenderAnchors,
   path?: string,
@@ -720,6 +734,7 @@ export async function fmtReadPreview(
       ...buildWindowedPreview({
         windows,
         ...(options.noteClauses === undefined ? {} : { noteClauses: options.noteClauses }),
+        ...(options.foldMarkers === undefined ? {} : { foldMarkers: options.foldMarkers }),
         ranges,
         totalLines,
         ...(rangedHashes !== undefined ? { rangedHashes } : {}),
@@ -758,19 +773,22 @@ export async function fmtReadPreview(
       "utf-8",
     ),
   }));
+  const leading = options.leadingHeader === undefined ? "" : `${options.leadingHeader}\n`;
   if (rowSizes.some((row) => row.bytes > maxBytes)) {
+    const oversized = buildOversizedPreview({
+      rowSizes,
+      selected,
+      selectedHashes,
+      startLine,
+      totalLines,
+      maxLineBytes: maxBytes,
+      remainingBytes: maxBytes,
+      maxTruncLines,
+      verbatim,
+    });
     return {
-      ...buildOversizedPreview({
-        rowSizes,
-        selected,
-        selectedHashes,
-        startLine,
-        totalLines,
-        maxLineBytes: maxBytes,
-        remainingBytes: maxBytes,
-        maxTruncLines,
-        verbatim,
-      }),
+      ...oversized,
+      text: `${leading}${oversized.text}`,
       hashes: allHashes,
       lineTotals: totals,
     };
@@ -787,7 +805,7 @@ export async function fmtReadPreview(
     verbatim,
   });
   return {
-    text: normal.preview,
+    text: `${leading}${normal.preview}`,
     ...(normal.truncation.truncated ? { truncation: normal.truncation } : {}),
     ...(normal.nextOffset !== undefined ? { nextOffset: normal.nextOffset } : {}),
     served: normal.served,
