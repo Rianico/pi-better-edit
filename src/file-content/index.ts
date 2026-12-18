@@ -135,7 +135,7 @@ export interface PrepareOptions {
   noPersist?: boolean;
   preloadedFile?: LFile;
   leadingHeader?: string;
-  foldMarkers?: readonly (string | undefined)[];
+  foldMarkers?: boolean;
 }
 
 export async function prepareFile(

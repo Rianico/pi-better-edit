@@ -18,7 +18,7 @@ import { fmtRegion } from "../hashline/apply.js";
 import { loadHashStore } from "../hash-store.js";
 import { snapshotIOFor } from "../snapshot-store";
 import type { ServedRow } from "../served-session/serve-render.js";
-import { formatSectionHeader } from "./served-header.js";
+import { formatOutlineFoldMarker, formatSectionHeader } from "./served-header.js";
 import { mergeRanges, visibleLineTotal, walkLines, type LineRange } from "./line-walker.js";
 
 function normPosInt(value: number | undefined, name: string): number | undefined {
@@ -414,9 +414,8 @@ function walkPage(
 function buildWindowedPreview(params: {
   windows: ReadWindow[];
   /** Finished clauses aligned with `windows`; the note seam owns them. */
-  /** Finished clauses aligned with `windows`; the note seam owns them. */
   noteClauses?: readonly (string | undefined)[];
-  foldMarkers?: readonly (string | undefined)[];
+  foldMarkers?: boolean;
   /** The lines the walk retained, one array per window in request order. */
   ranges: string[][];
   totalLines: number;
@@ -452,7 +451,7 @@ function buildWindowedPreview(params: {
   let shownRange: ShownRange | undefined;
   let remainingBytes = maxLineBytes;
   let remainingLines = maxTruncLines;
-
+  let previousServedLine: number | undefined;
   for (const [index, window] of windows.entries()) {
     if (window.offset > totalLines) {
       sections.push(
@@ -460,8 +459,6 @@ function buildWindowedPreview(params: {
       );
       continue;
     }
-    const marker = foldMarkers?.[index];
-    if (marker !== undefined) sections.push(marker);
     const endIdx = Math.min(window.offset - 1 + window.limit, totalLines);
     const selected = ranges[index] ?? [];
     const selectedHashes = rangedHashes?.[index] ?? allHashes.slice(window.offset - 1, endIdx);
@@ -508,6 +505,17 @@ function buildWindowedPreview(params: {
             stoppedAtBytes,
             noteClauses?.[index],
           )}\n${built.text}`;
+    if (foldMarkers === true) {
+      const servedLines = built.served.map((row) => row.position + 1);
+      if (servedLines.length > 0) {
+        const firstLine = servedLines[0]!;
+        if (previousServedLine !== undefined && firstLine > previousServedLine) {
+          const marker = formatOutlineFoldMarker(firstLine - previousServedLine - 1);
+          if (marker !== undefined) sections.push(marker);
+        }
+        previousServedLine = servedLines[servedLines.length - 1]!;
+      }
+    }
     sections.push(block);
     shownRange = built.shownRange;
     for (const row of built.served) hashByPosition.set(row.position, row.hash);
@@ -633,7 +641,7 @@ export async function fmtReadPreview(
     render?: "served" | "verbatim";
     derivedWindows?: boolean;
     leadingHeader?: string;
-    foldMarkers?: readonly (string | undefined)[];
+    foldMarkers?: boolean;
   },
   anchors?: RenderAnchors,
   path?: string,

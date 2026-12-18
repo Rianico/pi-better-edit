@@ -496,4 +496,38 @@ describe("read mode outline", () => {
       expect(textLines.slice(l5Index, l7Index).some((line) => line.startsWith("[…"))).toBe(false);
     });
   });
+  it("derives fold markers from served rows when an outline row is omitted", async () => {
+    const lines = [
+      "const A = 1;",
+      "// gap",
+      `const B = "${"x".repeat(60 * 1024)}";`,
+      "// gap",
+      "const C = 3;",
+    ];
+    const symbols = [
+      outlineRow("A", "constant", 1),
+      outlineRow("B", "constant", 3),
+      outlineRow("C", "constant", 5),
+    ];
+    await withTempFile("trunc.ts", `${lines.join("\n")}\n`, async ({ cwd }) => {
+      const { readTool } = toolsWithOutline(symbols);
+      const result = await readTool.execute(
+        "r1",
+        { file: "trunc.ts", mode: "outline" },
+        undefined,
+        undefined,
+        ctxFor(cwd),
+      );
+      const text = getText(result);
+      const served = anchorRows(text).map((row) => row.slice(row.indexOf("│") + 1));
+      expect(served).toEqual(["const A = 1;", "const C = 3;"]);
+      expect(text).toContain("[Line 3: ");
+      const textLines = text.split("\n");
+      expect(textLines.filter((line) => line.startsWith("[…"))).toEqual(["[… 3 lines folded]"]);
+      const markerIndex = textLines.indexOf("[… 3 lines folded]");
+      const l5Index = textLines.findIndex((line) => line.startsWith("[L5 ·"));
+      expect(markerIndex).toBeGreaterThan(0);
+      expect(markerIndex).toBeLessThan(l5Index);
+    });
+  });
 });

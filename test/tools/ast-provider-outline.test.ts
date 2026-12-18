@@ -712,6 +712,52 @@ export * as ns from "./z.js";
       ]);
     });
   });
+  it("pins named-type wrapper boundaries while excluding anonymous nested members", async () => {
+    const source = `type Direct = { directMethod(): void };
+type Inter = X & { interMethod(): void };
+type Union = X | { unionMethod(): void };
+type Paren = ({ parenMethod(): void });
+type ArrayT = { arrayMethod(): void }[];
+type GenericT = Readonly<{ genericMethod(): void }>;
+type TupleT = [{ tupleMethod(): void }];
+type ConditionalT = X extends Y ? { conditionalMethod(): void } : never;
+type Nested = { nested: { nestedMethod(): void }; outerMethod(): void };
+function anonymousParam(value: X & { anonymousIntersection(): void }): Readonly<{ anonymousGeneric(): void }> {
+  return { anonymousGeneric: () => { throw new Error(); } };
+}
+`;
+    await withTempFile("app.ts", source, async ({ path }) => {
+      primeGrammarForTests(
+        "typescript",
+        gunzipSync(
+          readFileSync(join("test", "fixtures", "grammars", "tree-sitter-typescript.wasm.gz")),
+        ),
+      );
+      const provider = createAstSpanProvider({ readTextFile: reader(source) });
+      const rows = await provider.outline(path);
+      expect(rows.map((row) => row.name)).toEqual([
+        "Direct",
+        "directMethod",
+        "Inter",
+        "interMethod",
+        "Union",
+        "unionMethod",
+        "Paren",
+        "parenMethod",
+        "ArrayT",
+        "arrayMethod",
+        "GenericT",
+        "genericMethod",
+        "TupleT",
+        "tupleMethod",
+        "ConditionalT",
+        "conditionalMethod",
+        "Nested",
+        "outerMethod",
+        "anonymousParam",
+      ]);
+    });
+  });
   it("excludes method_signature members inside anonymous object types", async () => {
     const source = `type Named = {
   keep(): void;

@@ -282,8 +282,13 @@ const TS_NAMED_TYPE_WRAPPERS: ReadonlySet<string> = new Set([
   "intersection_type",
   "union_type",
   "parenthesized_type",
+  "array_type",
+  "tuple_type",
+  "conditional_type",
+  "generic_type",
+  "type_arguments",
 ]);
-
+const TS_NAMED_TYPE_WRAPPER_MAX_DEPTH = 64;
 function isAnonymousObjectTypeMember(node: SyntaxNodeLike): boolean {
   if (node.type !== "method_signature") return false;
   const objectType = node.parent;
@@ -291,7 +296,8 @@ function isAnonymousObjectTypeMember(node: SyntaxNodeLike): boolean {
     return false;
   }
   let current = objectType.parent;
-  while (current !== null && current !== undefined) {
+  for (let depth = 0; current !== null && current !== undefined; depth++) {
+    if (depth >= TS_NAMED_TYPE_WRAPPER_MAX_DEPTH) return true;
     if (
       current.type === "type_alias_declaration" ||
       current.type === "interface_declaration" ||

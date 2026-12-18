@@ -69,21 +69,19 @@ function outlineFoldRanges(servedLines: readonly number[]): OutlineFoldRange[] {
   return folds;
 }
 
-const OUTLINE_FOLD_MARKER_MIN_LINES = 2;
-
-function outlineFoldMarkers(
-  windows: readonly { readonly offset: number }[] | undefined,
-): readonly (string | undefined)[] | undefined {
-  if (windows === undefined) return undefined;
-  const markersByNextLine = new Map<number, string>();
-  for (const fold of outlineFoldRanges(windows.map((window) => window.offset))) {
-    const foldedLines = fold.endLine - fold.startLine + 1;
-    if (foldedLines >= OUTLINE_FOLD_MARKER_MIN_LINES) {
-      markersByNextLine.set(fold.endLine + 1, `[… ${foldedLines} lines folded]`);
-    }
-  }
-  return windows.map((window) => markersByNextLine.get(window.offset));
+function outlineFoldMarkerWindows(
+  windows: readonly { readonly offset: number; readonly limit: number }[] | undefined,
+): boolean {
+  return (
+    windows !== undefined &&
+    windows.length > 1 &&
+    windows.every(
+      (window, index) =>
+        window.limit === 1 && (index === 0 || window.offset > windows[index - 1]!.offset),
+    )
+  );
 }
+
 import type { OutlineSymbol } from "./read-expansion/ast-provider.js";
 import {
   formatOutlineRowDescription,
@@ -446,7 +444,8 @@ async function prepareReadPage(input: ReadPageInput): Promise<ReadPageOutcome> {
           return symbol === undefined ? undefined : formatOutlineRowHeader(symbol);
         })()
       : undefined;
-  const foldMarkers = plan.mode === "outline" ? outlineFoldMarkers(windows) : undefined;
+  const foldMarkers =
+    plan.mode === "outline" && outlineFoldMarkerWindows(windows) ? true : undefined;
   const prepared = await prepareFile(request.file, input.cwd, {
     ...(input.signal !== undefined ? { signal: input.signal } : {}),
     ...(plan.singlePage !== undefined
@@ -459,7 +458,7 @@ async function prepareReadPage(input: ReadPageInput): Promise<ReadPageOutcome> {
       ? { noteClauses: rowClauses }
       : {}),
     ...(windows !== undefined && windows.length > 1 && foldMarkers !== undefined
-      ? { foldMarkers }
+      ? { foldMarkers: true }
       : {}),
     ...(singleOutlineHeader !== undefined ? { leadingHeader: singleOutlineHeader } : {}),
     ...(plan.mode !== "verbatim" && input.store !== undefined ? { store: input.store } : {}),

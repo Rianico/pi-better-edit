@@ -79,3 +79,8 @@ export function formatSectionHeader(
   if (clause !== undefined && clause !== "") descriptions.push(clause.replace(/^;\s*/, ""));
   return descriptions.length === 0 ? `[${range}]` : `[${range} · ${descriptions.join("; ")}]`;
 }
+
+/** A non-trivial outline fold gap renders as one separator line. */
+export function formatOutlineFoldMarker(foldedLines: number): string | undefined {
+  return foldedLines >= 2 ? `[… ${foldedLines} lines folded]` : undefined;
+}

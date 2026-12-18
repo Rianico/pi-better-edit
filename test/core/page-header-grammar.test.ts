@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { formatPageHeader, formatSectionHeader } from "../../src/file-content/served-header.js";
+import {
+  formatOutlineFoldMarker,
+  formatPageHeader,
+  formatSectionHeader,
+} from "../../src/file-content/served-header.js";
 import type { OutlineSymbol } from "../../src/read-expansion/ast-provider.js";
 import {
   formatOutlineRowDescription,
@@ -300,6 +304,13 @@ describe("outline row header grammar", () => {
         }),
       ),
     ).toBe("[L3 · function]");
+  });
+
+  it("formats outline fold markers only for non-trivial gaps", () => {
+    expect(formatOutlineFoldMarker(0)).toBeUndefined();
+    expect(formatOutlineFoldMarker(1)).toBeUndefined();
+    expect(formatOutlineFoldMarker(2)).toBe("[… 2 lines folded]");
+    expect(formatOutlineFoldMarker(3)).toBe("[… 3 lines folded]");
   });
 });
 
