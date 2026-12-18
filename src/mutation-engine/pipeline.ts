@@ -27,7 +27,8 @@ import { buildBatchResult, toSection } from "../edit-response.js";
 import { throwBatchRejection } from "./batch-rejection.js";
 import { DEFERRED_STORE_SYNC_WARNING } from "../constants.js";
 import type { ForeignCutRecord, ParsedItem, PipelineOptions, ProcessedEditFile } from "./types.js";
-import { loadEditFile, leaseSpanSource, requireSessionKey } from "./edit-source.js";
+import { loadEditFile, requireSessionKey } from "./edit-source.js";
+import { TurnFileState } from "./turn-state.js";
 import { assertBatchSpansDisjoint } from "./batch-span-gate.js";
 import { finalizeMutation } from "./finalize.js";
 import { foreignRefFileOf, materializeForeignReferences } from "./foreign-prepass.js";
@@ -157,6 +158,8 @@ async function runMutations(
     hadUtf8DecodeErrors,
     absolutePath,
     served,
+    blockedHashes,
+    canonDigests,
     endingCounts,
     retiredHashes: [...loadedRetiredHashes],
   } = await loadEditFile({
@@ -174,6 +177,19 @@ async function runMutations(
   if (hadUtf8DecodeErrors) {
     throw new DomainError("E_LOSSY_TEXT", { path });
   }
+  const turn = new TurnFileState({
+    store: hashStore,
+    sessionKey,
+    absolutePath,
+    content: originalNormalized,
+    anchors: originalHashes,
+    served,
+    canonDigests,
+    blockedHashes,
+    retiredHashes: loadedRetiredHashes,
+    isPreview,
+    usePositionsByIdentity: request.edits.length > 1,
+  });
 
   const { parsed: rawParsed, failures: parseFailures } = await parseEdits(materialization.items);
 
@@ -188,16 +204,13 @@ async function runMutations(
     gateEntries.length > 1 || (hasPreFailures && gateEntries.length > 0)
       ? await assertBatchSpansDisjoint(gateEntries, {
           served,
-          identity: leaseSpanSource({
-            store: hashStore,
-            sessionKey,
-            absolutePath,
-            content: originalNormalized,
-          }),
+          identity: turn.leaseSpanSource(),
           spanMode,
           path,
           originalHashes,
           originalNormalized,
+          lineTable: turn.lineTable,
+          servedEvidence: turn.servedEvidence,
         })
       : [];
   const earlyFailures = [...materialization.failures, ...parseFailures, ...gateFailures].sort(
@@ -234,6 +247,7 @@ async function runMutations(
     mode,
     spanMode,
     isPreview,
+    turn,
     ...(options?.signal !== undefined ? { signal: options.signal } : {}),
   });
 
@@ -253,6 +267,7 @@ async function runMutations(
     store: hashStore,
     foreignCuts: materialization.cuts,
     spanMode,
+    turn,
   });
 }
 
@@ -337,14 +352,16 @@ async function finishCommittedFile(
   const denseRows = denseServeRows(file.resultHashes);
   try {
     // Ref: docs/.archive_adrs/0023-lease-lineage-is-the-span-verification-authority-served-canons-retire.md
+    const resultTable = file.resultLineTable;
     await upsertSnapshotFor(
       {
         path: file.absolutePath,
-        snapshotHash: snapshotHashFor(file.result),
-        lineCount: splitLines(file.result).length,
+        snapshotHash: resultTable?.snapshotHash() ?? snapshotHashFor(file.result),
+        lineCount: resultTable?.lines.length ?? splitLines(file.result).length,
         hashes: file.resultHashes,
         content: file.result,
         lineIds: file.resultLineIds,
+        ...(resultTable !== undefined ? { lineTable: resultTable } : {}),
       },
       {
         retireLeases: true,

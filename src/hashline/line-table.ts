@@ -1,0 +1,236 @@
+/**
+ * Immutable content-version aggregate: normalized lines, anchors, line ids, lazy digest and
+ * position views, plus the used-anchor bits and allocation state a span-local splice clones.
+ */
+import { DomainError } from "../domain-errors.js";
+import { snapshotHashFor } from "../snapshot-store";
+import { splitLines } from "../utils.js";
+import {
+  HASH_PROBE_STRIDE,
+  type AnchorUsedBits,
+  allocateAnchorBit,
+  canonDigestU32,
+  cloneAnchorUsedBits,
+  fileBaseIndex,
+  markAnchorUsedBit,
+  newAnchorUsedBits,
+  rawDigestU32,
+} from "./hash-identity.js";
+
+export interface LineSpliceSpan {
+  /** 1-based first replaced line; `startLine > endLine` is a zero-width insertion at `startLine`. */
+  startLine: number;
+  endLine: number;
+  lines: readonly string[];
+}
+
+export interface LineTableInit {
+  content: string;
+  lines: readonly string[];
+  anchors: readonly string[];
+  lineIds?: readonly (number | null)[];
+  blockedHashes?: Iterable<string>;
+  usedBits?: AnchorUsedBits;
+  usedMaxIndex?: number;
+  snapshotHash?: string;
+  canonHashes?: Uint32Array;
+  rawHashes?: Uint32Array;
+  lineStarts?: readonly number[];
+}
+
+function orderedSplices(spans: readonly LineSpliceSpan[]): LineSpliceSpan[] {
+  return spans.length <= 1 ? [...spans] : [...spans].sort((a, b) => b.startLine - a.startLine);
+}
+
+function spliceArray<T>(items: readonly T[], span: LineSpliceSpan, inserted: readonly T[]): T[] {
+  const start = Math.max(0, span.startLine - 1);
+  const replaced = span.startLine <= span.endLine ? span.endLine - span.startLine + 1 : 0;
+  return [...items.slice(0, start), ...inserted, ...items.slice(start + replaced)];
+}
+
+export function applyLineSplices(
+  lines: readonly string[],
+  spans: readonly LineSpliceSpan[],
+): string[] {
+  let out = lines as string[];
+  for (const span of orderedSplices(spans)) {
+    out = spliceArray(out, span, span.lines);
+  }
+  return out;
+}
+
+function computeLineStarts(lines: readonly string[]): number[] {
+  const starts = Array.from<number>({ length: lines.length });
+  let offset = 0;
+  for (let index = 0; index < lines.length; index++) {
+    starts[index] = offset;
+    offset += lines[index]!.length + 1;
+  }
+  return starts;
+}
+
+export class LineTable {
+  readonly content: string;
+  readonly lines: string[];
+  readonly anchors: string[];
+  readonly lineIds: (number | null)[];
+  private usedBits: AnchorUsedBits | undefined;
+  private usedMaxIndex = -1;
+  private blockedSeed: readonly string[];
+  private canonCache: Uint32Array | undefined;
+  private rawCache: Uint32Array | undefined;
+  private startsCache: readonly number[] | undefined;
+  private snapshotHashCache: string | undefined;
+
+  private constructor(init: LineTableInit) {
+    this.content = init.content;
+    this.lines = init.lines as string[];
+    this.anchors = init.anchors as string[];
+    this.lineIds =
+      (init.lineIds as (number | null)[] | undefined) ??
+      Array.from<number | null>({ length: init.lines.length }).fill(null);
+    this.blockedSeed = init.blockedHashes === undefined ? [] : [...init.blockedHashes];
+    this.usedBits = init.usedBits;
+    this.usedMaxIndex = init.usedMaxIndex ?? -1;
+    this.canonCache = init.canonHashes;
+    this.rawCache = init.rawHashes;
+    this.startsCache = init.lineStarts;
+    this.snapshotHashCache = init.snapshotHash;
+  }
+
+  static fromLines(init: LineTableInit): LineTable {
+    return new LineTable(init);
+  }
+
+  static fromContent(
+    content: string,
+    anchors: readonly string[],
+    lineIds?: readonly (number | null)[],
+    blockedHashes?: Iterable<string>,
+  ): LineTable {
+    return new LineTable({
+      content,
+      lines: splitLines(content),
+      anchors,
+      ...(lineIds !== undefined ? { lineIds } : {}),
+      ...(blockedHashes !== undefined ? { blockedHashes } : {}),
+    });
+  }
+
+  private ensureUsedBits(): void {
+    if (this.usedBits !== undefined) return;
+    const bits = newAnchorUsedBits();
+    let maxIndex = -1;
+    for (const anchor of this.anchors) {
+      const index = markAnchorUsedBit(bits, anchor);
+      if (index > maxIndex) maxIndex = index;
+    }
+    for (const hash of this.blockedSeed) {
+      const index = markAnchorUsedBit(bits, hash);
+      if (index > maxIndex) maxIndex = index;
+    }
+    this.usedBits = bits;
+    this.usedMaxIndex = maxIndex;
+  }
+
+  canonHashes(): Uint32Array {
+    if (this.canonCache === undefined) {
+      const out = new Uint32Array(this.lines.length);
+      for (let index = 0; index < this.lines.length; index++) {
+        out[index] = canonDigestU32(this.lines[index]!);
+      }
+      this.canonCache = out;
+    }
+    return this.canonCache;
+  }
+
+  rawHashes(): Uint32Array {
+    if (this.rawCache === undefined) {
+      const out = new Uint32Array(this.lines.length);
+      for (let index = 0; index < this.lines.length; index++) {
+        out[index] = rawDigestU32(this.lines[index]!);
+      }
+      this.rawCache = out;
+    }
+    return this.rawCache;
+  }
+
+  lineStarts(): readonly number[] {
+    this.startsCache ??= computeLineStarts(this.lines);
+    return this.startsCache;
+  }
+
+  snapshotHash(): string {
+    this.snapshotHashCache ??= snapshotHashFor(this.content);
+    return this.snapshotHashCache;
+  }
+
+  withIdentity(anchors: readonly string[], lineIds: readonly (number | null)[]): LineTable {
+    return new LineTable({
+      content: this.content,
+      lines: this.lines,
+      anchors,
+      lineIds,
+      ...(this.snapshotHashCache !== undefined ? { snapshotHash: this.snapshotHashCache } : {}),
+      ...(this.canonCache !== undefined ? { canonHashes: this.canonCache } : {}),
+      ...(this.rawCache !== undefined ? { rawHashes: this.rawCache } : {}),
+      ...(this.startsCache !== undefined ? { lineStarts: this.startsCache } : {}),
+    });
+  }
+
+  splice(input: {
+    content: string;
+    spans: readonly LineSpliceSpan[];
+    lines?: readonly string[];
+    pathSeed: number;
+    removedHashes?: Iterable<string>;
+    blockedHashes?: Iterable<string>;
+  }): LineTable {
+    const ordered = orderedSplices(input.spans);
+    const resultLines =
+      input.lines === undefined ? applyLineSplices(this.lines, input.spans) : [...input.lines];
+    const anchors = this.anchors.slice() as (string | null)[];
+    const lineIds = this.lineIds.slice() as (number | null)[];
+    for (const span of ordered) {
+      const start = Math.max(0, span.startLine - 1);
+      const replaced = span.startLine <= span.endLine ? span.endLine - span.startLine + 1 : 0;
+      anchors.splice(start, replaced, ...Array<string | null>(span.lines.length).fill(null));
+      lineIds.splice(start, replaced, ...Array<number | null>(span.lines.length).fill(null));
+    }
+    if (anchors.length !== resultLines.length) {
+      throw new DomainError("E_INTERNAL_INVARIANT", {
+        message: `LineTable splice produced ${anchors.length} anchors for ${resultLines.length} lines.`,
+      });
+    }
+    this.ensureUsedBits();
+    const used = cloneAnchorUsedBits(this.usedBits!);
+    let maxIndex = this.usedMaxIndex;
+    const mark = (hash: string): void => {
+      const index = markAnchorUsedBit(used, hash);
+      if (index > maxIndex) maxIndex = index;
+    };
+    if (input.removedHashes !== undefined) for (const hash of input.removedHashes) mark(hash);
+    if (input.blockedHashes !== undefined) for (const hash of input.blockedHashes) mark(hash);
+    const hint = { value: maxIndex >= 0 ? maxIndex + HASH_PROBE_STRIDE : 0 };
+    for (let index = 0; index < anchors.length; index++) {
+      if (anchors[index] !== null) continue;
+      const line = resultLines[index];
+      if (line === undefined) {
+        throw new DomainError("E_INTERNAL_INVARIANT", {
+          message: `LineTable splice has no result line at position ${index + 1}.`,
+        });
+      }
+      const allocated = allocateAnchorBit(used, fileBaseIndex(line, input.pathSeed), hint);
+      anchors[index] = allocated.anchor;
+      if (allocated.index > maxIndex) maxIndex = allocated.index;
+    }
+    return new LineTable({
+      content: input.content,
+      lines: resultLines,
+      anchors: anchors as string[],
+      lineIds,
+      usedBits: used,
+      usedMaxIndex: maxIndex,
+    });
+  }
+}

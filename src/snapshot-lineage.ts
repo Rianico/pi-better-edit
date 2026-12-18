@@ -56,6 +56,55 @@ function anchorBytes(anchor: string): number[] {
   return bytes;
 }
 
+function writeAnchorBytes(anchor: string, bytes: Uint8Array, offset: number): void {
+  if (anchor.length !== 4) {
+    throw new Error(`anchor must be 4 ASCII characters, got ${JSON.stringify(anchor)}`);
+  }
+  for (let index = 0; index < 4; index++) {
+    const code = anchor.charCodeAt(index);
+    if (code > 0x7f) {
+      throw new Error(`anchor must be ASCII, got ${JSON.stringify(anchor)}`);
+    }
+    bytes[offset + index] = code;
+  }
+}
+
+export function encodeSnapshotLineageColumns(
+  anchors: readonly string[],
+  lineIds: ArrayLike<number>,
+  canonHashes: ArrayLike<number>,
+  rawHashes: ArrayLike<number> | null,
+): Uint8Array {
+  const bytes = new Uint8Array(anchors.length * SNAPSHOT_LINEAGE_BYTES_PER_LINE);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  for (let index = 0; index < anchors.length; index++) {
+    const offset = index * SNAPSHOT_LINEAGE_BYTES_PER_LINE;
+    view.setUint32(offset, requireUint32(lineIds[index]!, "lineId"), true);
+    view.setUint32(offset + 4, requireUint32(canonHashes[index]!, "canonHash"), true);
+    const rawHash = rawHashes === null ? null : requireUint32(rawHashes[index]!, "rawHash");
+    view.setUint32(offset + 8, rawHash ?? 0, true);
+    writeAnchorBytes(anchors[index]!, bytes, offset + ANCHOR_OFFSET);
+    if (rawHash === null) bytes[offset + ANCHOR_OFFSET]! |= NO_RAW_HASH_BIT;
+  }
+  return bytes;
+}
+
+export function snapshotLineageLineIdsPresent(
+  blob: Uint8Array | ArrayBuffer | null | undefined,
+  ids: ReadonlySet<number>,
+): Set<number> {
+  const found = new Set<number>();
+  if (ids.size === 0) return found;
+  const bytes = asBytes(blob);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const count = lineCountOf(bytes);
+  for (let index = 0; index < count; index++) {
+    const id = view.getUint32(index * SNAPSHOT_LINEAGE_BYTES_PER_LINE, true);
+    if (ids.has(id)) found.add(id);
+  }
+  return found;
+}
+
 export function encodeSnapshotLineage(lines: readonly SnapshotLineageLine[]): Uint8Array {
   const bytes = new Uint8Array(lines.length * SNAPSHOT_LINEAGE_BYTES_PER_LINE);
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);

@@ -282,17 +282,85 @@ for (let i = 0; i < ALPHA.length; i++) {
   }
   ALPHA_CODES[i] = code;
 }
+function anchorSpelling(idx: number): string {
+  const base = ALPHA.length;
+  const d0 = ALPHA_CODES[idx % base];
+  idx = (idx / base) | 0;
+  const d1 = ALPHA_CODES[idx % base];
+  idx = (idx / base) | 0;
+  const d2 = ALPHA_CODES[idx % base];
+  idx = (idx / base) | 0;
+  const d3 = ALPHA_CODES[idx % base];
+  return String.fromCharCode(d3, d2, d1, d0);
+}
+
+function getUsedBit(used: UsedBits, idx: number): boolean {
+  return ((used.bits[idx >>> 5] >>> (idx & 31)) & 1) !== 0;
+}
+
+function setUsedBit(used: UsedBits, idx: number): void {
+  const word = idx >>> 5;
+  const mask = 1 << (idx & 31);
+  if ((used.bits[word] & mask) !== 0) return;
+  used.bits[word] |= mask;
+  used.count++;
+}
+
+function nextFreeBit(used: UsedBits, start: number): number {
+  const totalBits = HASH_SPACE;
+  if (used.count === totalBits) {
+    throw new DomainError("E_LARGE_FILE", HASH_SPACE_EXHAUSTED_PAYLOAD);
+  }
+  let idx = start % totalBits;
+  for (let i = 0; i < totalBits; i++) {
+    if (!getUsedBit(used, idx)) return idx;
+    idx += HASH_PROBE_STRIDE;
+    if (idx >= totalBits) idx -= totalBits;
+  }
+  throw new DomainError("E_LARGE_FILE", HASH_SPACE_EXHAUSTED_PAYLOAD);
+}
+
+function allocateUsedIndex(used: UsedBits, baseIdx: number, hint: { value: number }): number {
+  if (!getUsedBit(used, baseIdx)) {
+    setUsedBit(used, baseIdx);
+    hint.value = baseIdx + HASH_PROBE_STRIDE;
+    return baseIdx;
+  }
+  const nextIdx = nextFreeBit(used, hint.value);
+  setUsedBit(used, nextIdx);
+  hint.value = nextIdx + HASH_PROBE_STRIDE;
+  return nextIdx;
+}
+
+export type AnchorUsedBits = UsedBits;
+
+export function newAnchorUsedBits(): AnchorUsedBits {
+  const state = newUsedBits();
+  return state;
+}
+
+export function cloneAnchorUsedBits(used: AnchorUsedBits): AnchorUsedBits {
+  return { bits: used.bits.slice(), count: used.count };
+}
+
+export function markAnchorUsedBit(used: AnchorUsedBits, anchor: string): number {
+  const idx = hashToIndex(anchor);
+  if (idx >= 0) setUsedBit(used, idx);
+  return idx;
+}
+
+export function allocateAnchorBit(
+  used: AnchorUsedBits,
+  baseIdx: number,
+  hint: { value: number },
+): { anchor: string; index: number } {
+  const index = allocateUsedIndex(used, baseIdx, hint);
+  return { anchor: anchorSpelling(index), index };
+}
+
 export class HashIdentity {
   private idxToHash(idx: number): string {
-    const base = ALPHA.length;
-    const d0 = ALPHA_CODES[idx % base];
-    idx = (idx / base) | 0;
-    const d1 = ALPHA_CODES[idx % base];
-    idx = (idx / base) | 0;
-    const d2 = ALPHA_CODES[idx % base];
-    idx = (idx / base) | 0;
-    const d3 = ALPHA_CODES[idx % base];
-    return String.fromCharCode(d3, d2, d1, d0);
+    return anchorSpelling(idx);
   }
 
   /**
@@ -302,45 +370,23 @@ export class HashIdentity {
    * `HASH_CACHE_MAX_ENTRIES` bound is retired with it; `idxToHash` is pure, so output is unchanged.
    */
   private hashAt(idx: number): string {
-    return this.idxToHash(idx);
+    return anchorSpelling(idx);
   }
 
   private getBit(used: UsedBits, idx: number): boolean {
-    return ((used.bits[idx >>> 5] >>> (idx & 31)) & 1) !== 0;
+    return getUsedBit(used, idx);
   }
 
   private setBit(used: UsedBits, idx: number): void {
-    const word = idx >>> 5;
-    const mask = 1 << (idx & 31);
-    if ((used.bits[word] & mask) !== 0) return;
-    used.bits[word] |= mask;
-    used.count++;
+    setUsedBit(used, idx);
   }
 
   private nextZeroBit(used: UsedBits, start: number): number {
-    const totalBits = HASH_SPACE;
-    if (used.count === totalBits) {
-      throw new DomainError("E_LARGE_FILE", HASH_SPACE_EXHAUSTED_PAYLOAD);
-    }
-    let idx = start % totalBits;
-    for (let i = 0; i < totalBits; i++) {
-      if (!this.getBit(used, idx)) return idx;
-      idx += HASH_PROBE_STRIDE;
-      if (idx >= totalBits) idx -= totalBits;
-    }
-    throw new DomainError("E_LARGE_FILE", HASH_SPACE_EXHAUSTED_PAYLOAD);
+    return nextFreeBit(used, start);
   }
 
   private assignHash(used: UsedBits, baseIdx: number, hint: { value: number }): string {
-    if (!this.getBit(used, baseIdx)) {
-      this.setBit(used, baseIdx);
-      hint.value = baseIdx + HASH_PROBE_STRIDE;
-      return this.hashAt(baseIdx);
-    }
-    const nextIdx = this.nextZeroBit(used, hint.value);
-    this.setBit(used, nextIdx);
-    hint.value = nextIdx + HASH_PROBE_STRIDE;
-    return this.hashAt(nextIdx);
+    return anchorSpelling(allocateUsedIndex(used, baseIdx, hint));
   }
 
   contentOnlyHashes(content: string, blockedHashes?: ReadonlySet<string>): string[] {

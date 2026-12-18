@@ -466,14 +466,10 @@ function warnUnicodeEsc(edit: HEdit, warnings: string[]): void {
 }
 
 export function swapReversedRanges(edit: HEdit, fileHashes: string[], warnings: string[]): HEdit {
-  const lineByHash = new Map<string, number>();
-  for (let i = 0; i < fileHashes.length; i++) {
-    lineByHash.set(fileHashes[i]!, i + 1);
-  }
   const [startRef, endRef] = edit.hash_bounds;
-  const startLine = lineByHash.get(startRef.hash);
-  const endLine = lineByHash.get(endRef.hash);
-  if (startLine === undefined || endLine === undefined || startLine <= endLine) {
+  const startIndex = fileHashes.lastIndexOf(startRef.hash);
+  const endIndex = fileHashes.lastIndexOf(endRef.hash);
+  if (startIndex < 0 || endIndex < 0 || startIndex <= endIndex) {
     return edit;
   }
   warnings.push(

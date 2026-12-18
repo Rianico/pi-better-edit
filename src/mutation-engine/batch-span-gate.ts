@@ -12,9 +12,11 @@ import { splitLines } from "../utils.js";
 import { resolveLeasedEdit, type LeasedEditResolution } from "../hashline/lease-resolve.js";
 import { swapReversedRanges, type HEdit, type LeaseSpanSource } from "../hashline/resolve.js";
 import type { SpanMode } from "../span-mode-config.js";
+import type { LineTable } from "../hashline/line-table.js";
 import {
   buildRangeServeRows,
   fmtServedRows,
+  type ServedAnchorEvidence,
   type ServedRow,
 } from "../served-session/serve-render.js";
 function serveRowsForEdit(edit: HEdit, originalHashes: string[]): ServedRow[] | undefined {
@@ -39,26 +41,6 @@ export function identityPositions(currentIds: readonly (number | null)[]): Map<n
   return positions;
 }
 
-/**
- * Advances the working buffer's identity map by one edit (spec §3.2.2/§3.2.4): lines outside the
- * resolved range keep the `line_id` the buffer already assigned them, they only shift; the range's
- * replacement lines enter as `null` and are allocated by the commit's single counter upsert.
- */
-export function spliceWorkingBufferIds(
-  ids: (number | null)[],
-  startLine: number,
-  endLine: number,
-  resultLineCount: number,
-): (number | null)[] {
-  const replacedLineCount = endLine - startLine + 1;
-  const insertedLineCount = Math.max(0, resultLineCount - ids.length + replacedLineCount);
-  return [
-    ...ids.slice(0, startLine - 1),
-    ...Array.from<number | null>({ length: insertedLineCount }).fill(null),
-    ...ids.slice(endLine),
-  ];
-}
-
 interface BaselineSpan {
   itemIndex: number;
   arrayPos: number;
@@ -80,6 +62,8 @@ export interface BaselineSpanContext {
   path: string;
   originalHashes: string[];
   originalNormalized: string;
+  lineTable?: LineTable;
+  servedEvidence?: ServedAnchorEvidence;
 }
 
 /**
@@ -99,8 +83,8 @@ async function resolveBaselineSpans(
   itemIndex: number,
   arrayPos: number,
   ctx: BaselineSpanContext,
+  fileLines: string[],
 ): Promise<BaselineSpan[]> {
-  const fileLines = splitLines(ctx.originalNormalized);
   const fileHashes = ctx.originalHashes;
   const abort = (error: unknown): Promise<never> => {
     throw error;
@@ -120,6 +104,7 @@ async function resolveBaselineSpans(
       served: ctx.served,
       source: ctx.identity,
       ...(ctx.spanMode !== undefined ? { spanMode: ctx.spanMode } : {}),
+      ...(ctx.servedEvidence !== undefined ? { servedEvidence: ctx.servedEvidence } : {}),
     });
   } catch (error) {
     return abort(error);
@@ -135,6 +120,7 @@ async function resolveBaselineSpans(
         served: ctx.served,
         source: ctx.identity,
         ...(ctx.spanMode !== undefined ? { spanMode: ctx.spanMode } : {}),
+        ...(ctx.servedEvidence !== undefined ? { servedEvidence: ctx.servedEvidence } : {}),
       });
     } catch (error) {
       return abort(error);
@@ -155,12 +141,15 @@ export async function assertBatchSpansDisjoint(
   ctx: BaselineSpanContext,
 ): Promise<{ error: DomainError; index: number }[]> {
   if (entries.length === 0) return [];
+  const fileLines = (ctx.lineTable?.lines ?? splitLines(ctx.originalNormalized)) as string[];
   const spans: BaselineSpan[] = [];
   const failures: { error: DomainError; index: number }[] = [];
   for (let arrayPos = 0; arrayPos < entries.length; arrayPos++) {
     const entry = entries[arrayPos]!;
     try {
-      spans.push(...(await resolveBaselineSpans(entry.edit, entry.itemIndex, arrayPos, ctx)));
+      spans.push(
+        ...(await resolveBaselineSpans(entry.edit, entry.itemIndex, arrayPos, ctx, fileLines)),
+      );
     } catch (error) {
       if (!(error instanceof DomainError)) throw error;
       failures.push({ error, index: entry.itemIndex });
@@ -172,7 +161,7 @@ export async function assertBatchSpansDisjoint(
       const b = spans[j]!;
       if (a.itemIndex === b.itemIndex) continue;
       if (a.startLine <= b.endLine && b.startLine <= a.endLine) {
-        const originalLines = splitLines(ctx.originalNormalized);
+        const originalLines = fileLines;
         const rows = serveRowsForEdit(entries[b.arrayPos]!.edit, ctx.originalHashes);
         const error = new DomainError("E_BATCH_ABORT", {
           earlierIndex: a.itemIndex,

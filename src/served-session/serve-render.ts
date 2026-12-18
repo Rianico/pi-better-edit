@@ -412,9 +412,47 @@ interface ServedAnchorHit {
   /** SAFETY: the served anchor that opens the candidate. */
   anchor: string;
   /** SAFETY: every served position that carried the anchor, in served order. */
-  entries: ServedAnchorEntry[];
+  entries: readonly ServedAnchorEntry[];
   /** SAFETY: `canonDigest` of the candidate's remainder, ready to compare against the entries. */
   candidateDigest: string;
+}
+
+export interface ServedAnchorEvidence {
+  hasAnchor(anchor: string): boolean;
+  uniquePosition(anchor: string): number | undefined;
+  uniqueIndex(anchor: string): number | undefined;
+  entriesFor(anchor: string): readonly ServedAnchorEntry[] | undefined;
+}
+
+export function buildServedAnchorEvidence(
+  served: readonly (string | null)[],
+  canonDigests: readonly (string | null)[],
+): ServedAnchorEvidence {
+  const entries = new Map<string, ServedAnchorEntry[]>();
+  const positions = new Map<string, number>();
+  for (let pos = 0; pos < served.length; pos++) {
+    const anchor = served[pos];
+    if (anchor === null || anchor === undefined) continue;
+    positions.set(anchor, positions.has(anchor) ? -1 : pos + 1);
+    const digest = pos < canonDigests.length ? (canonDigests[pos] ?? null) : null;
+    if (digest === null) continue;
+    const list = entries.get(anchor);
+    const entry = { servedLine: pos + 1, canonDigest: digest };
+    if (list) list.push(entry);
+    else entries.set(anchor, [entry]);
+  }
+  return {
+    hasAnchor: (anchor) => positions.has(anchor),
+    uniquePosition: (anchor) => {
+      const pos = positions.get(anchor);
+      return pos !== undefined && pos > 0 ? pos : undefined;
+    },
+    uniqueIndex: (anchor) => {
+      const pos = positions.get(anchor);
+      return pos !== undefined && pos > 0 ? pos - 1 : undefined;
+    },
+    entriesFor: (anchor) => entries.get(anchor),
+  };
 }
 
 /** Anchor-shape parse derived from `HASH_LEN`/`HASH_RE`: optional diff-marker strip, then the shared width, separator, and class. */
@@ -441,24 +479,28 @@ function collectServedAnchorHits(
   lines: readonly string[],
   served: readonly (string | null)[],
   canonDigests: readonly (string | null)[],
+  evidence?: ServedAnchorEvidence,
 ): ServedAnchorHit[] {
   const byAnchor = new Map<string, ServedAnchorEntry[]>();
-  for (let pos = 0; pos < served.length; pos++) {
-    const anchor = served[pos];
-    if (anchor === null || anchor === undefined) continue;
-    const digest = pos < canonDigests.length ? (canonDigests[pos] ?? null) : null;
-    if (digest === null) continue;
-    const list = byAnchor.get(anchor);
-    const entry = { servedLine: pos + 1, canonDigest: digest };
-    if (list) list.push(entry);
-    else byAnchor.set(anchor, [entry]);
+  if (evidence === undefined) {
+    for (let pos = 0; pos < served.length; pos++) {
+      const anchor = served[pos];
+      if (anchor === null || anchor === undefined) continue;
+      const digest = pos < canonDigests.length ? (canonDigests[pos] ?? null) : null;
+      if (digest === null) continue;
+      const list = byAnchor.get(anchor);
+      const entry = { servedLine: pos + 1, canonDigest: digest };
+      if (list) list.push(entry);
+      else byAnchor.set(anchor, [entry]);
+    }
+    if (byAnchor.size === 0) return [];
   }
-  if (byAnchor.size === 0) return [];
   const hits: ServedAnchorHit[] = [];
   for (let index = 0; index < lines.length; index++) {
     const parsed = anchorShapeFromLine(lines[index]!);
     if (!parsed) continue;
-    const entries = byAnchor.get(parsed.anchor);
+    const entries =
+      evidence !== undefined ? evidence.entriesFor(parsed.anchor) : byAnchor.get(parsed.anchor);
     if (!entries) continue;
     hits.push({ index, anchor: parsed.anchor, entries, candidateDigest: canonDigest(parsed.tail) });
   }
@@ -477,8 +519,9 @@ export function findServedHashEcho(
   served: readonly (string | null)[],
   canonDigests: readonly (string | null)[],
   start = 1,
+  evidence?: ServedAnchorEvidence,
 ): ServedHashEchoMatch | undefined {
-  for (const hit of collectServedAnchorHits(lines, served, canonDigests)) {
+  for (const hit of collectServedAnchorHits(lines, served, canonDigests, evidence)) {
     for (const entry of hit.entries) {
       if (entry.canonDigest === hit.candidateDigest) {
         return {
@@ -523,9 +566,10 @@ export function findServedPrefixMismatches(
   served: readonly (string | null)[],
   canonDigests: readonly (string | null)[],
   start = 1,
+  evidence?: ServedAnchorEvidence,
 ): ServedPrefixMismatch[] {
   const out: ServedPrefixMismatch[] = [];
-  for (const hit of collectServedAnchorHits(lines, served, canonDigests)) {
+  for (const hit of collectServedAnchorHits(lines, served, canonDigests, evidence)) {
     let exact = false;
     for (const entry of hit.entries) {
       if (entry.canonDigest === hit.candidateDigest) {
@@ -613,16 +657,20 @@ export function findNeverServedAnchorShapes(
   lines: readonly string[],
   served: readonly (string | null)[],
   start = 1,
+  evidence?: ServedAnchorEvidence,
 ): NeverServedAnchorShape[] {
   const servedSet = new Set<string>();
-  for (const anchor of served) {
-    if (anchor !== null && anchor !== undefined) servedSet.add(anchor);
+  if (evidence === undefined) {
+    for (const anchor of served) {
+      if (anchor !== null && anchor !== undefined) servedSet.add(anchor);
+    }
   }
   const out: NeverServedAnchorShape[] = [];
   for (let index = 0; index < lines.length; index++) {
     const parsed = anchorShapeFromLine(lines[index]!);
     if (!parsed) continue;
-    if (servedSet.has(parsed.anchor)) continue;
+    if (evidence !== undefined ? evidence.hasAnchor(parsed.anchor) : servedSet.has(parsed.anchor))
+      continue;
     out.push({ k: index + 1, line: start + index, anchor: parsed.anchor });
   }
   return out;

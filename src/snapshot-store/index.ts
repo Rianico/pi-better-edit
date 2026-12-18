@@ -16,8 +16,10 @@ import {
   decodeSnapshotLineageIds,
   decodeSnapshotLineageRange,
   encodeSnapshotLineage,
+  encodeSnapshotLineageColumns,
   snapshotLineageByteLengthMatches,
 } from "../snapshot-lineage.js";
+import type { LineTable } from "../hashline/line-table.js";
 import type { HashSnapshotUpsertOptions } from "./snapshot-io.js";
 import {
   epochKey,
@@ -354,8 +356,9 @@ export function getSnapshot(
   path: string,
   content: string,
   corruptPolicy: "delete" | "keep" = "delete",
+  precomputedSnapshotHash?: string,
 ): string[] | undefined {
-  const snapshotHash = cacheKey(contentChecksum(content));
+  const snapshotHash = precomputedSnapshotHash ?? cacheKey(contentChecksum(content));
   const row = snapshotStmts(store.db).findSnapshot(path, snapshotHash);
   if (!row) return undefined;
   if (row.anchor_generation !== ANCHOR_GENERATION) {
@@ -426,6 +429,11 @@ export interface SnapshotDescriptor {
    * counter ids; when absent, the engine derives identities by pairing against `S_latest`.
    */
   lineIds?: readonly (number | null)[];
+  /**
+   * The immutable content version this descriptor materializes, when the caller holds one: its
+   * lines, anchors and lazy digest views are used directly instead of re-splitting and re-hashing.
+   */
+  lineTable?: LineTable;
 }
 
 function planFor(options?: HashSnapshotUpsertOptions): MaterializePlan {
@@ -633,6 +641,15 @@ interface InheritedIdentities {
   inherited: Map<number, number>;
 }
 
+function requireLineId(value: number): number {
+  if (!Number.isInteger(value) || value < 0 || value > 0xffffffff) {
+    throw new DomainError("E_INTERNAL_INVARIANT", {
+      message: `line id must be a uint32, got ${String(value)}.`,
+    });
+  }
+  return value >>> 0;
+}
+
 /**
  * Indexes the caller's working-buffer identity array for the commit: entry `i` is line `i + 1`,
  * `null` meaning "created by this batch, allocate a fresh id". Absent entries (a caller whose map and
@@ -656,7 +673,11 @@ function workingBufferIdentities(
  * batch's inserted lines and take a fresh counter block. With no prior snapshot for the path, every line
  * is unpaired.
  */
-function pairAgainstLatest(store: HashStore, path: string, lines: string[]): InheritedIdentities {
+function pairAgainstLatest(
+  store: HashStore,
+  path: string,
+  lines: readonly string[],
+): InheritedIdentities {
   const inherited = new Map<number, number>();
   const stmts = snapshotStmts(store.db);
   const latest = stmts.latestSnapshot(path);
@@ -779,9 +800,9 @@ function materializeSnapshotInTxn(
   descriptor: SnapshotDescriptor,
   plan: MaterializePlan,
 ): MaterializedSnapshot | undefined {
-  const { path, snapshotHash, lineCount, hashes, content } = descriptor;
+  const { path, snapshotHash, lineCount, hashes, content, lineTable } = descriptor;
   const { retireLeases, leases, servedMirror, statKey } = plan;
-  const lines = splitLines(content);
+  const lines: readonly string[] = lineTable?.lines ?? splitLines(content);
   const stmts = snapshotStmts(store.db);
   let existing = stmts.findSnapshot(path, snapshotHash);
   if (existing && existing.anchor_generation !== ANCHOR_GENERATION) {
@@ -807,17 +828,31 @@ function materializeSnapshotInTxn(
   }
   const startId = freshIds > 0 ? stmts.allocateLineIds(path, freshIds) : 0;
   let nextFreshId = startId;
-  const lineage = encodeSnapshotLineage(
-    hashes.map((hash, index) => {
-      const lineNumber = index + 1;
-      return {
-        lineId: inherited.get(lineNumber) ?? nextFreshId++,
-        canonHash: canonDigestU32(lines[index] ?? ""),
-        rawHash: rawDigestU32(lines[index] ?? ""),
-        anchor: hash,
-      };
-    }),
-  );
+  let lineage: Uint8Array;
+  if (lineTable !== undefined && lineTable.lines.length === hashes.length) {
+    const ids = new Uint32Array(hashes.length);
+    for (let lineNumber = 1; lineNumber <= hashes.length; lineNumber++) {
+      ids[lineNumber - 1] = requireLineId(inherited.get(lineNumber) ?? nextFreshId++);
+    }
+    lineage = encodeSnapshotLineageColumns(
+      hashes,
+      ids,
+      lineTable.canonHashes(),
+      lineTable.rawHashes(),
+    );
+  } else {
+    lineage = encodeSnapshotLineage(
+      hashes.map((hash, index) => {
+        const lineNumber = index + 1;
+        return {
+          lineId: inherited.get(lineNumber) ?? nextFreshId++,
+          canonHash: canonDigestU32(lines[index] ?? ""),
+          rawHash: rawDigestU32(lines[index] ?? ""),
+          anchor: hash,
+        };
+      }),
+    );
+  }
   const insertedId = stmts.insertSnapshot(
     path,
     snapshotHash,

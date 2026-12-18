@@ -22,8 +22,8 @@ import { clearPath, clearSession, retireAnchorLine } from "./anchor-line-map.js"
 import { reportDiagnostic } from "../diagnostics.js";
 import {
   decodeSnapshotLineage,
-  decodeSnapshotLineageIds,
   decodeSnapshotLineageRange,
+  snapshotLineageLineIdsPresent,
 } from "../snapshot-lineage.js";
 
 export function sessionKeyFor(ctx?: { sessionManager?: { getSessionId(): string } }): string {
@@ -427,11 +427,11 @@ function buildStmts(db: DatabaseSync): ServedStmts {
         (row) => row.file_path,
       ),
     leaseRetireAbsent: (now, path, snapshotId) => {
-      const liveLineIds = new Set(
-        decodeSnapshotLineageIds(lineageOf(snapshotId)).map((row) => row.lineId),
-      );
       // SAFETY: the SELECT names exactly the integer `line_id` column.
       const active = activeLeaseLineIdsStmt.all(path) as unknown as { line_id: number }[];
+      if (active.length === 0) return;
+      const activeIds = new Set(active.map((lease) => lease.line_id));
+      const liveLineIds = snapshotLineageLineIdsPresent(lineageOf(snapshotId), activeIds);
       for (const lease of active) {
         if (liveLineIds.has(lease.line_id)) continue;
         retireLeaseLineStmt.run(now, path, lease.line_id);

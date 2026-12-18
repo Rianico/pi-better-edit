@@ -4,6 +4,7 @@ import {
   type ServedRow,
   fmtServedRows,
   type ResolvedRange,
+  type ServedAnchorEvidence,
 } from "./served-session/serve-render.js";
 import { servedPositionsOf } from "./served-session/serve-render.js";
 import { canonDigest } from "./hashline/hash-identity.js";
@@ -54,6 +55,8 @@ export interface ComputeDriftInput {
   /** Canon digests parallel to `served`, derived from the served rows' leases; absent or empty
    * preserves legacy hash-equality. */
   servedCanonDigests?: (string | null)[];
+  servedEvidence?: ServedAnchorEvidence;
+  resultCanonHashes?: Uint32Array;
 }
 
 export interface DriftNoticeResult {
@@ -68,6 +71,14 @@ function buildCurrentPosMap(resultHashes: string[]): Map<string, number> {
   for (let i = 0; i < resultHashes.length; i++) m.set(resultHashes[i]!, i);
   return m;
 }
+function uniqueServedPositionIn(input: ComputeDriftInput, hash: string): number | undefined {
+  if (input.servedEvidence !== undefined) {
+    return input.servedEvidence.uniqueIndex(hash);
+  }
+  const positions = servedPositionsOf(input.served, hash);
+  return positions.length === 1 ? positions[0] : undefined;
+}
+
 function resolveServedRange(input: ComputeDriftInput): {
   rangeFrom: number;
   rangeTo: number;
@@ -77,13 +88,13 @@ function resolveServedRange(input: ComputeDriftInput): {
     throw new DomainError("E_INTERNAL_INVARIANT", {
       message: "computeDrift requires range or intervals",
     });
-  const startPositions = servedPositionsOf(input.served, range.startHash);
-  const endPositions = servedPositionsOf(input.served, range.endHash);
+  const startPos = uniqueServedPositionIn(input, range.startHash);
+  const endPos = uniqueServedPositionIn(input, range.endHash);
   let servedStartIdx: number;
   let servedEndIdx: number;
-  if (startPositions.length === 1 && endPositions.length === 1) {
-    servedStartIdx = startPositions[0]!;
-    servedEndIdx = endPositions[0]!;
+  if (startPos !== undefined && endPos !== undefined) {
+    servedStartIdx = startPos;
+    servedEndIdx = endPos;
   } else {
     // Ref: docs/.archive_adrs/0023-lease-lineage-is-the-span-verification-authority-served-canons-retire.md
     servedStartIdx = range.startLine - 1;
@@ -107,13 +118,13 @@ function resolveIntervals(
     if (r.startLine > r.endLine) {
       return { from: r.startLine - 1, to: r.endLine - 1, delta: r.delta };
     }
-    const startPositions = servedPositionsOf(input.served, r.startHash);
-    const endPositions = servedPositionsOf(input.served, r.endHash);
+    const startPos = uniqueServedPositionIn(input, r.startHash);
+    const endPos = uniqueServedPositionIn(input, r.endHash);
     let s: number;
     let e: number;
-    if (startPositions.length === 1 && endPositions.length === 1) {
-      s = startPositions[0]!;
-      e = endPositions[0]!;
+    if (startPos !== undefined && endPos !== undefined) {
+      s = startPos;
+      e = endPos;
     } else {
       s = r.startLine - 1;
       e = r.endLine - 1;
@@ -165,6 +176,24 @@ function buildRotatedSurvivorCheck(
   const digests = input.servedCanonDigests;
   if (!digests || !digests.some((c) => c !== null)) return () => false;
   const spans = currentEditedSpans(intervals);
+  const resultCanon = input.resultCanonHashes;
+  if (resultCanon !== undefined) {
+    const remaining = new Map<number, number>();
+    for (let i = 0; i < input.resultLines.length; i++) {
+      if (isInSpans(i, spans)) continue;
+      const c = resultCanon[i]!;
+      remaining.set(c, (remaining.get(c) ?? 0) + 1);
+    }
+    return (_servedHash, servedPos) => {
+      const c = digests[servedPos] ?? null;
+      if (c === null) return false;
+      const key = Number(c);
+      const left = remaining.get(key) ?? 0;
+      if (left <= 0) return false;
+      remaining.set(key, left - 1);
+      return true;
+    };
+  }
   const remaining = new Map<string, number>();
   for (let i = 0; i < input.resultLines.length; i++) {
     if (isInSpans(i, spans)) continue;
@@ -358,16 +387,25 @@ export async function scanDrift(input: {
   range?: ResolvedRange;
   intervals?: ResolvedRange[];
   path: string;
+  servedCanonDigests?: (string | null)[];
+  servedEvidence?: ServedAnchorEvidence;
+  resultCanonHashes?: Uint32Array;
 }): Promise<DriftScan | undefined> {
   const handle = createSessionHandle(input.sessionKey, input.path);
   const reported = await handle.driftReported();
-  const servedCanonDigests = await handle.loadCanonDigests().catch(() => [] as (string | null)[]);
+  const servedCanonDigests =
+    input.servedCanonDigests ??
+    (await handle.loadCanonDigests().catch(() => [] as (string | null)[]));
   const driftInput: ComputeDriftInput = {
     served: input.served,
     resultHashes: input.resultHashes,
     resultLines: input.resultLines,
     reported,
     ...(servedCanonDigests.length > 0 ? { servedCanonDigests } : {}),
+    ...(input.servedEvidence !== undefined ? { servedEvidence: input.servedEvidence } : {}),
+    ...(input.resultCanonHashes !== undefined
+      ? { resultCanonHashes: input.resultCanonHashes }
+      : {}),
     ...(input.intervals ? { intervals: input.intervals } : {}),
     ...(input.range ? { range: input.range } : {}),
   };
