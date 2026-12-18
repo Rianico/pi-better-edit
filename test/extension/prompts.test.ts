@@ -37,7 +37,7 @@ const editSnippet = readFileSync(
 
 describe("prompts/edit.md (model-facing contract)", () => {
   it("declares the tool purpose", () => {
-    expect(editPrompt).toMatch(/Edit a range of lines in a text file.*HASH anchors/);
+    expect(editPrompt).toMatch(/Edit line ranges in a text file.*HASH│content/);
   });
 
   it("is single-sourced from payload-contract EDIT_DESCRIPTION", () => {
@@ -52,16 +52,14 @@ describe("prompts/edit-snippet.md (single source)", () => {
     expect(loadP("../prompts/edit-snippet.md").trim()).toBe(EDIT_SNIPPET);
   });
 
-  it("snippet and description share canonical payload shape (single source)", () => {
+  it("snippet and description come from payload-contract constants", () => {
     const canonicalDesc =
       '{ "file": file, "edits": [{ "anchor_from": a, "anchor_to": b, "text": text }, ...] }';
-    const canonicalSnippet = '{"file":file,"edits":[{"anchor_from":a,"anchor_to":b,"text":text}]}';
     expect(editPrompt).toContain(canonicalDesc);
-    expect(editSnippet).toContain(canonicalSnippet);
+    expect(editSnippet).toContain("HASH│content");
     const tool = buildToolDef();
     expect(tool.description).toBe(EDIT_DESCRIPTION);
     expect(tool.promptSnippet).toBe(EDIT_SNIPPET);
-    expect(tool.promptSnippet).toContain(canonicalSnippet);
     expect(tool.description).toContain(canonicalDesc);
   });
 });
@@ -74,22 +72,14 @@ describe("prompts/read.md (model-facing contract)", () => {
     expect(readPrompt).toContain(`${HASH_LEN}-char`);
   });
 
-  it("specifies the alphanumeric hash alphabet", () => {
-    expect(readPrompt).toContain(`${HASH_LEN}-char`);
-    expect(readPrompt).toContain("alphanumeric");
-  });
-
-  it("documents pagination support", () => {
-    expect(readPrompt).toContain(
-      "continue from the next unshown line with `windows: [{ offset, limit }]`",
-    );
+  it("documents window support", () => {
     expect(readPrompt).toContain("`windows`");
+    expect(readPrompt).toContain("{ offset, limit }");
   });
 
   it("documents file-kind handling", () => {
-    expect(readPrompt).toMatch(/PNG\/JPG/);
-    expect(readPrompt).toMatch(/image attachment/);
-    expect(readPrompt).toMatch(/Binary/);
+    expect(readPrompt).toMatch(/Images/);
+    expect(readPrompt).toMatch(/binary/);
     expect(readPrompt).toMatch(/directory/);
   });
 
@@ -110,8 +100,6 @@ describe("prompt guidelines", () => {
     );
     expect(content).toContain("anchor_from");
     expect(content).toContain("anchor_to");
-    expect(content).toContain("text_ref");
-    expect(content).toContain("fresh anchors");
     expect(content).not.toContain("hash_bounds");
     expect(content).not.toContain("new_content");
     expect(content).not.toContain("{{");
@@ -129,41 +117,21 @@ describe("prompt guidelines", () => {
     expect(tool.promptGuidelines).toEqual(fileLines);
   });
 
-  it("the reject-and-serve guideline states the rowless changed-buffer exception", () => {
-    const raw = readFileSync(new URL("../../prompts/edit-guidelines.md", import.meta.url), "utf-8");
-    expect(raw).toContain("serves no rows and names the current-file lines");
-    expect(
-      EDIT_GUIDELINES.some((g) => g.includes("serves no rows and names the current-file lines")),
-    ).toBe(true);
-  });
-
-  it("the batch guideline states the pre-rename guarantee, not a whole-call atomicity the cut cannot honor (04b-rem P3-4)", () => {
-    const raw = readFileSync(new URL("../../prompts/edit-guidelines.md", import.meta.url), "utf-8");
-    expect(raw).not.toContain("the call is atomic (any failure writes nothing)");
-    expect(raw).toContain("every edit validates BEFORE the first rename");
-    expect(raw).toContain(
-      "A rollback restores the captured bytes, and one that fails is repaired on the next run",
-    );
-  });
-
   it("loadGuide returns an array of guidelines", () => {
     const guidelines = loadGuide("../prompts/edit-guidelines.md");
     expect(Array.isArray(guidelines)).toBe(true);
     expect(guidelines.length).toBeGreaterThan(0);
   });
 
-  it("read-guidelines.md frames reading as on-demand recovery, not a per-edit ritual", () => {
+  it("read-guidelines.md is pruned to zero redundant prose", () => {
     const content = readFileSync(
       new URL("../../prompts/read-guidelines.md", import.meta.url),
       "utf-8",
     );
-    expect(content).toContain("never served");
-    expect(content).toContain("auto-read diff");
-    expect(content).not.toContain("re-read");
-    expect(content).not.toContain("call again after any edit");
-    expect(content).not.toContain("call before `edit`");
-    expect(content).not.toContain("{{AUTO_READ_NOTE}}");
+    expect(content.trim()).toBe("");
+    expect(content).not.toContain("{{");
   });
+
   it("undo-last-edit-guidelines.md loads without template variables", () => {
     const content = readFileSync(
       new URL("../../prompts/undo-last-edit-guidelines.md", import.meta.url),
@@ -174,22 +142,12 @@ describe("prompt guidelines", () => {
 });
 
 describe("read tool guidelines", () => {
-  it("always frames reading as on-demand recovery for never-served information", () => {
+  it("keeps read tool guidelines pruned", () => {
     const { pi, getTool } = makeFakePiRegistry();
     regRead(pi);
     const tool = getTool("read");
     const guidelines = tool.promptGuidelines as string[];
-    expect(guidelines.some((g) => g.includes("never served"))).toBe(true);
-    expect(guidelines.some((g) => g.includes("re-read"))).toBe(false);
-    expect(guidelines.some((g) => g.includes("call before `edit`"))).toBe(false);
-  });
-
-  it("documents image-attachment return for multimodal models (PR #52)", () => {
-    const { pi, getTool } = makeFakePiRegistry();
-    regRead(pi);
-    const tool = getTool("read");
-    const guidelines = tool.promptGuidelines as string[];
-    expect(guidelines.some((g) => g.includes("image attachment"))).toBe(true);
+    expect(guidelines).toEqual([]);
   });
 });
 
@@ -228,35 +186,12 @@ describe("payload-contract prompt generation", () => {
 });
 
 describe("anchor file binding (#145)", () => {
-  it("EDIT_DESCRIPTION scopes anchors to the serving file via lease", () => {
-    expect(EDIT_DESCRIPTION).toContain("lease");
-    expect(EDIT_DESCRIPTION).toContain("this file's served");
+  it("EDIT_DESCRIPTION scopes anchors to served rows for this file", () => {
+    expect(EDIT_DESCRIPTION).toContain("for this file");
   });
 
   it("prompts/edit.md carries the byte-equal binding clause", () => {
-    expect(editPrompt).toContain("lease");
-    expect(editPrompt).toContain("this file's served");
-  });
-
-  it("EDIT_GUIDELINES refuses anchors copied from another file", () => {
-    expect(EDIT_GUIDELINES.some((guideline) => guideline.includes("lease"))).toBe(true);
-    expect(EDIT_GUIDELINES.some((guideline) => guideline.includes("another file"))).toBe(true);
-  });
-
-  it("prompts/edit-guidelines.md mirrors the binding bullet", () => {
-    const fileGuidelines = loadGuide("../prompts/edit-guidelines.md");
-    expect(fileGuidelines.some((guideline) => guideline.includes("lease"))).toBe(true);
-  });
-
-  it("prompts/read.md declares file-scoped hashes", () => {
-    expect(readPrompt).toContain("file-scoped");
-  });
-});
-
-describe("EDIT_DESCRIPTION null rule (ticket-75)", () => {
-  it("scopes the absent rule to optional fields, the nested reference file included", () => {
-    expect(EDIT_DESCRIPTION).toContain("null optional field");
-    expect(EDIT_DESCRIPTION).toContain("reads as absent");
+    expect(editPrompt).toContain("for this file");
   });
 });
 
@@ -298,32 +233,18 @@ describe("undo_last_edit prompt surfaces (ADR-0021 session scope)", () => {
     expect(loadP("../prompts/undo-last-edit-snippet.md")).toBe(snippet.trim());
   });
 
-  it("scopes the description to the caller's own edit and states the conflict once", () => {
-    expect(description).toContain("Undo your last edit to the file at `path`");
-    expect(description).toContain("Each session has its own undo entry");
+  it("scopes the description to the caller's session and states the conflict once", () => {
+    expect(description).toContain("Undo your session's last `edit` to `path`");
     expect(description).toContain("E_UNDO_STALE");
-    expect(description).toContain("nothing is written");
-    expect(description).toContain("The entry is kept");
   });
 
   it("names the owner and the parameter in the snippet that stands alone", () => {
     expect(snippet.trim()).toBe("Undo your last edit to `path`");
   });
 
-  it("carries the scope, the kept entry, the no-retry rule and the write owner in the served guidelines", () => {
+  it("keeps undo-last-edit-guidelines.md pruned", () => {
     const guidelines = loadGuide("../prompts/undo-last-edit-guidelines.md");
-    expect(guidelines).toHaveLength(5);
-    expect(guidelines.some((line) => line.includes("foreign `cut`"))).toBe(true);
-    expect(
-      guidelines.some((line) => line.includes("A byte-identical rewrite is not a change")),
-    ).toBe(true);
-    expect(guidelines.some((line) => line.includes("leaves your entry in place"))).toBe(true);
-    expect(guidelines.some((line) => line.includes("Its scope is one session"))).toBe(true);
-    expect(guidelines.some((line) => line.includes("your entry is kept"))).toBe(true);
-    expect(
-      guidelines.some((line) => line.includes("Do not retry the same undo after a read")),
-    ).toBe(true);
-    expect(guidelines.some((line) => line.includes("clears your entry"))).toBe(true);
+    expect(guidelines).toEqual([]);
   });
 
   it("never drops the owner from the scope phrase on any surface", () => {

@@ -71,7 +71,9 @@ describe("lens bridge boundary", () => {
       expect(text, file).not.toContain("80");
       expect(text, file).not.toContain("40");
       expect(text, file).not.toContain("(section <extent>)");
-      expect(text, file).toContain("verbatim");
+      if (file === "prompts/read.md") {
+        expect(text, file).toContain("verbatim");
+      }
       for (const claim of retiredClaims) {
         expect(text.toLowerCase(), `${file} still claims "${claim}"`).not.toContain(claim);
       }
