@@ -312,6 +312,20 @@ function resolveEdit(
     reversed: byContent.reversed,
   };
 }
+/**
+ * Whether the resolved target span is already byte-for-byte the supplied replacement lines, so the
+ * source-edit path can omit the redundant target mutation span.
+ */
+function targetMatchesContent(resolved: RHEdit, fileLines: readonly string[]): boolean {
+  if (resolved.placement !== undefined) return false;
+  const t1 = resolved.hash_bounds[0].line;
+  const t2 = resolved.hash_bounds[1].line;
+  return (
+    t2 - t1 + 1 === resolved.content_lines.length &&
+    fileLines.slice(t1 - 1, t2).every((line, k) => line === resolved.content_lines[k])
+  );
+}
+
 export function applyEdit(
   content: string,
   edit: HEdit,
@@ -528,11 +542,7 @@ export function applyEdit(
         inserted: 0,
       });
     }
-    const targetSame =
-      resolved.placement === undefined &&
-      t2 - t1 + 1 === resolved.content_lines.length &&
-      lineIndex.fileLines.slice(t1 - 1, t2).every((line, k) => line === resolved.content_lines[k]);
-    if (!targetSame) {
+    if (!targetMatchesContent(resolved, lineIndex.fileLines)) {
       mutationSpans.push({
         startLine: targetRange.startLine,
         endLine: targetRange.endLine,
@@ -601,14 +611,7 @@ export function applyEdit(
             lines: [],
           });
         }
-        const targetSame =
-          resolved.placement === undefined &&
-          resolved.hash_bounds[1].line - resolved.hash_bounds[0].line + 1 ===
-            resolved.content_lines.length &&
-          lineIndex.fileLines
-            .slice(resolved.hash_bounds[0].line - 1, resolved.hash_bounds[1].line)
-            .every((line, k) => line === resolved.content_lines[k]);
-        if (!targetSame) {
+        if (!targetMatchesContent(resolved, lineIndex.fileLines)) {
           spans.push({
             startLine: targetRange.startLine,
             endLine: targetRange.endLine,

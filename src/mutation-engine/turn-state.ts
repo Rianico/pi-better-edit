@@ -3,39 +3,18 @@
  * canon and blocked views, and the one lease identity source a batch shares. Nothing here
  * outlives the turn.
  */
-import { isExpiredActiveLease, type HashStore } from "../hash-store.js";
+import type { HashStore } from "../hash-store.js";
 import { canonicalAnchorPath } from "../hashline/hash-identity.js";
-import type { LeaseSpanSource, OutlineFoldRange } from "../hashline/resolve.js";
+import type { LeaseSpanSource } from "../hashline/resolve.js";
 import { xxh32 } from "../hashline/hasher.js";
 import { LineTable, type LineSpliceSpan } from "../hashline/line-table.js";
 import { splitLines } from "../utils.js";
-import { lineIdsByLine, isCurrentSnapshotEpoch, positionsByIdentity } from "../snapshot-store";
+import { lineIdsByLine, positionsByIdentity } from "../snapshot-store";
 import {
   buildServedAnchorEvidence,
   type ServedAnchorEvidence,
 } from "../served-session/serve-render.js";
-import {
-  loadAnchorHomes,
-  loadLeases,
-  loadOutlineFolds,
-  type ServedLease,
-} from "../served-session/session.js";
-
-function activeLeases(
-  store: HashStore,
-  sessionKey: string,
-  absolutePath: string,
-): Map<string, ServedLease> {
-  const byAnchor = new Map<string, ServedLease>();
-  // Ref: docs/.archive_adrs/0045-ttl-ends-lease-resolution.md
-  const now = Date.now();
-  for (const lease of loadLeases(store, sessionKey, absolutePath)) {
-    if (!isCurrentSnapshotEpoch(lease.served_snapshot_hash)) continue;
-    if (isExpiredActiveLease(lease, now)) continue;
-    byAnchor.set(lease.anchor, lease);
-  }
-  return byAnchor;
-}
+import { activeLeasesByAnchor, createLeaseSpanSource } from "./lease-span-source.js";
 
 export interface TurnFileStateInput {
   store: HashStore;
@@ -95,7 +74,7 @@ export class TurnFileState {
       blockedHashes: this.blockedHashes,
     });
 
-    const byAnchor = activeLeases(this.store, this.sessionKey, this.absolutePath);
+    const byAnchor = activeLeasesByAnchor(this.store, this.sessionKey, this.absolutePath);
     const leasedIds = new Set<number>();
     for (const lease of byAnchor.values()) leasedIds.add(lease.line_id);
     if (input.usePositionsByIdentity === true) {
@@ -114,34 +93,14 @@ export class TurnFileState {
         }
       }
     }
-    // Ref: docs/adr/0016-outline-mode-point-anchors.md
-    const outlineFolds: OutlineFoldRange[] = loadOutlineFolds(
-      this.store,
-      this.sessionKey,
-      this.absolutePath,
-    );
-    const { store, sessionKey, absolutePath } = this;
-    const currentSnapshotHash = (): string => this.table.snapshotHash();
-    this.leaseSource = {
-      get currentSnapshotHash(): string {
-        return currentSnapshotHash();
-      },
-      leaseFor: (anchor) => {
-        const lease = byAnchor.get(anchor);
-        if (!lease) return undefined;
-        return {
-          lineId: lease.line_id,
-          canonHash: lease.canon_hash,
-          servedSnapshotHash: lease.served_snapshot_hash,
-          servedLineNumber: lease.served_line_number,
-          retiredAt: lease.retired_at,
-        };
-      },
+    this.leaseSource = createLeaseSpanSource({
+      store: this.store,
+      sessionKey: this.sessionKey,
+      absolutePath: this.absolutePath,
+      leases: byAnchor,
+      currentSnapshotHash: () => this.table.snapshotHash(),
       rebasedLineOf: (lineId) => this.leasedPositions.get(lineId),
-      anchorHomes: (anchor) =>
-        loadAnchorHomes(store, sessionKey, anchor).filter((home) => home !== absolutePath),
-      ...(outlineFolds.length > 0 ? { outlineFolds } : {}),
-    };
+    });
   }
 
   get lineTable(): LineTable {

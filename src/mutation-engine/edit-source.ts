@@ -9,18 +9,13 @@ import { readNormFile } from "../file-reader.js";
 import { splitLines } from "../utils.js";
 import { SERVED_MAX_LINES } from "../constants.js";
 import type { LineEnding, LineEndingCounts } from "../edit-diff.js";
-import { isExpiredActiveLease, type HashStore } from "../hash-store.js";
+import type { HashStore } from "../hash-store.js";
 import type { LeaseSpanSource } from "../hashline/resolve.js";
-import {
-  createSessionHandle,
-  loadAnchorHomes,
-  loadLeases,
-  loadOutlineFolds,
-  type ServedLease,
-} from "../served-session/session.js";
-import { snapshotHashFor, positionsByIdentity, isCurrentSnapshotEpoch } from "../snapshot-store";
+import { createSessionHandle } from "../served-session/session.js";
+import { snapshotHashFor, positionsByIdentity } from "../snapshot-store";
 import { DomainError } from "../domain-errors.js";
 import { identityPositions } from "./batch-span-gate.js";
+import { createLeaseSpanSource } from "./lease-span-source.js";
 import { reportDiagnostic } from "../diagnostics.js";
 
 export interface EditFileSource {
@@ -169,13 +164,14 @@ export async function loadForeignServedView(input: {
 
 /**
  * Builds the read-only lease identity source for one edit (spec §3.1.1). Leases come straight from
- * `served_leases`; the `line_id` -> current-line map comes from the working buffer's own identity map
- * when one is in flight (a chained batch edit), else from `line_lineage(C)` when the edit load path
- * materialized C, else from an in-memory `pairSnapshots(S_latest, content)` for preview. Nothing is
- * written: the edit path never re-stamps a lease. A lease from a superseded snapshot epoch — anchor
- * generation or canon version (#339) — is never honoured, because the open-time sweep cannot cover
- * rows written after it and a prior canon's `line_id` pairing is not evidence under today's canon;
- * and `anchorHomes` stays a callback so the session-wide home lookup costs nothing on the happy path.
+ * `served_leases` through the shared `createLeaseSpanSource`; the `line_id` -> current-line map comes
+ * from the working buffer's own identity map when one is in flight (a chained batch edit), else from
+ * `line_lineage(C)` when the edit load path materialized C, else from an in-memory
+ * `pairSnapshots(S_latest, content)` for preview. Nothing is written: the edit path never re-stamps a
+ * lease. A lease from a superseded snapshot epoch — anchor generation or canon version (#339) — is
+ * never honoured, because the open-time sweep cannot cover rows written after it and a prior canon's
+ * `line_id` pairing is not evidence under today's canon; `anchorHomes` loads the session's homes once
+ * on first use, so the happy path pays nothing.
  */
 export function leaseSpanSource(input: {
   store: HashStore;
@@ -184,38 +180,17 @@ export function leaseSpanSource(input: {
   content: string;
   currentIds?: (number | null)[];
 }): LeaseSpanSource {
-  const byAnchor = new Map<string, ServedLease>();
-  // Ref: docs/.archive_adrs/0045-ttl-ends-lease-resolution.md
-  const now = Date.now();
-  for (const lease of loadLeases(input.store, input.sessionKey, input.absolutePath)) {
-    if (!isCurrentSnapshotEpoch(lease.served_snapshot_hash)) continue;
-    if (isExpiredActiveLease(lease, now)) continue;
-    byAnchor.set(lease.anchor, lease);
-  }
   const positions = input.currentIds
     ? identityPositions(input.currentIds)
     : positionsByIdentity(input.store, input.absolutePath, input.content);
-  const { store, sessionKey, absolutePath } = input;
-  // Ref: docs/adr/0016-outline-mode-point-anchors.md
-  const outlineFolds = loadOutlineFolds(store, sessionKey, absolutePath);
-  return {
-    currentSnapshotHash: snapshotHashFor(input.content),
-    leaseFor: (anchor) => {
-      const lease = byAnchor.get(anchor);
-      if (!lease) return undefined;
-      return {
-        lineId: lease.line_id,
-        canonHash: lease.canon_hash,
-        servedSnapshotHash: lease.served_snapshot_hash,
-        servedLineNumber: lease.served_line_number,
-        retiredAt: lease.retired_at,
-      };
-    },
+  const snapshotHash = snapshotHashFor(input.content);
+  return createLeaseSpanSource({
+    store: input.store,
+    sessionKey: input.sessionKey,
+    absolutePath: input.absolutePath,
+    currentSnapshotHash: () => snapshotHash,
     rebasedLineOf: (lineId) => positions.get(lineId),
-    anchorHomes: (anchor) =>
-      loadAnchorHomes(store, sessionKey, anchor).filter((home) => home !== absolutePath),
-    ...(outlineFolds.length > 0 ? { outlineFolds } : {}),
-  };
+  });
 }
 
 /**

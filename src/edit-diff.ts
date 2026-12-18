@@ -365,6 +365,12 @@ function mergeContextPart(
   return next;
 }
 
+/**
+ * Common leading/trailing line counts, matching both text and (when supplied) line identity. The
+ * suffix is trimmed only when its boundary line identity is unique on both sides: Myers pairs on text
+ * alone, so trimming across a repeated identity could change the rendered pairing; a duplicate
+ * boundary keeps the untrimmed span for exact parity with whole-file diffing.
+ */
 function commonEdgeCount(
   oldLines: readonly string[],
   newLines: readonly string[],
@@ -393,9 +399,17 @@ function commonEdgeCount(
     suffix += 1;
   }
   if (suffix > 0) {
-    const boundary = oldLines[oldLines.length - suffix]!;
-    const uniqueInOld = oldLines.indexOf(boundary) === oldLines.lastIndexOf(boundary);
-    const uniqueInNew = newLines.indexOf(boundary) === newLines.lastIndexOf(boundary);
+    let uniqueInOld: boolean;
+    let uniqueInNew: boolean;
+    if (oldHashes !== undefined && newHashes !== undefined) {
+      const boundaryHash = oldHashes[oldLines.length - suffix]!;
+      uniqueInOld = oldHashes.indexOf(boundaryHash) === oldHashes.lastIndexOf(boundaryHash);
+      uniqueInNew = newHashes.indexOf(boundaryHash) === newHashes.lastIndexOf(boundaryHash);
+    } else {
+      const boundary = oldLines[oldLines.length - suffix]!;
+      uniqueInOld = oldLines.indexOf(boundary) === oldLines.lastIndexOf(boundary);
+      uniqueInNew = newLines.indexOf(boundary) === newLines.lastIndexOf(boundary);
+    }
     if (!uniqueInOld || !uniqueInNew) suffix = 0;
   }
   return { prefix, suffix };
@@ -404,8 +418,11 @@ function commonEdgeCount(
 /**
  * The alignment `genDiff` renders. Myers text pairing is the base; both sides' anchors refine it only
  * when each array covers its own content line-for-line. Identical leading/trailing lines (with matching
- * identities when anchors are supplied) are split off before Myers runs, so a local edit pays for its
- * edited interval rather than the whole file.
+ * identities when anchors are supplied) are split off before Myers runs, so a local edit's Myers work
+ * is bounded to its edited interval when the boundary identity is unique. `renderLines` still splits
+ * the whole content, so that part remains linear in file size; and a repeated boundary identity keeps
+ * the suffix untrimmed, so an edit with no common prefix can still fall back to whole-content Myers to
+ * keep rendered output identical.
  */
 function diffParts(
   oldContent: string,

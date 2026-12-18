@@ -82,13 +82,16 @@ export class LineTable {
   private startsCache: readonly number[] | undefined;
   private snapshotHashCache: string | undefined;
 
-  private constructor(init: LineTableInit) {
+  private constructor(init: LineTableInit, owned: boolean) {
     this.content = init.content;
-    this.lines = init.lines as string[];
-    this.anchors = init.anchors as string[];
+    this.lines = owned ? (init.lines as string[]) : [...init.lines];
+    this.anchors = owned ? (init.anchors as string[]) : [...init.anchors];
     this.lineIds =
-      (init.lineIds as (number | null)[] | undefined) ??
-      Array.from<number | null>({ length: init.lines.length }).fill(null);
+      init.lineIds === undefined
+        ? Array.from<number | null>({ length: init.lines.length }).fill(null)
+        : owned
+          ? (init.lineIds as (number | null)[])
+          : [...init.lineIds];
     this.blockedSeed = init.blockedHashes === undefined ? [] : [...init.blockedHashes];
     this.usedBits = init.usedBits;
     this.usedMaxIndex = init.usedMaxIndex ?? -1;
@@ -98,8 +101,12 @@ export class LineTable {
     this.snapshotHashCache = init.snapshotHash;
   }
 
+  private static fromOwned(init: LineTableInit): LineTable {
+    return new LineTable(init, true);
+  }
+
   static fromLines(init: LineTableInit): LineTable {
-    return new LineTable(init);
+    return new LineTable(init, false);
   }
 
   static fromContent(
@@ -108,11 +115,11 @@ export class LineTable {
     lineIds?: readonly (number | null)[],
     blockedHashes?: Iterable<string>,
   ): LineTable {
-    return new LineTable({
+    return LineTable.fromOwned({
       content,
       lines: splitLines(content),
-      anchors,
-      ...(lineIds !== undefined ? { lineIds } : {}),
+      anchors: [...anchors],
+      ...(lineIds !== undefined ? { lineIds: [...lineIds] } : {}),
       ...(blockedHashes !== undefined ? { blockedHashes } : {}),
     });
   }
@@ -165,12 +172,28 @@ export class LineTable {
     return this.snapshotHashCache;
   }
 
+  /**
+   * A new table with the same content and cached views and the supplied identity arrays. The blocked
+   * seed always carries over; the used-anchor bits/watermark carry over only when the anchors are
+   * unchanged, since changed anchors must be re-marked before the next allocation.
+   */
   withIdentity(anchors: readonly string[], lineIds: readonly (number | null)[]): LineTable {
-    return new LineTable({
+    const anchorsUnchanged =
+      anchors.length === this.anchors.length &&
+      anchors.every((anchor, index) => anchor === this.anchors[index]);
+    const carriedBits = anchorsUnchanged ? this.usedBits : undefined;
+    return LineTable.fromOwned({
       content: this.content,
       lines: this.lines,
-      anchors,
-      lineIds,
+      anchors: [...anchors],
+      lineIds: [...lineIds],
+      ...(this.blockedSeed.length > 0 ? { blockedHashes: this.blockedSeed } : {}),
+      ...(carriedBits !== undefined
+        ? { usedBits: carriedBits, usedMaxIndex: this.usedMaxIndex }
+        : {}),
+      ...(carriedBits === undefined && anchorsUnchanged && this.usedMaxIndex >= 0
+        ? { usedMaxIndex: this.usedMaxIndex }
+        : {}),
       ...(this.snapshotHashCache !== undefined ? { snapshotHash: this.snapshotHashCache } : {}),
       ...(this.canonCache !== undefined ? { canonHashes: this.canonCache } : {}),
       ...(this.rawCache !== undefined ? { rawHashes: this.rawCache } : {}),
@@ -224,11 +247,12 @@ export class LineTable {
       anchors[index] = allocated.anchor;
       if (allocated.index > maxIndex) maxIndex = allocated.index;
     }
-    return new LineTable({
+    return LineTable.fromOwned({
       content: input.content,
       lines: resultLines,
       anchors: anchors as string[],
       lineIds,
+      ...(this.blockedSeed.length > 0 ? { blockedHashes: this.blockedSeed } : {}),
       usedBits: used,
       usedMaxIndex: maxIndex,
     });

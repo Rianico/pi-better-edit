@@ -1,6 +1,18 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { diffLines } from "diff";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+
+vi.mock("diff", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("diff")>();
+  return { ...actual, diffLines: vi.fn(actual.diffLines) };
+});
+
 import { genDiff } from "../../src/edit-diff.js";
+import { ALPHA } from "../../src/hashline/alphabet.js";
 import { contentOnlyHashes, initHasher } from "../../src/hashline/hash-identity.js";
+
+afterEach(() => {
+  vi.mocked(diffLines).mockClear();
+});
 
 beforeAll(async () => {
   await initHasher();
@@ -9,6 +21,18 @@ beforeAll(async () => {
 const linesOf = (count: number, prefix = "line"): string[] =>
   Array.from({ length: count }, (_, index) => `${prefix}_${index + 1}`);
 const withTrailing = (lines: readonly string[]): string => `${lines.join("\n")}\n`;
+const withNoTrailing = (lines: readonly string[]): string => lines.join("\n");
+
+function anchorAt(index: number): string {
+  const base = ALPHA.length;
+  let rest = index;
+  const chars: string[] = [];
+  for (let position = 0; position < 4; position++) {
+    chars.push(ALPHA[rest % base]!);
+    rest = Math.floor(rest / base);
+  }
+  return chars.reverse().join("");
+}
 
 describe("genDiff bounded to edited intervals", () => {
   it("renders a middle edit with context and exact anchors", () => {
@@ -124,5 +148,144 @@ describe("genDiff bounded to edited intervals", () => {
     expect(result.servedRows).toEqual([]);
     expect(result.unservedRemovedLines).toEqual([]);
     expect(result.removedLineCount).toBe(0);
+  });
+
+  it("calls Diff.diffLines on the bounded middle slice for a large-file local edit", () => {
+    const oldLines = linesOf(30_000);
+    const newLines = [...oldLines];
+    newLines[14_999] = "changed_15000";
+    const oldContent = withTrailing(oldLines);
+    const newContent = withTrailing(newLines);
+    const oldH = Array.from({ length: oldLines.length }, (_, index) => anchorAt(index + 1));
+    const newH = [...oldH];
+    newH[14_999] = anchorAt(oldLines.length + 1);
+    const diffLinesSpy = vi.mocked(diffLines);
+
+    const result = genDiff(oldContent, newContent, 2, newH, oldH);
+
+    expect(diffLinesSpy).toHaveBeenCalledTimes(1);
+    const [oldArg, newArg] = diffLinesSpy.mock.calls[0]!;
+    expect(oldArg).toBe("line_15000\n");
+    expect(newArg).toBe("changed_15000\n");
+    expect(String(oldArg).length).toBeLessThan(oldContent.length / 1_000);
+    expect(result.firstChangedLine).toBe(15_000);
+    expect(result.lastChangedLine).toBe(15_000);
+  });
+
+  it("keeps a duplicate-text boundary bounded when its line identity is unique", () => {
+    const oldContent = "dup\ndup\na\nb\n";
+    const newContent = "CHANGED\ndup\na\nb\n";
+    const oldH = ["AAAA", "BBBB", "CCCC", "DDDD"];
+    const newH = ["EEEE", "BBBB", "CCCC", "DDDD"];
+    const diffLinesSpy = vi.mocked(diffLines);
+
+    const result = genDiff(oldContent, newContent, 3, newH, oldH);
+
+    expect(diffLinesSpy).toHaveBeenCalledTimes(1);
+    expect(diffLinesSpy.mock.calls[0]).toEqual(["dup\n", "CHANGED\n"]);
+    expect(result.diff).toBe(
+      [
+        `-${oldH[0]}│dup`,
+        `+${newH[0]}│CHANGED`,
+        ` ${newH[1]}│dup`,
+        ` ${newH[2]}│a`,
+        ` ${newH[3]}│b`,
+      ].join("\n"),
+    );
+  });
+
+  it("falls back to whole-content Myers when a duplicate boundary has no unique identity", () => {
+    const oldContent = "dup\ndup\na\nb\n";
+    const newContent = "CHANGED\ndup\na\nb\n";
+    const oldH = ["AAAA", "AAAA", "BBBB", "CCCC"];
+    const newH = ["DDDD", "AAAA", "BBBB", "CCCC"];
+    const diffLinesSpy = vi.mocked(diffLines);
+
+    const result = genDiff(oldContent, newContent, 2, newH, oldH);
+
+    expect(diffLinesSpy).toHaveBeenCalledTimes(1);
+    expect(diffLinesSpy.mock.calls[0]).toEqual([oldContent, newContent]);
+    expect(result.diff).toBe(
+      [
+        `+${newH[0]}│CHANGED`,
+        ` ${newH[1]}│dup`,
+        `-${oldH[1]}│dup`,
+        ` ${newH[2]}│a`,
+        ` ${newH[3]}│b`,
+      ].join("\n"),
+    );
+  });
+
+  it("refines a bounded Myers pairing that disagrees with the line anchors", () => {
+    const oldContent = "header\ndup\ndup\nmid\nfooter\n";
+    const newContent = "header\nchanged\ndup\nMID\nfooter\n";
+    const oldH = ["AAAA", "BBBB", "CCCC", "DDDD", "EEEE"];
+    const newH = ["AAAA", "FFFF", "CCCC", "GGGG", "EEEE"];
+    const diffLinesSpy = vi.mocked(diffLines);
+
+    const result = genDiff(oldContent, newContent, 2, newH, oldH);
+
+    expect(diffLinesSpy).toHaveBeenCalledTimes(1);
+    expect(diffLinesSpy.mock.calls[0]).toEqual(["dup\ndup\nmid\n", "changed\ndup\nMID\n"]);
+    expect(result.diff).toBe(
+      [
+        ` ${newH[0]}│header`,
+        `-${oldH[1]}│dup`,
+        `+${newH[1]}│changed`,
+        ` ${newH[2]}│dup`,
+        `-${oldH[3]}│mid`,
+        `+${newH[3]}│MID`,
+        ` ${newH[4]}│footer`,
+      ].join("\n"),
+    );
+    expect(result.servedRows).toEqual([
+      { position: 0, hash: newH[0] },
+      { position: 1, hash: newH[1] },
+      { position: 2, hash: newH[2] },
+      { position: 3, hash: newH[3] },
+      { position: 4, hash: newH[4] },
+    ]);
+  });
+
+  it("renders local edits on inputs without a trailing newline", () => {
+    const oldLines = ["a", "b", "c"];
+    const newLines = ["a", "B", "c"];
+    const oldContent = withNoTrailing(oldLines);
+    const newContent = withNoTrailing(newLines);
+    const oldH = contentOnlyHashes(oldContent);
+    const newH = contentOnlyHashes(newContent);
+
+    const middle = genDiff(oldContent, newContent, 2, newH, oldH);
+    expect(middle.diff).toBe(
+      [` ${newH[0]}│a`, `-${oldH[1]}│b`, `+${newH[1]}│B`, ` ${newH[2]}│c`].join("\n"),
+    );
+    expect(middle.servedRows).toEqual([
+      { position: 0, hash: newH[0] },
+      { position: 1, hash: newH[1] },
+      { position: 2, hash: newH[2] },
+    ]);
+
+    const lastOld = withNoTrailing(["a", "b"]);
+    const lastNew = withNoTrailing(["a", "B"]);
+    const lastOldH = contentOnlyHashes(lastOld);
+    const lastNewH = contentOnlyHashes(lastNew);
+    const last = genDiff(lastOld, lastNew, 2, lastNewH, lastOldH);
+    expect(last.diff).toBe(
+      [` ${lastNewH[0]}│a`, `-${lastOldH[1]}│b`, `+${lastNewH[1]}│B`].join("\n"),
+    );
+  });
+
+  it("falls back to whole-content Myers when final-newline presence differs", () => {
+    const oldContent = "a\nb";
+    const newContent = "a\nb\n";
+    const oldH = contentOnlyHashes(oldContent);
+    const newH = contentOnlyHashes(newContent);
+    const diffLinesSpy = vi.mocked(diffLines);
+
+    const result = genDiff(oldContent, newContent, 2, newH, oldH);
+
+    expect(diffLinesSpy).toHaveBeenCalledTimes(1);
+    expect(diffLinesSpy.mock.calls[0]).toEqual([oldContent, newContent]);
+    expect(result.diff).toBe([` ${newH[0]}│a`, `-${oldH[1]}│b`, `+${newH[1]}│b`].join("\n"));
   });
 });
