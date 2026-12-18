@@ -3,6 +3,8 @@ import type { LineEnding, LineEndingCounts } from "../edit-diff.js";
 export interface NormText {
   absolutePath: string;
   normalized: string;
+  /** Normalized lines produced by the same decode pass as `normalized` (absent on legacy mocks). */
+  lines?: string[];
   bom: string;
   originalEnding: LineEnding;
   hadUtf8DecodeErrors: boolean;

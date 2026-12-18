@@ -1,11 +1,36 @@
 import type { DatabaseSync } from "node:sqlite";
 import {
   decodeSnapshotLineage,
-  encodeSnapshotLineage,
   type DecodedSnapshotLineageLine,
-  type SnapshotLineageLine,
 } from "../../src/snapshot-lineage.js";
 
+export type SnapshotLineageLine = {
+  lineId: number;
+  canonHash: number;
+  rawHash: number | null;
+  anchor: string;
+};
+
+const LINEAGE_RECORD_BYTES = 16;
+const ANCHOR_OFFSET = 12;
+const NO_RAW_HASH_BIT = 0x80;
+
+function encodeSnapshotLineage(lines: readonly SnapshotLineageLine[]): Uint8Array {
+  const bytes = new Uint8Array(lines.length * LINEAGE_RECORD_BYTES);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index]!;
+    const offset = index * LINEAGE_RECORD_BYTES;
+    view.setUint32(offset, line.lineId >>> 0, true);
+    view.setUint32(offset + 4, line.canonHash >>> 0, true);
+    const rawHash = line.rawHash;
+    const rawMissing = rawHash === null;
+    view.setUint32(offset + 8, rawMissing ? 0 : rawHash >>> 0, true);
+    for (let j = 0; j < 4; j++) bytes[offset + ANCHOR_OFFSET + j] = line.anchor.charCodeAt(j);
+    if (rawMissing) bytes[offset + ANCHOR_OFFSET]! |= NO_RAW_HASH_BIT;
+  }
+  return bytes;
+}
 export type FixtureLineageInput = {
   lineId: number;
   canonHash?: number | string;

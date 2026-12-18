@@ -9,6 +9,7 @@ import {
   _lineHashesPure,
   CANON_VERSION,
   canon,
+  canonByFrozenRegex,
   canonDigest,
 } from "../../src/hashline/hash-identity.js";
 import { initHasher } from "../../src/hashline/hasher";
@@ -214,5 +215,49 @@ describe("snapshot cache — canon-version invalidation (ADR-0005)", () => {
       expect(row?.snapshot_hash.startsWith(`${CANON_VERSION}:`)).toBe(true);
       expect(row?.snapshot_hash.endsWith(contentChecksum(content))).toBe(true);
     });
+  });
+});
+
+describe("canon — fast path parity with the frozen 28-code-point regex", () => {
+  it("matches the frozen regex over every UTF-16 code unit in edge combinations", () => {
+    const codeUnits: string[] = Array.from({ length: 0x10000 }, (_, code) =>
+      String.fromCharCode(code),
+    );
+    for (let code = 0; code < 0x10000; code += 1) {
+      const unit = codeUnits[code]!;
+      const cases = [unit, `${unit}x`, `x${unit}`, `${unit}x${unit}`, `${unit}${unit}`];
+      for (const line of cases) {
+        expect(canon(line), `U+${code.toString(16).padStart(4, "0")} ${JSON.stringify(line)}`).toBe(
+          canonByFrozenRegex(line),
+        );
+      }
+    }
+  });
+
+  it("matches the frozen regex for boundary, surrogate-pair and multi-run strings", () => {
+    const frozen = [
+      "",
+      " ",
+      "   ",
+      "\t\n",
+      "\uFEFF",
+      "\uFEFFabc\uFEFF",
+      "\u0009abc\u000a",
+      "\u0085abc\u00a0",
+      "\u1680abc\u2000",
+      "\u200a\u2028abc\u2029\u202f",
+      "\u205f\u3000abc\u200e\u200f\uFEFF",
+      "\u{1F600}abc\u{1F600}",
+      " \u{1F600} ",
+      "\uD83D\uDE00",
+      "\uD83D \uDE00",
+      "a\u200B\uFEFFa",
+      "\u00a0a\u00a0b\u00a0",
+      " \t\r\n\u0085\u3000x\u3000\u0085\n\r\t ",
+      "abc",
+    ];
+    for (const line of frozen) {
+      expect(canon(line), JSON.stringify(line)).toBe(canonByFrozenRegex(line));
+    }
   });
 });

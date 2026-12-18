@@ -6,13 +6,14 @@
  * the slice they need.
  */
 import type { DatabaseSync } from "node:sqlite";
+import { reportDiagnostic } from "./diagnostics.js";
 
 export const SNAPSHOT_LINEAGE_BYTES_PER_LINE = 16;
 
 const ANCHOR_OFFSET = 12;
 const NO_RAW_HASH_BIT = 0x80;
 
-export interface SnapshotLineageLine {
+interface SnapshotLineageLine {
   lineId: number;
   canonHash: number;
   rawHash: number | null;
@@ -39,21 +40,6 @@ function requireUint32(value: number, name: string): number {
     throw new Error(`${name} must be a uint32, got ${String(value)}`);
   }
   return value >>> 0;
-}
-
-function anchorBytes(anchor: string): number[] {
-  if (anchor.length !== 4) {
-    throw new Error(`anchor must be 4 ASCII characters, got ${JSON.stringify(anchor)}`);
-  }
-  const bytes: number[] = [];
-  for (let index = 0; index < 4; index++) {
-    const code = anchor.charCodeAt(index);
-    if (code > 0x7f) {
-      throw new Error(`anchor must be ASCII, got ${JSON.stringify(anchor)}`);
-    }
-    bytes.push(code);
-  }
-  return bytes;
 }
 
 function writeAnchorBytes(anchor: string, bytes: Uint8Array, offset: number): void {
@@ -105,7 +91,7 @@ export function snapshotLineageLineIdsPresent(
   return found;
 }
 
-export function encodeSnapshotLineage(lines: readonly SnapshotLineageLine[]): Uint8Array {
+function encodeSnapshotLineage(lines: readonly SnapshotLineageLine[]): Uint8Array {
   const bytes = new Uint8Array(lines.length * SNAPSHOT_LINEAGE_BYTES_PER_LINE);
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   for (let index = 0; index < lines.length; index++) {
@@ -115,11 +101,8 @@ export function encodeSnapshotLineage(lines: readonly SnapshotLineageLine[]): Ui
     view.setUint32(offset + 4, requireUint32(line.canonHash, "canonHash"), true);
     const rawHash = line.rawHash === null ? null : requireUint32(line.rawHash, "rawHash");
     view.setUint32(offset + 8, rawHash ?? 0, true);
-    const anchor = anchorBytes(line.anchor);
-    bytes[offset + ANCHOR_OFFSET] = anchor[0]! | (rawHash === null ? NO_RAW_HASH_BIT : 0);
-    bytes[offset + ANCHOR_OFFSET + 1] = anchor[1]!;
-    bytes[offset + ANCHOR_OFFSET + 2] = anchor[2]!;
-    bytes[offset + ANCHOR_OFFSET + 3] = anchor[3]!;
+    writeAnchorBytes(line.anchor, bytes, offset + ANCHOR_OFFSET);
+    if (rawHash === null) bytes[offset + ANCHOR_OFFSET]! |= NO_RAW_HASH_BIT;
   }
   return bytes;
 }
@@ -348,7 +331,13 @@ export function migrateLineageToPackedColumns(db: DatabaseSync): void {
     if (ownedTransaction) {
       try {
         db.exec("ROLLBACK");
-      } catch {}
+      } catch (rollbackError: unknown) {
+        reportDiagnostic(
+          "snapshot-lineage",
+          "[snapshot-lineage] failed to rollback lineage migration:",
+          rollbackError,
+        );
+      }
     }
     throw error;
   }

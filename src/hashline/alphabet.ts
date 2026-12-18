@@ -16,10 +16,22 @@ export const HASH_RE = new RegExp(`^${HASH_CLASS}$`);
  * It lives beside `HASH_RE` — the shape's single owner — rather than beside any one caller, so a
  * row validated on write and re-validated on read cannot disagree about what an anchor is.
  */
+const ANCHOR_CODE = new Uint8Array(256);
+for (let i = 0; i < ALPHA.length; i++) ANCHOR_CODE[ALPHA.charCodeAt(i)] = 1;
+
+export function isAnchorSpelling(value: unknown): value is string {
+  if (typeof value !== "string" || value.length !== HASH_LEN) return false;
+  for (let i = 0; i < HASH_LEN; i++) {
+    const code = value.charCodeAt(i);
+    if (code >= 256 || ANCHOR_CODE[code] !== 1) return false;
+  }
+  return true;
+}
+
 export function isValidHashList(value: unknown): value is string[] {
   if (!Array.isArray(value)) return false;
   for (const hash of value) {
-    if (typeof hash !== "string" || !HASH_RE.test(hash)) return false;
+    if (!isAnchorSpelling(hash)) return false;
   }
   return true;
 }

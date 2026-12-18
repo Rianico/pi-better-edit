@@ -9,7 +9,7 @@
  */
 
 import { DatabaseSync } from "node:sqlite";
-import { HASH_RE } from "../hashline/alphabet.js";
+import { HASH_RE, isAnchorSpelling } from "../hashline/alphabet.js";
 import { ANCHOR_GENERATION } from "../hashline/hash-identity.js";
 import { SERVED_TTL_MS, SERVED_PRUNE_INTERVAL_MS } from "../constants.js";
 import { loadHashStore, onStoreOpen, type HashStore } from "../hash-store.js";
@@ -560,7 +560,7 @@ function isValidServedList(value: unknown): value is (string | null)[] {
   if (!Array.isArray(value)) return false;
   for (const entry of value) {
     if (entry === null) continue;
-    if (typeof entry !== "string" || !HASH_RE.test(entry)) return false;
+    if (!isAnchorSpelling(entry)) return false;
   }
   return true;
 }
@@ -588,7 +588,7 @@ function buildServedHashIndex(updated: (string | null)[]): Map<string, number> {
 function validateServedEntry(entry: { position: number; hash: string | null }): void {
   if (!Number.isInteger(entry.position) || entry.position < 0)
     throw new TypeError(`Invalid served position: ${entry.position}`);
-  if (entry.hash !== null && (typeof entry.hash !== "string" || !HASH_RE.test(entry.hash)))
+  if (entry.hash !== null && !isAnchorSpelling(entry.hash))
     throw new TypeError(`Invalid served hash: ${String(entry.hash)}`);
 }
 
@@ -597,7 +597,11 @@ function applySingleServedEntry(
   entry: { position: number; hash: string | null },
   index: Map<string, number>,
 ): void {
-  while (updated.length <= entry.position) updated.push(null);
+  const oldLength = updated.length;
+  if (oldLength <= entry.position) {
+    updated.length = entry.position + 1;
+    updated.fill(null, oldLength);
+  }
   if (entry.hash !== null) {
     const existing = index.get(entry.hash);
     if (existing !== undefined && existing !== entry.position) {
@@ -617,13 +621,82 @@ function applySingleServedEntry(
 function patchServed(
   updated: (string | null)[],
   entries: ReadonlyArray<{ position: number; hash: string | null }>,
-): void {
+): (string | null)[] {
+  let denseFromZero = true;
+  for (let i = 0; i < entries.length; i++) {
+    if (entries[i]!.position !== i) {
+      denseFromZero = false;
+      break;
+    }
+  }
+  if (denseFromZero && entries.length >= updated.length) {
+    const out: (string | null)[] = [];
+    out.length = entries.length;
+    const index = new Map<string, number>();
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i]!;
+      validateServedEntry(entry);
+      const hash = entry.hash;
+      if (hash !== null) {
+        const prev = index.get(hash);
+        if (prev !== undefined && prev !== i) out[prev] = null;
+        index.set(hash, i);
+      }
+      out[i] = hash;
+    }
+    while (out.length > 0 && out.at(-1) === null) out.pop();
+    return out;
+  }
   const index = buildServedHashIndex(updated);
   for (const entry of entries) {
     validateServedEntry(entry);
     applySingleServedEntry(updated, entry, index);
   }
   while (updated.length > 0 && updated.at(-1) === null) updated.pop();
+  return updated;
+}
+
+function patchServedDenseHashes(
+  before: readonly (string | null)[],
+  hashes: readonly string[],
+  shape: TruncatedServeShape | undefined,
+): (string | null)[] {
+  for (let i = 0; i < hashes.length; i++) {
+    if (!isAnchorSpelling(hashes[i])) {
+      throw new TypeError(`Invalid served hash: ${String(hashes[i])}`);
+    }
+  }
+  let shapedLength = before.length;
+  if (shape !== undefined && shapedLength > shape.lineCount) shapedLength = shape.lineCount;
+  if (shapedLength <= hashes.length) {
+    const out: (string | null)[] = [];
+    out.length = hashes.length;
+    const index = new Map<string, number>();
+    for (let i = 0; i < hashes.length; i++) {
+      const hash = hashes[i]!;
+      const prev = index.get(hash);
+      if (prev !== undefined && prev !== i) out[prev] = null;
+      index.set(hash, i);
+      out[i] = hash;
+    }
+    return out;
+  }
+  const updated = shape ? shapeMirror(before, shape) : [...before];
+  const index = buildServedHashIndex(updated);
+  for (let i = 0; i < hashes.length; i++) {
+    const hash = hashes[i]!;
+    const existing = index.get(hash);
+    if (existing !== undefined && existing !== i) {
+      updated[existing] = null;
+      index.delete(hash);
+    }
+    const oldAtPos = updated[i];
+    if (oldAtPos !== null && oldAtPos !== hash) index.delete(oldAtPos);
+    index.set(hash, i);
+    updated[i] = hash;
+  }
+  while (updated.length > 0 && updated.at(-1) === null) updated.pop();
+  return updated;
 }
 
 /**
@@ -725,8 +798,7 @@ function upsertServedInner(
 ): void {
   if (entries.length === 0) return;
   withStore(() => {
-    const updated = [...readServedMirror(store, sessionKey, path)];
-    patchServed(updated, entries);
+    const updated = patchServed([...readServedMirror(store, sessionKey, path)], entries);
     servedStmts(store.db).metaUpsertHashes(sessionKey, path, JSON.stringify(updated), Date.now());
   });
   grantLeasesForRows(store, sessionKey, path, entries);
@@ -737,6 +809,10 @@ interface TruncatedServeShape {
   clearFrom?: number;
 }
 
+type ServedMirrorWrite =
+  | { rows: ReadonlyArray<{ position: number; hash: string | null }>; denseHashes?: never }
+  | { denseHashes: readonly string[]; rows?: never };
+
 /** Clamp (`lineCount`) and clear (`clearFrom`) a served mirror, leaving the caller's copy intact. */
 function shapeMirror(
   mirror: readonly (string | null)[],
@@ -744,8 +820,7 @@ function shapeMirror(
 ): (string | null)[] {
   const shaped = [...mirror];
   if (shaped.length > shape.lineCount) shaped.length = shape.lineCount;
-  if (shape.clearFrom !== undefined)
-    for (let i = shape.clearFrom; i < shaped.length; i++) shaped[i] = null;
+  if (shape.clearFrom !== undefined) shaped.fill(null, shape.clearFrom);
   return shaped;
 }
 
@@ -760,12 +835,14 @@ function writeServeMirrorInner(
   store: HashStore,
   sessionKey: string,
   path: string,
-  rows: ReadonlyArray<{ position: number; hash: string | null }>,
+  write: ServedMirrorWrite,
   shape?: TruncatedServeShape,
 ): void {
   const before = readServedMirror(store, sessionKey, path);
-  const updated = shape ? shapeMirror(before, shape) : [...before];
-  patchServed(updated, rows);
+  const updated =
+    write.rows !== undefined
+      ? patchServed(shape ? shapeMirror(before, shape) : [...before], write.rows)
+      : patchServedDenseHashes(before, write.denseHashes, shape);
   const isNoOp = before.length === updated.length && before.every((v, i) => v === updated[i]);
   if (!isNoOp) {
     servedStmts(store.db).metaUpsertHashes(sessionKey, path, JSON.stringify(updated), Date.now());
@@ -787,7 +864,7 @@ function writeServeRecord(
 ): void {
   try {
     withStore(() => {
-      writeServeMirrorInner(store, sessionKey, path, rows, shape);
+      writeServeMirrorInner(store, sessionKey, path, { rows }, shape);
     });
   } catch (error) {
     reportDiagnostic(
@@ -1006,7 +1083,7 @@ export function recordServedMirrorInTransaction(
   db: DatabaseSync,
   sessionKey: string,
   path: string,
-  rows: ReadonlyArray<{ position: number; hash: string | null }>,
+  write: ServedMirrorWrite,
   options?: {
     /** Truncated-serve mirror shape: clamp to `lineCount`, clear from `clearFrom`. */
     shape?: { lineCount: number; clearFrom?: number };
@@ -1018,8 +1095,9 @@ export function recordServedMirrorInTransaction(
   if (options?.retireAnchors && options.retireAnchors.length > 0) {
     addRetiredAnchors(store, sessionKey, path, options.retireAnchors);
   }
-  if (rows.length === 0) return;
-  writeServeMirrorInner(store, sessionKey, path, rows, options?.shape);
+  const count = write.rows !== undefined ? write.rows.length : write.denseHashes.length;
+  if (count === 0) return;
+  writeServeMirrorInner(store, sessionKey, path, write, options?.shape);
 }
 
 function getReportedInner(store: HashStore, sessionKey: string, path: string): Set<string> {
@@ -1126,8 +1204,18 @@ function displacedHashes(
   current: readonly (string | null)[],
   updated: readonly (string | null)[],
 ): Set<string> {
-  const remaining = new Set(updated.filter((h): h is string => h !== null));
-  return new Set(current.filter((h): h is string => h !== null && !remaining.has(h)));
+  const displaced = new Set<string>();
+  for (let i = 0; i < current.length; i++) {
+    const hash = current[i];
+    if (hash !== null && hash !== undefined) displaced.add(hash);
+  }
+  if (displaced.size === 0) return displaced;
+  for (let i = 0; i < updated.length; i++) {
+    const hash = updated[i];
+    if (hash !== null && hash !== undefined) displaced.delete(hash);
+    if (displaced.size === 0) break;
+  }
+  return displaced;
 }
 
 async function retireAnchorsInner(
@@ -1264,11 +1352,11 @@ export function createSessionHandle(
           ));
       withStore(() => {
         const current = readServedMirror(store, sessionKey, path);
-        const updated = [...current];
+        let updated = [...current];
         if (input.rows.length > 0) {
           if (input.lineCount !== undefined && updated.length > input.lineCount)
             updated.length = input.lineCount;
-          patchServed(updated, input.rows);
+          updated = patchServed(updated, input.rows);
         } else if (input.lineCount !== undefined) {
           if (updated.length > input.lineCount) updated.length = input.lineCount;
         }

@@ -4,11 +4,11 @@ import { defaultHashIdentity } from "../hashline/hash-identity.js";
 import { loadFileKindAndText, type FileStats, type LFile } from "./detection.js";
 import { resolveTarget } from "../fs-write.js";
 import { toCwd } from "../paths.js";
-import { countLineEndings, detectEnding, toLF, stripBOM } from "../edit-diff.js";
 import { abortIf } from "../utils.js";
 import { DomainError } from "../domain-errors.js";
 import { valKind, valAccess } from "../validation.js";
-import { visibleLineTotal, walkLines } from "./line-walker.js";
+import { visibleLineTotal } from "./line-walker.js";
+import { decodeTextPass } from "./decode.js";
 import { loadHashStore, type HashStore } from "../hash-store.js";
 import type { AnchorWalk } from "../hashline/hash-identity.js";
 import { snapshotIOFor } from "../snapshot-store";
@@ -121,13 +121,11 @@ export async function decodeNormText(
     }));
   valKind(file, path);
   abortIf(signal);
-  const { bom, text: rawContent } = stripBOM(file.text);
-  const endingCounts = countLineEndings(rawContent);
-  const originalEnding = detectEnding(rawContent);
-  const normalized = toLF(rawContent);
+  const decoded = decodeTextPass(file.text);
+  const { bom, normalized, originalEnding, endingCounts, lines } = decoded;
 
   if (options?.maxLines !== undefined) {
-    const lineCount = visibleLineTotal(normalized, walkLines(normalized).total);
+    const lineCount = visibleLineTotal(normalized, lines.length);
     if (lineCount > options.maxLines) {
       throw new DomainError("E_LARGE_FILE", {
         path,
@@ -141,6 +139,7 @@ export async function decodeNormText(
   return {
     absolutePath: resolvedPath,
     normalized,
+    lines,
     bom,
     originalEnding,
     hadUtf8DecodeErrors: file.hadUtf8DecodeErrors === true,
@@ -162,6 +161,7 @@ export async function readNormFile(
     snapshotIO: snapshotIOFor(hashStore),
     retireLeases: true,
     retiredHashes: retired,
+    ...(norm.lines !== undefined ? { lines: norm.lines } : {}),
   });
   return {
     ...norm,
@@ -173,12 +173,13 @@ export async function readNormFile(
 export async function anchorWalkFor(
   normalized: string,
   absolutePath: string,
-  options?: ReadNormOptions,
+  options?: ReadNormOptions & { lines?: readonly string[] },
 ): Promise<AnchorWalk> {
   const hashStore = options?.store ?? (await loadHashStore());
   return defaultHashIdentity.anchorsForWalk(normalized, {
     path: absolutePath,
     persist: options?.noPersist !== true,
     snapshotIO: snapshotIOFor(hashStore),
+    ...(options?.lines !== undefined ? { lines: options.lines } : {}),
   });
 }

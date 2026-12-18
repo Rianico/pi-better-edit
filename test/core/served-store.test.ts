@@ -343,6 +343,119 @@ describe("served mirror — served_session_meta exposure facts (ticket #307)", (
     });
   });
 });
+
+describe("served mirror — dense hash writes", () => {
+  it("matches row patches for duplicate anchors, nulls and shaped tails", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const path = "/dense-mirror.ts";
+      const content = "a\n";
+      const snapshotHash = snapshotHashFor(content);
+      const seed = [
+        { position: 0, hash: "AAAA" },
+        { position: 1, hash: "BBBB" },
+        { position: 2, hash: "CCCC" },
+        { position: 3, hash: "DDDD" },
+        { position: 4, hash: "EEEE" },
+      ];
+      upsertServed(store, "row-session", path, seed);
+      upsertServed(store, "dense-session", path, seed);
+      const hashes = ["BBBB", "ZZZZ"];
+      upsertSnapshot(
+        store,
+        {
+          path,
+          snapshotHash,
+          lineCount: 1,
+          hashes: ["BBBB"],
+          content,
+        },
+        {
+          servedMirror: {
+            sessionKey: "row-session",
+            rows: hashes.map((hash, position) => ({ position, hash })),
+            shape: { lineCount: 5, clearFrom: 4 },
+          },
+        },
+      );
+      upsertSnapshot(
+        store,
+        {
+          path,
+          snapshotHash: snapshotHashFor(`${content}b`),
+          lineCount: 1,
+          hashes: ["BBBB"],
+          content: `${content}b`,
+        },
+        {
+          servedMirror: {
+            sessionKey: "dense-session",
+            denseHashes: hashes,
+            shape: { lineCount: 5, clearFrom: 4 },
+          },
+        },
+      );
+      expect(getServed(store, "dense-session", path)).toEqual(["BBBB", "ZZZZ", "CCCC", "DDDD"]);
+      expect(getServed(store, "dense-session", path)).toEqual(
+        getServed(store, "row-session", path),
+      );
+    });
+  });
+
+  it("stores dense writes as the same JSON array with duplicate anchors resolved", async () => {
+    await withTempHome(async (home) => {
+      const store = await loadHashStore();
+      const path = "/dense-json.ts";
+      const content = "a\n";
+      upsertServed(store, "row-session", path, [{ position: 0, hash: "AAAA" }]);
+      upsertServed(store, "dense-session", path, [{ position: 0, hash: "AAAA" }]);
+      const hashes = ["CCCC", "DDDD", "CCCC"];
+      upsertSnapshot(
+        store,
+        {
+          path,
+          snapshotHash: snapshotHashFor(content),
+          lineCount: 1,
+          hashes: ["CCCC"],
+          content,
+        },
+        {
+          servedMirror: {
+            sessionKey: "row-session",
+            rows: hashes.map((hash, position) => ({ position, hash })),
+          },
+        },
+      );
+      upsertSnapshot(
+        store,
+        {
+          path,
+          snapshotHash: snapshotHashFor(content),
+          lineCount: 1,
+          hashes: ["CCCC"],
+          content,
+        },
+        {
+          servedMirror: {
+            sessionKey: "dense-session",
+            denseHashes: hashes,
+          },
+        },
+      );
+      expect(getServed(store, "dense-session", path)).toEqual([null, "DDDD", "CCCC"]);
+      expect(getServed(store, "dense-session", path)).toEqual(
+        getServed(store, "row-session", path),
+      );
+      const db = new DatabaseSync(sqlitePath(home), { defensive: false } as any);
+      const row = db
+        .prepare("SELECT hashes FROM served_session_meta WHERE session_id = ? AND file_path = ?")
+        .get("dense-session", path) as { hashes: string | null } | undefined;
+      db.close();
+      expect(row?.hashes).toBe(JSON.stringify([null, "DDDD", "CCCC"]));
+    });
+  });
+});
+
 describe("hash-store — served mirror cache freshness", () => {
   it("sees a mirror written by another connection after a warm read and patches against it", async () => {
     await withTempHome(async (home) => {

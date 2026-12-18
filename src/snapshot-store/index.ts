@@ -15,7 +15,6 @@ import {
   decodeSnapshotLineageAnchors,
   decodeSnapshotLineageIds,
   decodeSnapshotLineageRange,
-  encodeSnapshotLineage,
   encodeSnapshotLineageColumns,
   snapshotLineageByteLengthMatches,
 } from "../snapshot-lineage.js";
@@ -292,8 +291,13 @@ export function positionsByIdentity(
  * snapshot names is `null`. Same identity resolution as `positionsByIdentity`, built directly into
  * the working buffer's by-line array without an intermediate `line_id` map.
  */
-export function lineIdsByLine(store: HashStore, path: string, content: string): (number | null)[] {
-  const lines = splitLines(content);
+export function lineIdsByLine(
+  store: HashStore,
+  path: string,
+  content: string,
+  precomputedLines?: readonly string[],
+): (number | null)[] {
+  const lines = precomputedLines ?? splitLines(content);
   const ids: (number | null)[] = Array.from<number | null>({ length: lines.length }).fill(null);
   const committed = committedLineIdRows(snapshotStmts(store.db), path, content);
   if (committed !== undefined) {
@@ -651,20 +655,20 @@ function requireLineId(value: number): number {
 }
 
 /**
- * Indexes the caller's working-buffer identity array for the commit: entry `i` is line `i + 1`,
+ * Reads the caller's working-buffer identity by 1-based line number: entry `i` is line `i + 1`,
  * `null` meaning "created by this batch, allocate a fresh id". Absent entries (a caller whose map and
  * content lengths disagree) are treated as created lines, so identity is never guessed.
  */
-function workingBufferIdentities(
-  lineIds: readonly (number | null)[],
-  lineCount: number,
-): Map<number, number> {
-  const inherited = new Map<number, number>();
-  for (let lineNumber = 1; lineNumber <= lineCount; lineNumber++) {
+function workingBufferIdentityAt(
+  lineIds: readonly (number | null)[] | undefined,
+  inherited: Map<number, number> | undefined,
+  lineNumber: number,
+): number | undefined {
+  if (lineIds !== undefined) {
     const lineId = lineIds[lineNumber - 1];
-    if (typeof lineId === "number") inherited.set(lineNumber, lineId);
+    return typeof lineId === "number" ? lineId : undefined;
   }
-  return inherited;
+  return inherited?.get(lineNumber);
 }
 
 /**
@@ -721,7 +725,9 @@ function recordMaterializedMirror(
   path: string,
 ): void {
   if (!mirror) return;
-  recordServedMirrorInTransaction(db, mirror.sessionKey, path, mirror.rows, {
+  const write =
+    mirror.rows !== undefined ? { rows: mirror.rows } : { denseHashes: mirror.denseHashes };
+  recordServedMirrorInTransaction(db, mirror.sessionKey, path, write, {
     ...(mirror.shape !== undefined ? { shape: mirror.shape } : {}),
     ...(mirror.retireAnchors !== undefined ? { retireAnchors: mirror.retireAnchors } : {}),
   });
@@ -819,21 +825,23 @@ function materializeSnapshotInTxn(
     if (statKey !== undefined) stmts.setSnapshotStatKey(existing.snapshot_id, statKey);
     return { snapshotId: existing.snapshot_id, inserted: false };
   }
-  const inherited = descriptor.lineIds
-    ? workingBufferIdentities(descriptor.lineIds, lines.length)
-    : pairAgainstLatest(store, path, lines).inherited;
+  const inherited =
+    descriptor.lineIds === undefined ? pairAgainstLatest(store, path, lines).inherited : undefined;
   let freshIds = 0;
   for (let lineNumber = 1; lineNumber <= hashes.length; lineNumber++) {
-    if (!inherited.has(lineNumber)) freshIds++;
+    if (workingBufferIdentityAt(descriptor.lineIds, inherited, lineNumber) === undefined)
+      freshIds++;
   }
   const startId = freshIds > 0 ? stmts.allocateLineIds(path, freshIds) : 0;
   let nextFreshId = startId;
+  const ids = new Uint32Array(hashes.length);
+  for (let lineNumber = 1; lineNumber <= hashes.length; lineNumber++) {
+    ids[lineNumber - 1] = requireLineId(
+      workingBufferIdentityAt(descriptor.lineIds, inherited, lineNumber) ?? nextFreshId++,
+    );
+  }
   let lineage: Uint8Array;
   if (lineTable !== undefined && lineTable.lines.length === hashes.length) {
-    const ids = new Uint32Array(hashes.length);
-    for (let lineNumber = 1; lineNumber <= hashes.length; lineNumber++) {
-      ids[lineNumber - 1] = requireLineId(inherited.get(lineNumber) ?? nextFreshId++);
-    }
     lineage = encodeSnapshotLineageColumns(
       hashes,
       ids,
@@ -841,17 +849,14 @@ function materializeSnapshotInTxn(
       lineTable.rawHashes(),
     );
   } else {
-    lineage = encodeSnapshotLineage(
-      hashes.map((hash, index) => {
-        const lineNumber = index + 1;
-        return {
-          lineId: inherited.get(lineNumber) ?? nextFreshId++,
-          canonHash: canonDigestU32(lines[index] ?? ""),
-          rawHash: rawDigestU32(lines[index] ?? ""),
-          anchor: hash,
-        };
-      }),
-    );
+    const canonHashes = new Uint32Array(hashes.length);
+    const rawHashes = new Uint32Array(hashes.length);
+    for (let index = 0; index < hashes.length; index++) {
+      const line = lines[index] ?? "";
+      canonHashes[index] = canonDigestU32(line);
+      rawHashes[index] = rawDigestU32(line);
+    }
+    lineage = encodeSnapshotLineageColumns(hashes, ids, canonHashes, rawHashes);
   }
   const insertedId = stmts.insertSnapshot(
     path,

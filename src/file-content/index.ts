@@ -253,6 +253,7 @@ export async function prepareFile(
       const plan = await anchorWalkFor(norm.normalized, norm.absolutePath, {
         ...(options?.store !== undefined ? { store: options.store } : {}),
         ...(options?.noPersist !== undefined ? { noPersist: options.noPersist } : {}),
+        ...(norm.lines !== undefined ? { lines: norm.lines } : {}),
       });
       anchors = plan;
       retiredHashes = plan.retired;

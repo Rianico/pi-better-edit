@@ -29,6 +29,7 @@ export interface MutateLoopInput {
   items: NormalizedEditItem[];
   parsed: readonly ParsedItem[];
   originalNormalized: string;
+  originalLines?: readonly string[];
   originalHashes: string[];
   served: (string | null)[];
   sessionKey: string;
@@ -351,6 +352,7 @@ export async function runMutateLoop(input: MutateLoopInput): Promise<MutateLoopS
     items,
     parsed,
     originalNormalized,
+    originalLines,
     originalHashes,
     served,
     sessionKey,
@@ -396,6 +398,7 @@ export async function runMutateLoop(input: MutateLoopInput): Promise<MutateLoopS
       sessionKey,
       absolutePath,
       content: originalNormalized,
+      ...(originalLines !== undefined ? { lines: originalLines } : {}),
       anchors: originalHashes,
       served,
       canonDigests: baseCanonDigests,

@@ -199,6 +199,7 @@ export type BatchSection = {
   totalAddedLines: number;
   totalRemovedLines: number;
   literalDeclarations?: number;
+  resultLineCount?: number;
   /**
    * The one projection of this file's change, supplied by the caller that committed it (#326).
    * Required: this envelope never re-projects, so the rendered rows and their anchors have one
@@ -275,7 +276,7 @@ export function buildBatchResult(sections: BatchSection[], isDryRun = false): TR
         path: s.path,
         servedRows: denseRows,
         contentHash: s.resultHash,
-        resultLineCount: visLines(s.result).length,
+        resultLineCount: s.resultLineCount ?? visLines(s.result).length,
         ...(diffResult.firstChangedLine !== undefined
           ? { firstChangedLine: diffResult.firstChangedLine }
           : {}),
@@ -438,9 +439,14 @@ export function toSection(
     path: file.path,
     result: file.result,
     resultHashes: file.resultHashes,
-    resultHash: snapshotHashFor(file.result),
+    resultHash: file.resultLineTable?.snapshotHash() ?? snapshotHashFor(file.result),
     warnings: file.warnings,
     driftNotice: file.driftNotice,
+    ...(file.resultLineTable !== undefined
+      ? {
+          resultLineCount: file.result === "" ? 0 : file.resultLineTable.lines.length,
+        }
+      : {}),
     appliedCount: file.appliedCount,
     noopCount: file.noopCount,
     totalAddedLines: file.totalAddedLines,

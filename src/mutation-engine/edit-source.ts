@@ -35,6 +35,7 @@ export interface EditFileSource {
 
 export interface LoadedEditFile {
   normalized: string;
+  lines: string[];
   bom: string;
   originalEnding: LineEnding;
   fileHashes: string[];
@@ -55,6 +56,7 @@ export interface LoadedEditFile {
 export async function loadEditFile(source: EditFileSource): Promise<LoadedEditFile> {
   const {
     normalized,
+    lines: decodedLines,
     bom,
     originalEnding,
     fileHashes,
@@ -91,6 +93,7 @@ export async function loadEditFile(source: EditFileSource): Promise<LoadedEditFi
   }
   return {
     normalized,
+    lines: decodedLines ?? splitLines(normalized),
     bom,
     originalEnding,
     fileHashes,

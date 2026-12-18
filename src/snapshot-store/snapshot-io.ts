@@ -60,14 +60,25 @@ export interface HashSnapshotUpsertOptions {
    * mirror-without-lease become structurally unreachable on the post-write commit. Absent on
    * paths that write the mirror separately (the read path records serves through its own seam).
    */
-  servedMirror?: {
-    sessionKey: string;
-    rows: ReadonlyArray<{ position: number; hash: string | null }>;
-    /** Truncated-serve mirror shape: clamp to `lineCount`, clear from `clearFrom`. */
-    shape?: { lineCount: number; clearFrom?: number };
-    /** Anchors added to the legacy retired set in this transaction (undo's displaced cleanup). */
-    retireAnchors?: readonly string[];
-  };
+  servedMirror?:
+    | {
+        sessionKey: string;
+        rows: ReadonlyArray<{ position: number; hash: string | null }>;
+        denseHashes?: never;
+        /** Truncated-serve mirror shape: clamp to `lineCount`, clear from `clearFrom`. */
+        shape?: { lineCount: number; clearFrom?: number };
+        /** Anchors added to the legacy retired set in this transaction (undo's displaced cleanup). */
+        retireAnchors?: readonly string[];
+      }
+    | {
+        sessionKey: string;
+        denseHashes: readonly string[];
+        rows?: never;
+        /** Truncated-serve mirror shape: clamp to `lineCount`, clear from `clearFrom`. */
+        shape?: { lineCount: number; clearFrom?: number };
+        /** Anchors added to the legacy retired set in this transaction (undo's displaced cleanup). */
+        retireAnchors?: readonly string[];
+      };
   /**
    * The `stat(2)` identity the caller observed for this path when it materialized `content` (docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md):
    * stamped on the snapshot row in the same transaction, so the next read of the unchanged file adopts

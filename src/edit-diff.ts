@@ -190,33 +190,39 @@ function renderLines(content: string): string[] {
   return lines;
 }
 
-/** One alignment entry in render order: the old/new line index each rendered row consumes. */
-type AlignmentEntry =
-  | { readonly kind: "context"; readonly oldIndex: number; readonly newIndex: number }
-  | { readonly kind: "removed"; readonly oldIndex: number }
-  | { readonly kind: "added"; readonly newIndex: number };
+function partLineCount(value: string): number {
+  if (value.length === 0) return 0;
+  let count = 0;
+  let index = value.indexOf("\n");
+  while (index !== -1) {
+    count += 1;
+    index = value.indexOf("\n", index + 1);
+  }
+  return value.endsWith("\n") ? count : count + 1;
+}
 
-function flattenParts(parts: readonly Diff.Change[]): AlignmentEntry[] {
-  const entries: AlignmentEntry[] = [];
+function partsDisagreeByAnchor(
+  parts: readonly Diff.Change[],
+  oldHashes: readonly string[],
+  newHashes: readonly string[],
+): boolean {
   let oldIndex = 0;
   let newIndex = 0;
   for (const part of parts) {
-    const count = renderLines(part.value).length;
+    const count = partLineCount(part.value);
     if (part.added) {
-      for (let k = 0; k < count; k++) entries.push({ kind: "added", newIndex: newIndex + k });
       newIndex += count;
     } else if (part.removed) {
-      for (let k = 0; k < count; k++) entries.push({ kind: "removed", oldIndex: oldIndex + k });
       oldIndex += count;
     } else {
       for (let k = 0; k < count; k++) {
-        entries.push({ kind: "context", oldIndex: oldIndex + k, newIndex: newIndex + k });
+        if (oldHashes[oldIndex + k] !== newHashes[newIndex + k]) return true;
       }
       oldIndex += count;
       newIndex += count;
     }
   }
-  return entries;
+  return false;
 }
 
 interface LineMatch {
@@ -314,19 +320,92 @@ function refinePartsByAnchor(
   oldHashes: readonly string[],
   newHashes: readonly string[],
 ): readonly Diff.Change[] {
-  const disagrees = flattenParts(parts).some(
-    (entry) => entry.kind === "context" && oldHashes[entry.oldIndex] !== newHashes[entry.newIndex],
-  );
-  if (!disagrees) return parts;
+  if (!partsDisagreeByAnchor(parts, oldHashes, newHashes)) return parts;
   const matches = matchLinesByAnchor(oldLines, newLines, oldHashes, newHashes);
   if (matches.length === 0) return parts;
   return rebuildParts(oldLines, newLines, matches);
 }
 
+function lineOffsetBefore(lines: readonly string[], content: string, lineIndex: number): number {
+  if (lineIndex <= 0) return 0;
+  if (lineIndex >= lines.length) return content.length;
+  let offset = 0;
+  for (let index = 0; index < lineIndex; index++) offset += lines[index]!.length + 1;
+  return offset;
+}
+
+function contextLinesText(lines: readonly string[]): string {
+  if (lines.length === 0) return "";
+  return `${lines.join("\n")}\n`;
+}
+
+function mergeContextPart(
+  parts: readonly Diff.Change[],
+  text: string,
+  count: number,
+  atStart: boolean,
+): Diff.Change[] {
+  if (count === 0) return [...parts];
+  const next = [...parts];
+  if (atStart) {
+    const first = next[0];
+    if (first !== undefined && !first.added && !first.removed) {
+      next[0] = { ...first, value: text + first.value, count: (first.count ?? 0) + count };
+    } else {
+      next.unshift({ value: text, count, added: false, removed: false });
+    }
+    return next;
+  }
+  const last = next[next.length - 1];
+  if (last !== undefined && !last.added && !last.removed) {
+    next[next.length - 1] = { ...last, value: last.value + text, count: (last.count ?? 0) + count };
+  } else {
+    next.push({ value: text, count, added: false, removed: false });
+  }
+  return next;
+}
+
+function commonEdgeCount(
+  oldLines: readonly string[],
+  newLines: readonly string[],
+  oldHashes: readonly string[] | undefined,
+  newHashes: readonly string[] | undefined,
+  prefixMayReachEnd: boolean,
+): { prefix: number; suffix: number } {
+  const max = Math.min(oldLines.length, newLines.length);
+  const maxPrefix = prefixMayReachEnd ? max : max - 1;
+  let prefix = 0;
+  while (
+    prefix < maxPrefix &&
+    oldLines[prefix] === newLines[prefix] &&
+    (oldHashes === undefined || oldHashes[prefix] === newHashes![prefix])
+  ) {
+    prefix += 1;
+  }
+  let suffix = 0;
+  const maxSuffix = max - prefix;
+  while (
+    suffix < maxSuffix &&
+    oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix] &&
+    (oldHashes === undefined ||
+      oldHashes[oldLines.length - 1 - suffix] === newHashes![newLines.length - 1 - suffix])
+  ) {
+    suffix += 1;
+  }
+  if (suffix > 0) {
+    const boundary = oldLines[oldLines.length - suffix]!;
+    const uniqueInOld = oldLines.indexOf(boundary) === oldLines.lastIndexOf(boundary);
+    const uniqueInNew = newLines.indexOf(boundary) === newLines.lastIndexOf(boundary);
+    if (!uniqueInOld || !uniqueInNew) suffix = 0;
+  }
+  return { prefix, suffix };
+}
+
 /**
  * The alignment `genDiff` renders. Myers text pairing is the base; both sides' anchors refine it only
- * when each array covers its own content line-for-line. A side without anchors stays on the text-only
- * path: the renderer cannot tell line identities apart there, so it must not guess.
+ * when each array covers its own content line-for-line. Identical leading/trailing lines (with matching
+ * identities when anchors are supplied) are split off before Myers runs, so a local edit pays for its
+ * edited interval rather than the whole file.
  */
 function diffParts(
   oldContent: string,
@@ -334,13 +413,63 @@ function diffParts(
   oldContentHashes: string[] | undefined,
   newContentHashes: string[] | undefined,
 ): readonly Diff.Change[] {
-  const parts = Diff.diffLines(oldContent, newContent);
-  if (!Array.isArray(oldContentHashes) || !Array.isArray(newContentHashes)) return parts;
   const oldLines = renderLines(oldContent);
   const newLines = renderLines(newContent);
-  if (oldContentHashes.length !== oldLines.length) return parts;
-  if (newContentHashes.length !== newLines.length) return parts;
-  return refinePartsByAnchor(parts, oldLines, newLines, oldContentHashes, newContentHashes);
+  const anchorsCoverLines =
+    Array.isArray(oldContentHashes) &&
+    Array.isArray(newContentHashes) &&
+    oldContentHashes.length === oldLines.length &&
+    newContentHashes.length === newLines.length;
+  const finalNewlineMatches = oldContent.endsWith("\n") === newContent.endsWith("\n");
+  const trimHashes = anchorsCoverLines && finalNewlineMatches;
+  const bounds = finalNewlineMatches
+    ? commonEdgeCount(
+        oldLines,
+        newLines,
+        trimHashes ? oldContentHashes : undefined,
+        trimHashes ? newContentHashes : undefined,
+        oldContent.endsWith("\n") || oldLines.length === newLines.length,
+      )
+    : { prefix: 0, suffix: 0 };
+  let parts: readonly Diff.Change[];
+  if (bounds.prefix === 0 && bounds.suffix === 0) {
+    parts = Diff.diffLines(oldContent, newContent);
+  } else {
+    const oldStart = lineOffsetBefore(oldLines, oldContent, bounds.prefix);
+    const oldEnd = lineOffsetBefore(oldLines, oldContent, oldLines.length - bounds.suffix);
+    const newStart = lineOffsetBefore(newLines, newContent, bounds.prefix);
+    const newEnd = lineOffsetBefore(newLines, newContent, newLines.length - bounds.suffix);
+    const middle = Diff.diffLines(
+      oldContent.slice(oldStart, oldEnd),
+      newContent.slice(newStart, newEnd),
+    );
+    let merged: Diff.Change[] = [...middle];
+    if (bounds.prefix > 0) {
+      merged = mergeContextPart(
+        merged,
+        contextLinesText(oldLines.slice(0, bounds.prefix)),
+        bounds.prefix,
+        true,
+      );
+    }
+    if (bounds.suffix > 0) {
+      merged = mergeContextPart(
+        merged,
+        contextLinesText(oldLines.slice(oldLines.length - bounds.suffix)),
+        bounds.suffix,
+        false,
+      );
+    }
+    parts = merged;
+  }
+  if (!anchorsCoverLines) return parts;
+  return refinePartsByAnchor(
+    parts,
+    oldLines,
+    newLines,
+    oldContentHashes as string[],
+    newContentHashes as string[],
+  );
 }
 
 function collectUnservedRemoved(

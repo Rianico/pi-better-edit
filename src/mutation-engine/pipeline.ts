@@ -5,12 +5,11 @@ import { constants } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { genDiff, restoreEndings } from "../edit-diff.js";
 import { resolveEffectiveEolFromCounts } from "../eol-config.js";
-import { abortIf, assertNever, splitLines, visLines } from "../utils.js";
+import { abortIf, assertNever, splitLines } from "../utils.js";
 import { loadHashStore } from "../hash-store.js";
 import { inStoreScope } from "../store-lifecycle.js";
 import { snapshotHashFor, upsertSnapshotFor } from "../snapshot-store";
 import { resEdit, type HEdit } from "../hashline/resolve.js";
-import { denseServeRows } from "../served-session/serve-render.js";
 import { resolveSpanMode } from "../span-mode-config.js";
 import { DomainError, formatWarning } from "../domain-errors.js";
 import { createSessionHandle } from "../served-session/session.js";
@@ -152,6 +151,7 @@ async function runMutations(
 
   const {
     normalized: originalNormalized,
+    lines: originalLines,
     bom,
     originalEnding,
     fileHashes: originalHashes,
@@ -182,6 +182,7 @@ async function runMutations(
     sessionKey,
     absolutePath,
     content: originalNormalized,
+    lines: originalLines,
     anchors: originalHashes,
     served,
     canonDigests,
@@ -239,6 +240,7 @@ async function runMutations(
     items,
     parsed,
     originalNormalized,
+    originalLines,
     originalHashes,
     served,
     sessionKey,
@@ -339,7 +341,8 @@ async function finishCommittedFile(
       file.warnings.push(DEFERRED_STORE_SYNC_WARNING);
     }
   }
-  const resultLineCount = visLines(file.result).length;
+  const resultLineCount =
+    file.result === "" ? 0 : (file.resultLineTable?.lines.length ?? splitLines(file.result).length);
   const diffInfo = renderedDiffFor(file);
   if (diffInfo.unservedRemovedLines.length > 0) {
     file.warnings.push(
@@ -349,7 +352,6 @@ async function finishCommittedFile(
       }),
     );
   }
-  const denseRows = denseServeRows(file.resultHashes);
   try {
     // Ref: docs/.archive_adrs/0023-lease-lineage-is-the-span-verification-authority-served-canons-retire.md
     const resultTable = file.resultLineTable;
@@ -373,7 +375,7 @@ async function finishCommittedFile(
         },
         servedMirror: {
           sessionKey,
-          rows: denseRows,
+          denseHashes: file.resultHashes,
           shape: {
             lineCount: resultLineCount,
             clearFrom: diffInfo.firstChangedLine !== undefined ? diffInfo.firstChangedLine - 1 : 0,

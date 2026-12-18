@@ -30,6 +30,8 @@ export interface HashOptions {
    */
   snapshotIO?: HashSnapshotIO;
   blockedHashes?: ReadonlySet<string>;
+  /** Lines already split by a decode pass; when absent the implementation splits `content`. */
+  lines?: readonly string[];
   /** Passed to `HashSnapshotIO.upsert`; see `HashSnapshotUpsertOptions`. Defaults to `false`. */
   retireLeases?: boolean;
   /**
@@ -183,9 +185,23 @@ const CANON_CLASS = CANON_CODE_POINTS.map((cp) => `\\u${cp.toString(16).padStart
  */
 const CANON_LEAD_RE = new RegExp(`^[${CANON_CLASS}]+`);
 const CANON_TRAIL_RE = new RegExp(`[${CANON_CLASS}]+$`);
+const CANON_SPACE = new Uint8Array(0x10000);
+for (const codePoint of CANON_CODE_POINTS) CANON_SPACE[codePoint] = 1;
+
+/**
+ * The frozen regex spelling, normative for the `canon()` fast path's exact output over every
+ * UTF-16 code unit. Tests compare the two implementations exhaustively.
+ */
+export function canonByFrozenRegex(line: string): string {
+  return line.replace(CANON_LEAD_RE, "").replace(CANON_TRAIL_RE, "");
+}
 
 export function canon(line: string): string {
-  return line.replace(CANON_LEAD_RE, "").replace(CANON_TRAIL_RE, "");
+  let start = 0;
+  let end = line.length;
+  while (start < end && CANON_SPACE[line.charCodeAt(start)] === 1) start++;
+  while (end > start && CANON_SPACE[line.charCodeAt(end - 1)] === 1) end--;
+  return start === 0 && end === line.length ? line : line.slice(start, end);
 }
 
 /**
@@ -217,10 +233,14 @@ export function rawDigest(line: string): string {
   return String(rawDigestU32(line));
 }
 
+const ALPHA_INDEX = new Int16Array(256).fill(-1);
+for (let i = 0; i < ALPHA.length; i++) ALPHA_INDEX[ALPHA.charCodeAt(i)] = i;
+
 function hashToIndex(hash: string): number {
   let idx = 0;
   for (let j = 0; j < HASH_LEN; j++) {
-    const charIdx = ALPHA.indexOf(hash[j]!);
+    const code = hash.charCodeAt(j);
+    const charIdx = code < 256 ? ALPHA_INDEX[code]! : -1;
     if (charIdx < 0) return -1;
     idx = idx * ALPHA.length + charIdx;
   }
@@ -427,8 +447,9 @@ export class HashIdentity {
     content: string,
     pathSeed: number,
     blockedHashes?: ReadonlySet<string>,
+    precomputedLines?: readonly string[],
   ): string[] {
-    const lines = splitLines(content);
+    const lines = precomputedLines ?? splitLines(content);
     const hashes = Array.from<string>({ length: lines.length });
     const used = newUsedBits();
     const hint = { value: 0 };
@@ -460,8 +481,9 @@ export class HashIdentity {
     pathSeed: number,
     blockedHashes?: ReadonlySet<string>,
     retiredHashes?: Set<string>,
+    precomputedLines?: readonly string[],
   ): { hashes: string[]; lineIds: (number | null)[] } {
-    const lines = splitLines(content);
+    const lines = precomputedLines ?? splitLines(content);
     const prev: LineageLine[] = latest.map((row) => ({
       lineNumber: row.lineNumber,
       canonHash: row.canonHash,
@@ -786,6 +808,7 @@ export class HashIdentity {
         pathSeed,
         options?.blockedHashes,
         collected,
+        options?.lines,
       );
       return this.walkPlan(aligned.hashes, collected, options?.retiredHashes, aligned.lineIds);
     }
@@ -820,6 +843,8 @@ export class HashIdentity {
     const prior = options?.prior;
     const persist = options?.persist ?? true;
     const snapshotIO = options?.snapshotIO;
+    const lineCount = (): number =>
+      options?.lines !== undefined ? options.lines.length : splitLines(content).length;
     const upsertOptions: HashSnapshotUpsertOptions = {
       retireLeases: options?.retireLeases === true,
     };
@@ -838,7 +863,7 @@ export class HashIdentity {
           await snapshotIO.upsert(
             path,
             contentChecksum(content),
-            splitLines(content).length,
+            lineCount(),
             newHashes,
             content,
             upsertOptions,
@@ -864,7 +889,7 @@ export class HashIdentity {
           await snapshotIO.upsert(
             path,
             contentChecksum(content),
-            splitLines(content).length,
+            lineCount(),
             cached,
             content,
             upsertOptions,
@@ -885,16 +910,18 @@ export class HashIdentity {
             pathSeed,
             options?.blockedHashes,
             options?.retiredHashes,
+            options?.lines,
           )
         : undefined;
     const newHashes =
-      aligned?.hashes ?? this.fileScopedHashes(content, pathSeed, options?.blockedHashes);
+      aligned?.hashes ??
+      this.fileScopedHashes(content, pathSeed, options?.blockedHashes, options?.lines);
     if (persist && snapshotIO) {
       try {
         await snapshotIO.upsert(
           path,
           contentChecksum(content),
-          splitLines(content).length,
+          lineCount(),
           newHashes,
           content,
           upsertOptions,

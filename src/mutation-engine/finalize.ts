@@ -132,7 +132,9 @@ export async function finalizeMutation(input: FinalizeInput): Promise<ProcessedE
     endLine: state.union.endLine === -Infinity ? 1 : state.union.endLine,
     startHash: state.union.startHash,
     endHash: state.union.endHash,
-    delta: baseTable.lines.length - splitLines(originalNormalized).length,
+    delta:
+      baseTable.lines.length -
+      (turn !== undefined ? turn.originalLineCount : splitLines(originalNormalized).length),
   };
 
   return {

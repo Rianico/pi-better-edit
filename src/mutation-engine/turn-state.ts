@@ -8,6 +8,7 @@ import { canonicalAnchorPath } from "../hashline/hash-identity.js";
 import type { LeaseSpanSource, OutlineFoldRange } from "../hashline/resolve.js";
 import { xxh32 } from "../hashline/hasher.js";
 import { LineTable, type LineSpliceSpan } from "../hashline/line-table.js";
+import { splitLines } from "../utils.js";
 import { lineIdsByLine, isCurrentSnapshotEpoch, positionsByIdentity } from "../snapshot-store";
 import {
   buildServedAnchorEvidence,
@@ -41,6 +42,7 @@ export interface TurnFileStateInput {
   sessionKey: string;
   absolutePath: string;
   content: string;
+  lines?: readonly string[];
   anchors: readonly string[];
   served: (string | null)[];
   canonDigests: (string | null)[];
@@ -64,6 +66,7 @@ export class TurnFileState {
   private readonly leaseSource: LeaseSpanSource;
   private table: LineTable;
   private pathSeedCache: number | undefined;
+  readonly originalLineCount: number;
 
   constructor(input: TurnFileStateInput) {
     this.store = input.store;
@@ -80,8 +83,17 @@ export class TurnFileState {
     if (input.blockedHashes !== undefined) {
       for (const hash of input.blockedHashes) this.blockedHashes.add(hash);
     }
-    const lineIds = input.lineIds ?? lineIdsByLine(this.store, this.absolutePath, input.content);
-    this.table = LineTable.fromContent(input.content, input.anchors, lineIds, this.blockedHashes);
+    const lines = input.lines ?? splitLines(input.content);
+    this.originalLineCount = lines.length;
+    const lineIds =
+      input.lineIds ?? lineIdsByLine(this.store, this.absolutePath, input.content, lines);
+    this.table = LineTable.fromLines({
+      content: input.content,
+      lines,
+      anchors: input.anchors,
+      lineIds,
+      blockedHashes: this.blockedHashes,
+    });
 
     const byAnchor = activeLeases(this.store, this.sessionKey, this.absolutePath);
     const leasedIds = new Set<number>();
