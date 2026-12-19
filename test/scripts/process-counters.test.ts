@@ -30,6 +30,21 @@ describe("process counter backend selection", () => {
     expect(malformed.backend.detail).toContain("dlopen");
   });
 
+  it("reports unavailable when the injected node:ffi loader throws", () => {
+    const counters = createProcessCounters({
+      platform: "darwin",
+      loadFfi: () => {
+        throw new Error("ffi load exploded");
+      },
+    });
+    expect(counters.available).toBe(false);
+    expect(counters.backend.name).toBe("unavailable");
+    expect(counters.backend.detail).toContain("node:ffi");
+    expect(counters.backend.detail).toContain("ffi load exploded");
+    expect(counters.snapshot()).toBeNull();
+    expect(counters.diff(null, null)).toEqual({ instructions: null, cycles: null });
+  });
+
   it("reports unavailable when dlopen throws or the symbol is missing", () => {
     const throwing = createProcessCounters({
       platform: "darwin",

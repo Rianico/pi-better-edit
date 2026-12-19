@@ -35,7 +35,7 @@ export type ProcessCounters = {
 export type ProcessCountersOptions = {
   readonly platform?: string;
   readonly pid?: number;
-  readonly loadFfi?: () => unknown;
+  readonly loadFfi?: () => object | null;
 };
 
 const LIBPROC_PATH = "/usr/lib/libproc.dylib";
@@ -47,14 +47,17 @@ const CYCLES_OFFSET = 16 + 30 * 8;
 type RusageCall = (pid: number, flavor: number, buffer: Buffer) => number;
 
 type FfiModule = {
-  dlopen(path: string, symbols: Record<string, { arguments: string[]; return: string }>): unknown;
+  dlopen(
+    path: string,
+    symbols: Record<string, { arguments: string[]; return: string }>,
+  ): object | null;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-function loadNodeFfi(): unknown {
+function loadNodeFfi(): object | null {
   try {
     const require = createRequire(import.meta.url);
     return require("node:ffi");
@@ -84,13 +87,21 @@ export function createProcessCounters(options: ProcessCountersOptions = {}): Pro
     return unavailableCounters(`unsupported platform ${platform}; requires darwin with node:ffi`);
   }
 
-  const loaded = options.loadFfi === undefined ? loadNodeFfi() : options.loadFfi();
+  let loaded: unknown;
+  try {
+    loaded = options.loadFfi === undefined ? loadNodeFfi() : options.loadFfi();
+  } catch (error) {
+    return unavailableCounters(
+      `node:ffi load failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
   if (loaded === null || typeof loaded !== "object") {
     return unavailableCounters("node:ffi module unavailable on this Node build");
   }
   if (!("dlopen" in loaded) || typeof loaded.dlopen !== "function") {
     return unavailableCounters("node:ffi module does not expose dlopen");
   }
+  // SAFETY: the `dlopen` function check above narrows this loaded module to FfiModule.
   const ffi = loaded as unknown as FfiModule;
 
   let library: unknown;
@@ -111,6 +122,7 @@ export function createProcessCounters(options: ProcessCountersOptions = {}): Pro
   if (typeof symbol !== "function") {
     return unavailableCounters(`proc_pid_rusage symbol missing from ${LIBPROC_PATH}`);
   }
+  // SAFETY: the symbol type check above confirms it is callable as RusageCall.
   const call = symbol as unknown as RusageCall;
   const buffer = Buffer.alloc(RUSAGE_BUFFER_BYTES);
   const pid = options.pid ?? process.pid;

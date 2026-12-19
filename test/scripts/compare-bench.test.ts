@@ -1,13 +1,18 @@
 /**
- * Baseline-relative benchmark comparison tests (ticket #426): pure ratio/flag logic, missing or
- * unavailable counter handling, formatted output, and the `scripts/compare-bench.mjs` CLI.
+ * Baseline-relative benchmark comparison tests (ticket #426): pure ratio/flag logic, strict
+ * counter-availability gating, formatted output sanitization, and the `scripts/compare-bench.mjs` CLI.
  */
 import { spawnSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { compareBenchmarks, compareRatio, formatComparison } from "../../scripts/compare-bench.mjs";
+import {
+  compareBenchmarks,
+  compareRatio,
+  comparisonHasUnavailable,
+  formatComparison,
+} from "../../scripts/compare-bench.mjs";
 
 const AVAILABLE_BACKEND = {
   name: "darwin-proc_pid_rusage-v4-node-ffi",
@@ -15,16 +20,41 @@ const AVAILABLE_BACKEND = {
   detail: "fake backend",
 };
 
-function stats(median: number) {
-  return { median, min: median, max: median, values: [median] };
+function stats(median: number, values: number[] = [median]) {
+  const finite = values.filter((value) => Number.isFinite(value));
+  return {
+    median,
+    min: finite.length > 0 ? Math.min(...finite) : Number.NaN,
+    max: finite.length > 0 ? Math.max(...finite) : Number.NaN,
+    values,
+  };
 }
 
-function scenario(slug: string, instructions: number, cycles: number) {
+interface ScenarioOverrides {
+  runs?: number;
+  errors?: number;
+  verifiedCount?: number;
+  countersAvailable?: boolean;
+  instructionValues?: number[];
+  cycleValues?: number[];
+}
+
+function scenario(
+  slug: string,
+  instructions: number,
+  cycles: number,
+  overrides: ScenarioOverrides = {},
+) {
+  const runs = overrides.runs ?? 1;
   return {
     slug,
     name: `${slug} scenario`,
-    instructions: stats(instructions),
-    cycles: stats(cycles),
+    runs,
+    errors: overrides.errors ?? 0,
+    verifiedCount: overrides.verifiedCount ?? runs,
+    countersAvailable: overrides.countersAvailable ?? true,
+    instructions: stats(instructions, overrides.instructionValues ?? [instructions]),
+    cycles: stats(cycles, overrides.cycleValues ?? [cycles]),
   };
 }
 
@@ -33,6 +63,14 @@ function report(
   counterBackend: Record<string, unknown> = AVAILABLE_BACKEND,
 ): Record<string, unknown> {
   return { counterBackend, scenarios };
+}
+
+function hasControlChar(line: string): boolean {
+  for (const char of line) {
+    const code = char.charCodeAt(0);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
 }
 
 describe("compareRatio ratio flags", () => {
@@ -62,6 +100,7 @@ describe("compareBenchmarks reports", () => {
     const candidate = report([scenario("clean-30k", 1100, 2000), scenario("edit-3k", 900, 2010)]);
     const comparison = compareBenchmarks(baseline, candidate);
     expect(comparison.messages).toEqual([]);
+    expect(comparisonHasUnavailable(comparison)).toBe(false);
     expect(comparison.scenarios[0]?.instructions.flag).toBe("regression");
     expect(comparison.scenarios[0]?.instructions.ratio).toBeCloseTo(1.1, 10);
     expect(comparison.scenarios[0]?.cycles.flag).toBe("neutral");
@@ -81,19 +120,24 @@ describe("compareBenchmarks reports", () => {
   });
 
   it("reports missing scenarios and unavailable counters without throwing", () => {
+    const unavailableBackend = {
+      name: "unavailable",
+      available: false,
+      detail: "unsupported platform linux",
+    };
     const baseline = report(
       [
         scenario("only-baseline", 1000, 2000),
         { slug: "missing-counters", name: "missing counters" },
       ],
-      { name: "unavailable", available: false, detail: "unsupported platform linux" },
+      unavailableBackend,
     );
     const candidate = report(
       [
         scenario("only-candidate", 1000, 2000),
         { slug: "missing-counters", name: "missing counters" },
       ],
-      { name: "unavailable", available: false, detail: "unsupported platform linux" },
+      unavailableBackend,
     );
     const comparison = compareBenchmarks(baseline, candidate);
     const text = formatComparison(comparison).join("\n");
@@ -108,11 +152,12 @@ describe("compareBenchmarks reports", () => {
       true,
     );
     expect(
-      comparison.messages.some((line) => line.includes("instruction comparison unavailable")),
+      comparison.messages.some((line) => line.includes("counter comparison unavailable")),
     ).toBe(true);
     const missing = comparison.scenarios.find((row) => row.slug === "missing-counters");
     expect(missing?.instructions.flag).toBe("unavailable");
     expect(missing?.cycles.flag).toBe("unavailable");
+    expect(comparisonHasUnavailable(comparison)).toBe(true);
   });
 
   it("reports differently named backends and missing metadata", () => {
@@ -124,12 +169,148 @@ describe("compareBenchmarks reports", () => {
     });
     const mixed = compareBenchmarks(baseline, candidate);
     expect(mixed.messages.some((line) => line.includes("counter backend differs"))).toBe(true);
+    expect(mixed.scenarios[0]?.instructions.flag).toBe("unavailable");
+    expect(mixed.scenarios[0]?.cycles.flag).toBe("unavailable");
+    expect(mixed.scenarios[0]?.instructions.ratio).toBeNull();
+    expect(comparisonHasUnavailable(mixed)).toBe(true);
 
     const noMeta = compareBenchmarks({}, {});
     const text = formatComparison(noMeta).join("\n");
     expect(text).toContain("no scenarios present in either report");
     expect(text).toContain("no scenarios array");
     expect(text).toContain("no counterBackend metadata");
+    expect(comparisonHasUnavailable(noMeta)).toBe(true);
+  });
+
+  it("fails closed with no ratio or flag when either backend is unavailable", () => {
+    const available = report([scenario("a", 1000, 2000)], AVAILABLE_BACKEND);
+    const unavailable = report([scenario("a", 1100, 2000)], {
+      name: AVAILABLE_BACKEND.name,
+      available: false,
+      detail: "counters disabled",
+    });
+    for (const [baseline, candidate] of [
+      [available, unavailable],
+      [unavailable, available],
+      [unavailable, unavailable],
+    ] as const) {
+      const comparison = compareBenchmarks(baseline, candidate);
+      const row = comparison.scenarios[0]!;
+      expect(row.instructions).toEqual({
+        baseline: null,
+        candidate: null,
+        ratio: null,
+        percent: null,
+        flag: "unavailable",
+      });
+      expect(row.cycles).toEqual({
+        baseline: null,
+        candidate: null,
+        ratio: null,
+        percent: null,
+        flag: "unavailable",
+      });
+      expect(comparison.messages.some((line) => line.includes("counter backend"))).toBe(true);
+      expect(comparisonHasUnavailable(comparison)).toBe(true);
+    }
+  });
+
+  it("fails closed when cycles stats are missing even if instructions are valid", () => {
+    const baselineScenario = scenario("a", 1000, 2000);
+    const candidateScenario = scenario("a", 1100, 2000);
+    delete (candidateScenario as { cycles?: unknown }).cycles;
+    const comparison = compareBenchmarks(report([baselineScenario]), report([candidateScenario]));
+    const row = comparison.scenarios[0]!;
+    expect(row.instructions.flag).toBe("unavailable");
+    expect(row.instructions.ratio).toBeNull();
+    expect(row.cycles.flag).toBe("unavailable");
+    expect(row.cycles.ratio).toBeNull();
+    expect(comparison.messages.some((line) => line.includes("cycles"))).toBe(true);
+    expect(comparisonHasUnavailable(comparison)).toBe(true);
+  });
+
+  it("fails closed on partial sample values, errors, and verifiedCount mismatches", () => {
+    const baseline = report([scenario("a", 1000, 2000)]);
+    const partialValues = report([
+      scenario("a", 1000, 2000, {
+        runs: 2,
+        instructionValues: [1000],
+        cycleValues: [2000, 2000],
+      }),
+    ]);
+    const withErrors = report([scenario("a", 1000, 2000, { errors: 1 })]);
+    const verifiedMismatch = report([
+      scenario("a", 1000, 2000, {
+        runs: 2,
+        instructionValues: [1000, 1000],
+        cycleValues: [2000, 2000],
+        verifiedCount: 1,
+      }),
+    ]);
+    for (const candidate of [partialValues, withErrors, verifiedMismatch]) {
+      const comparison = compareBenchmarks(baseline, candidate);
+      const row = comparison.scenarios[0]!;
+      expect(row.instructions.flag).toBe("unavailable");
+      expect(row.instructions.ratio).toBeNull();
+      expect(row.cycles.flag).toBe("unavailable");
+      expect(row.cycles.ratio).toBeNull();
+      expect(
+        comparison.messages.some((line) => line.includes("counter comparison unavailable")),
+      ).toBe(true);
+      expect(comparisonHasUnavailable(comparison)).toBe(true);
+    }
+  });
+
+  it("yields ratio 1.0000 neutral for both metrics on an identical complete report", () => {
+    const baseline = report([
+      scenario("clean-30k", 1000, 2000, {
+        runs: 2,
+        instructionValues: [1000, 1000],
+        cycleValues: [2000, 2000],
+      }),
+      scenario("edit-3k", 3000, 4000, {
+        runs: 2,
+        instructionValues: [3000, 3000],
+        cycleValues: [4000, 4000],
+      }),
+    ]);
+    const candidate = JSON.parse(JSON.stringify(baseline)) as Record<string, unknown>;
+    const comparison = compareBenchmarks(baseline, candidate);
+    expect(comparison.messages).toEqual([]);
+    expect(comparisonHasUnavailable(comparison)).toBe(false);
+    for (const row of comparison.scenarios) {
+      expect(row.instructions.flag).toBe("neutral");
+      expect(row.instructions.ratio).toBe(1);
+      expect(row.instructions.percent).toBe(0);
+      expect(row.cycles.flag).toBe("neutral");
+      expect(row.cycles.ratio).toBe(1);
+      expect(row.cycles.percent).toBe(0);
+    }
+    const lines = formatComparison(comparison);
+    const scenarioText = lines.slice(3).join("\n");
+    expect(scenarioText).toContain("ratio=1.0000");
+    expect(scenarioText).toContain("neutral");
+    expect(scenarioText).not.toContain("regression");
+    expect(scenarioText).not.toContain("improvement");
+  });
+
+  it("escapes control characters from untrusted labels and report metadata", () => {
+    const evil = "\x1b[31mred\ninjected\x00\x7f";
+    const baseline = report([{ ...scenario(`slug${evil}`, 1000, 2000), name: `name${evil}` }], {
+      name: `backend${evil}`,
+      available: true,
+      detail: `detail${evil}`,
+    });
+    const candidate = report([scenario(`slug${evil}`, 1100, 2000)]);
+    const comparison = compareBenchmarks(baseline, candidate);
+    const lines = formatComparison(comparison, {
+      baselineLabel: `base${evil}.json`,
+      candidateLabel: `cand${evil}.json`,
+    });
+    expect(lines.every((line) => !hasControlChar(line))).toBe(true);
+    const text = lines.join("\n");
+    expect(text).toContain("\\x1b");
+    expect(text).toContain("\\x0a");
   });
 });
 
@@ -184,6 +365,52 @@ describe("compare-bench CLI", () => {
       );
       expect(missing.status).not.toBe(0);
       expect(missing.stderr).toContain("cannot read baseline");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("exits non-zero on unavailable counters while still writing the JSON report", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "compare-bench-test-"));
+    try {
+      const baselinePath = join(dir, "baseline.json");
+      const candidatePath = join(dir, "candidate.json");
+      const outPath = join(dir, "compare.json");
+      const unavailableBackend = {
+        name: "unavailable",
+        available: false,
+        detail: "unsupported platform linux",
+      };
+      await writeFile(
+        baselinePath,
+        JSON.stringify(report([scenario("clean-30k", 1000, 2000)], unavailableBackend)),
+        "utf-8",
+      );
+      await writeFile(
+        candidatePath,
+        JSON.stringify(report([scenario("clean-30k", 1100, 2000)], unavailableBackend)),
+        "utf-8",
+      );
+      const result = spawnSync(
+        process.execPath,
+        [
+          "scripts/compare-bench.mjs",
+          "--baseline",
+          baselinePath,
+          "--candidate",
+          candidatePath,
+          "--json",
+          outPath,
+        ],
+        { cwd: process.cwd(), encoding: "utf-8" },
+      );
+      expect(result.error).toBeUndefined();
+      expect(result.status).toBe(1);
+      expect(result.stdout).toContain("unavailable");
+      const written = JSON.parse(await readFile(outPath, "utf-8"));
+      expect(written.scenarios[0].instructions.flag).toBe("unavailable");
+      expect(written.scenarios[0].instructions.ratio).toBeNull();
+      expect(written.scenarios[0].cycles.flag).toBe("unavailable");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

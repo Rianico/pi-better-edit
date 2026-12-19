@@ -1,13 +1,13 @@
 /**
  * Runs `scripts/bench-large-edit.ts` through the real source: esbuild bundles the TS entry, node
  * executes one fresh sandboxed process per scenario with the environment from
- * `scripts/lib/sandbox-env.mjs`.
- *
- * Per-scenario isolation matches the baseline harness process shape: each scenario gets its own
- * store, fixture directory, session keys and V8 JIT warm-up, so scenarios cannot bias each other.
+ * `scripts/lib/sandbox-env.mjs`. Per-scenario isolation matches the baseline harness process shape:
+ * each scenario gets its own store, fixture directory, session keys and V8 JIT warm-up.
  * Dev-only (tickets #405 / #410 / #426). Usage:
  * `node scripts/bench-large-edit.mjs [--json <path>] [--baseline <baseline.json>] [--only slug,slug]`.
- * `--baseline` runs the shared `scripts/compare-bench.mjs` comparison against a prior JSON report.
+ * `--baseline` runs the shared `scripts/compare-bench.mjs` comparison against a prior JSON report;
+ * matching the comparison CLI's fail-closed policy, the run exits non-zero if any backend or
+ * scenario comparison is unavailable (while still writing the requested JSON report).
  */
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { availableParallelism, loadavg, tmpdir } from "node:os";
@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
-import { compareBenchmarks, formatComparison } from "./compare-bench.mjs";
+import { compareBenchmarks, comparisonHasUnavailable, formatComparison } from "./compare-bench.mjs";
 import { sandboxEnv } from "./lib/sandbox-env.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -251,6 +251,9 @@ try {
           candidateLabel: jsonOut ?? "candidate (in-memory run)",
         })) {
           console.log(line);
+        }
+        if (comparisonHasUnavailable(comparison)) {
+          exitCode = exitCode === 0 ? 1 : exitCode;
         }
       }
 
