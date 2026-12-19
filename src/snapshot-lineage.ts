@@ -494,12 +494,13 @@ function selectPackedRepairRows(db: DatabaseSync): PackedRepairRow[] {
 
 function applyPackedRepair(db: DatabaseSync, rows: readonly PackedRepairRow[]): void {
   if (rows.length === 0) return;
-  const update = db.prepare("UPDATE file_snapshots SET lineage = ? WHERE snapshot_id = ?");
-  const empty = encodeSnapshotLineageColumns([], [], [], null);
+  const updateEmpty = db.prepare(
+    "UPDATE file_snapshots SET lineage = zeroblob(0) WHERE snapshot_id = ?",
+  );
   const quarantined: SnapshotTarget[] = [];
   for (const row of rows) {
     if (row.line_count === 0) {
-      update.run(empty, row.snapshot_id);
+      updateEmpty.run(row.snapshot_id);
       continue;
     }
     quarantined.push({
@@ -584,6 +585,9 @@ export function migrateLineageToPackedColumns(db: DatabaseSync): void {
     const quarantined: SnapshotTarget[] = [];
     if (pending.size > 0) {
       const update = db.prepare("UPDATE file_snapshots SET lineage = ? WHERE snapshot_id = ?");
+      const updateEmpty = db.prepare(
+        "UPDATE file_snapshots SET lineage = zeroblob(0) WHERE snapshot_id = ?",
+      );
       const legacyColumnExists = columnExists(db, "line_lineage", "raw_hash");
       const selectRows = legacyColumnExists
         ? db.prepare(
@@ -667,10 +671,9 @@ export function migrateLineageToPackedColumns(db: DatabaseSync): void {
         lines.push({ lineId, canonHash, rawHash, anchor: raw.anchor });
       }
       if (currentSnapshotId !== undefined) finalize(currentSnapshotId);
-      const empty = encodeSnapshotLineageColumns([], [], [], null);
       for (const [snapshotId, meta] of pending) {
         if (meta.lineCount === 0) {
-          update.run(empty, snapshotId);
+          updateEmpty.run(snapshotId);
         } else {
           quarantined.push({
             snapshotId,

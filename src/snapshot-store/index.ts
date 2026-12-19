@@ -181,6 +181,12 @@ function buildStmts(db: DatabaseSync): SnapshotStmts {
       "ON CONFLICT(path, snapshot_hash) DO NOTHING " +
       "RETURNING snapshot_id",
   );
+  const insertEmptyLineageSnapshotStmt = db.prepare(
+    "INSERT INTO file_snapshots (path, snapshot_hash, line_count, created_at, committed, anchor_generation, stat_key, lineage) " +
+      "VALUES (?, ?, ?, ?, 1, ?, ?, zeroblob(0)) " +
+      "ON CONFLICT(path, snapshot_hash) DO NOTHING " +
+      "RETURNING snapshot_id",
+  );
   return {
     findSnapshot: (...params) => findStmt.get(...params) as SnapshotRef | undefined,
     lineageAnchors: (snapshotId) => {
@@ -255,14 +261,25 @@ function buildStmts(db: DatabaseSync): SnapshotStmts {
       return row.start_id;
     },
     insertSnapshot: (path, snapshotHash, lineCount, createdAt, statKey, lineage) => {
-      const row = insertSnapshotStmt.get(
-        path,
-        snapshotHash,
-        lineCount,
-        createdAt,
-        ANCHOR_GENERATION,
-        statKey ?? null,
-        lineage,
+      const row = (
+        lineage.byteLength === 0
+          ? insertEmptyLineageSnapshotStmt.get(
+              path,
+              snapshotHash,
+              lineCount,
+              createdAt,
+              ANCHOR_GENERATION,
+              statKey ?? null,
+            )
+          : insertSnapshotStmt.get(
+              path,
+              snapshotHash,
+              lineCount,
+              createdAt,
+              ANCHOR_GENERATION,
+              statKey ?? null,
+              lineage,
+            )
       ) as { snapshot_id: number } | undefined;
       return row?.snapshot_id;
     },
