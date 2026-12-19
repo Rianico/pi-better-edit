@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { RESOLVABLE_LEASE_SQL } from "../hash-store.js";
+import { RESOLVABLE_LEASE_SQL, SNAPSHOT_COMMITTED_BYTES_TABLE } from "../hash-store.js";
 import { SNAPSHOT_LINEAGE_BYTES_PER_LINE } from "../snapshot-lineage.js";
 import { getCached, withBusyRetry } from "../store-kernel/index.js";
 import { SERVED_TTL_MS } from "../constants.js";
@@ -41,7 +41,10 @@ export interface VacuumResult {
   evicted: number;
   /** Lineage bytes retained after the pass. */
   totalBytes: number;
-  /** Lineage bytes retained by pinned snapshots (always retained). */
+  /**
+   * Lineage bytes retained by pinned snapshots when the pin probe runs; zero on probe-deferred
+   * under-budget full sweeps and fast-path passes where no eviction is possible.
+   */
   pinnedBytes: number;
   /** Overflow past the hard budget that the pinned set forces the store to keep. */
   deferredBytes: number;
@@ -62,6 +65,11 @@ interface VacuumStmts {
   listSnapshots: () => VacuumSnapshotRow[];
   listPinned: (activeCutoff: number, graceCutoff: number) => { snapshot_id: number }[];
   deleteSnapshot: (snapshotId: number) => void;
+  readCommittedBytes: () => number | undefined;
+  snapshotPath: (snapshotId: number) => { path: string } | undefined;
+  pathSnapshotCount: (path: string) => { n: number } | undefined;
+  pathNewestLineageBytes: (path: string) => { bytes: number } | undefined;
+  reconcileCommittedBytes: (totalBytes: number) => void;
 }
 
 const vacuumStmtsCache = new WeakMap<DatabaseSync, VacuumStmts>();
@@ -86,12 +94,90 @@ function buildVacuumStmts(db: DatabaseSync): VacuumStmts {
       "AND fu.snapshot_hash = fs.snapshot_hash))",
   );
   const deleteSnapshotStmt = db.prepare("DELETE FROM file_snapshots WHERE snapshot_id = ?");
+  const snapshotPathStmt = db.prepare(
+    "SELECT path FROM file_snapshots WHERE snapshot_id = ? AND committed = 1",
+  );
+  const pathSnapshotCountStmt = db.prepare(
+    "SELECT COUNT(*) AS n FROM file_snapshots WHERE path = ? AND committed = 1",
+  );
+  const pathNewestLineageBytesStmt = db.prepare(
+    "SELECT COALESCE(length(lineage), 0) AS bytes FROM file_snapshots " +
+      "WHERE path = ? AND committed = 1 ORDER BY created_at DESC, snapshot_id DESC LIMIT 1",
+  );
+  const committedBytesStmt: ReturnType<DatabaseSync["prepare"]>[] = [];
+  let setCommittedBytesStmt: ReturnType<DatabaseSync["prepare"]> | undefined;
+  const readCommittedBytesRow = (): { bytes?: unknown } | undefined => {
+    if (committedBytesStmt.length === 0) {
+      try {
+        // pi-lens-ignore: sql-injection -- the table name is a module-level literal constant; no external input
+        const statement = db.prepare(
+          `SELECT bytes FROM ${SNAPSHOT_COMMITTED_BYTES_TABLE} WHERE id = 1`,
+        );
+        committedBytesStmt.push(statement);
+      } catch {
+        return undefined;
+      }
+    }
+    return committedBytesStmt[0]!.get() as { bytes?: unknown } | undefined;
+  };
   return {
     // SAFETY: node:sqlite returns the exact column list selected by `listStmt`; this cast names that projection.
     listSnapshots: () => listStmt.all() as unknown as VacuumSnapshotRow[],
     // SAFETY: `pinnedStmt` selects only `snapshot_id`; this cast names that projection.
     listPinned: (...params) => pinnedStmt.all(...params) as unknown as { snapshot_id: number }[],
     deleteSnapshot: (snapshotId) => deleteSnapshotStmt.run(snapshotId),
+    readCommittedBytes: () => {
+      const row = readCommittedBytesRow();
+      if (row === undefined) return undefined;
+      const bytes = row.bytes;
+      return typeof bytes === "number" && Number.isSafeInteger(bytes) && bytes >= 0
+        ? bytes
+        : undefined;
+    },
+    reconcileCommittedBytes: (totalBytes) => {
+      const row = readCommittedBytesRow();
+      if (row === undefined) return;
+      if (typeof row.bytes === "number" && row.bytes === totalBytes) return;
+      let stmt = setCommittedBytesStmt;
+      if (stmt === undefined) {
+        try {
+          // pi-lens-ignore: sql-injection -- the table name is a module-level literal constant; no external input
+          const statement = db.prepare(
+            `UPDATE ${SNAPSHOT_COMMITTED_BYTES_TABLE} SET bytes = COALESCE(` +
+              "(SELECT SUM(CASE WHEN committed = 1 THEN COALESCE(length(lineage), 0) ELSE 0 END) " +
+              "FROM file_snapshots), 0) WHERE id = 1",
+          );
+          stmt = statement;
+          setCommittedBytesStmt = statement;
+        } catch (error) {
+          reportDiagnostic(
+            "snapshot-store",
+            "[snapshot-store] snapshot byte counter reconcile skipped:",
+            error,
+          );
+          return;
+        }
+      }
+      const writeStmt = stmt;
+      try {
+        withBusyRetry(() => writeStmt.run());
+      } catch (error) {
+        reportDiagnostic(
+          "snapshot-store",
+          "[snapshot-store] snapshot byte counter reconcile failed:",
+          error,
+        );
+      }
+    },
+    // SAFETY: `snapshotPathStmt` selects only `path`; this cast names that projection.
+    snapshotPath: (...params) =>
+      snapshotPathStmt.get(...params) as unknown as { path: string } | undefined,
+    // SAFETY: `pathSnapshotCountStmt` selects only `n`; this cast names that projection.
+    pathSnapshotCount: (...params) =>
+      pathSnapshotCountStmt.get(...params) as unknown as { n: number } | undefined,
+    // SAFETY: `pathNewestLineageBytesStmt` selects only `bytes`; this cast names that projection.
+    pathNewestLineageBytes: (...params) =>
+      pathNewestLineageBytesStmt.get(...params) as unknown as { bytes: number } | undefined,
   };
 }
 
@@ -123,14 +209,63 @@ function perPathRetention(
 }
 
 /**
+ * Under-budget post-insert check (#396, Option A): read the trigger-maintained committed-byte
+ * total and probe retention for ONLY the paths the materialized snapshot ids name. Any over-budget
+ * read or over-retention path falls through to the full sweep (and its deferred pin probe); an
+ * all-under-budget result never lists committed snapshots or probes `listPinned`.
+ */
+function fastVacuumResult(
+  stmts: VacuumStmts,
+  protectIds: readonly number[],
+): VacuumResult | undefined {
+  const totalBytes = stmts.readCommittedBytes();
+  if (totalBytes === undefined || totalBytes > VACUUM_GLOBAL_BUDGET_BYTES) return undefined;
+  const touchedPaths = new Set<string>();
+  for (const snapshotId of protectIds) {
+    const row = stmts.snapshotPath(snapshotId);
+    if (row !== undefined) touchedPaths.add(row.path);
+  }
+  if (touchedPaths.size === 0) return undefined;
+  for (const path of touchedPaths) {
+    const count = Number(stmts.pathSnapshotCount(path)?.n ?? 0);
+    if (count <= VACUUM_MIN_SNAPSHOTS_PER_PATH) continue;
+    const newestLineageBytes = Number(stmts.pathNewestLineageBytes(path)?.bytes ?? 0);
+    const retention = perPathRetention(
+      newestLineageBytes,
+      VACUUM_PER_PATH_BUDGET_BYTES,
+      VACUUM_LINEAGE_BYTES_PER_LINE,
+      VACUUM_MAX_SNAPSHOTS_PER_PATH,
+      VACUUM_MIN_SNAPSHOTS_PER_PATH,
+    );
+    if (count > retention) return undefined;
+  }
+  return {
+    evicted: 0,
+    totalBytes,
+    pinnedBytes: 0,
+    deferredBytes: 0,
+    overSoftOverflow: false,
+  };
+}
+/**
  * Enforce store retention across all paths (spec §3.6.1). The pass is a single oldest-first sweep
  * of every committed snapshot: a snapshot is deleted when the running total is over the global
  * budget, or when its path already retains more than its retention window. Pinned snapshots are
  * skipped unconditionally — they are the versions a live anchor can still resolve through.
+ * Post-insert calls carrying protected snapshot ids first take the O(1) committed-byte counter check
+ * (#396): under the global budget and within retention on only those ids' paths, the store skips
+ * the full snapshot listing and the pin probe. A full sweep still runs on over-budget or
+ * over-retention stores and defers its pin probe until an eviction is actually possible.
  */
 export function vacuumSnapshots(db: DatabaseSync, options: VacuumOptions = {}): VacuumResult {
-  const now = Date.now();
   const stmts = vacuumStmts(db);
+  const protectIds =
+    options.protectSnapshotIds === undefined ? [] : [...options.protectSnapshotIds];
+  if (protectIds.length > 0) {
+    const fast = fastVacuumResult(stmts, protectIds);
+    if (fast !== undefined) return fast;
+  }
+  const now = Date.now();
   const rows = stmts.listSnapshots();
   const empty: VacuumResult = {
     evicted: 0,
@@ -139,14 +274,11 @@ export function vacuumSnapshots(db: DatabaseSync, options: VacuumOptions = {}): 
     deferredBytes: 0,
     overSoftOverflow: false,
   };
-  if (rows.length === 0) return empty;
+  if (rows.length === 0) {
+    stmts.reconcileCommittedBytes(0);
+    return empty;
+  }
 
-  const pinned = new Set(
-    stmts
-      .listPinned(now - SERVED_TTL_MS, now - VACUUM_RETIRED_PIN_MS)
-      .map((row) => row.snapshot_id),
-  );
-  for (const id of options.protectSnapshotIds ?? []) pinned.add(id);
   const newestLineageBytes = new Map<string, number>();
   const pathCounts = new Map<string, number>();
   const bytesBySnapshot = new Map<number, number>();
@@ -158,7 +290,41 @@ export function vacuumSnapshots(db: DatabaseSync, options: VacuumOptions = {}): 
     pathCounts.set(row.path, (pathCounts.get(row.path) ?? 0) + 1);
     total += cost;
   }
+  stmts.reconcileCommittedBytes(total);
 
+  // Ref: https://github.com/Rianico/pi-better-edit/issues/396 -- defer the pin probe until eviction is possible: an under-budget store whose paths are all within retention cannot evict regardless of pin state.
+  let evictionNeeded = total > VACUUM_GLOBAL_BUDGET_BYTES;
+  if (!evictionNeeded) {
+    for (const [path, count] of pathCounts) {
+      const retention = perPathRetention(
+        newestLineageBytes.get(path) ?? 0,
+        VACUUM_PER_PATH_BUDGET_BYTES,
+        VACUUM_LINEAGE_BYTES_PER_LINE,
+        VACUUM_MAX_SNAPSHOTS_PER_PATH,
+        VACUUM_MIN_SNAPSHOTS_PER_PATH,
+      );
+      if (count > retention) {
+        evictionNeeded = true;
+        break;
+      }
+    }
+  }
+  if (!evictionNeeded) {
+    return {
+      evicted: 0,
+      totalBytes: total,
+      pinnedBytes: 0,
+      deferredBytes: 0,
+      overSoftOverflow: false,
+    };
+  }
+
+  const pinned = new Set(
+    stmts
+      .listPinned(now - SERVED_TTL_MS, now - VACUUM_RETIRED_PIN_MS)
+      .map((row) => row.snapshot_id),
+  );
+  for (const id of protectIds) pinned.add(id);
   const evict: number[] = [];
   let pinnedBytes = 0;
   for (const row of rows) {

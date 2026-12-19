@@ -19,6 +19,8 @@
 * **store:** validate and bind packed lineage before stat adoption, validate once per adoption transaction, decode served line ranges in a single pass, avoid full active-id materialization and refresh an unchanged active lease set in place. Invalid or missing lineage heals through content-hash materialization. (#441)
 * **bench:** replace wall-time gates with deterministic retired-instruction and hardware-cycle counters from `proc_pid_rusage`, add baseline-relative fail-closed comparison and document the measurement procedure in `docs/reference/performance-measurement.md`. Wall time, CPU time and load average are diagnostic context only. (#441)
 
+* **store:** add a trigger-maintained committed-snapshot byte counter and an O(1) under-budget vacuum fast path: inserted snapshots check the global total plus retention only for their own paths, defer `listPinned` until eviction is possible, and keep full-sweep semantics, pins, soft overflow and actual-byte pricing intact. (#446)
+
 
 ## [2.24.0] - 2026-12-19
 
