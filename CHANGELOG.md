@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Bug Fixes
+
+* **edit:** preserve recorded-history rendering for historical edit calls omitting `at`, so transcript entries from before `at` became required keep showing the file path and edit count. (#437)
+
+
 ## [2.24.0] - 2026-12-19
 
 ### Features
@@ -11,11 +16,6 @@
 * **prompts:** restore a compact edit guideline for `dry_run`: preview complex or high-value edits without writing, skip it on standard edits because it costs a turn, and note dry-run diffs grant no new anchors; low-thinking ablation baseline median 81.5 -> 84 with 6/6 probes and no extra turns. (#436)
 
 * **read:** replace the page, section, and selection-range header text with one compact grammar (`L1-5 of 40`, `L52 of 40`, `(La-b)`), mark outline pages in the page header, drive outline rows from each symbol with `export`, `type` and `re-export` labels, spans, fold-gap markers and no silenced one-line or repeated-chain rows, and exclude anonymous object-type members. Old transcripts keep rendering unchanged; chrome messages, anchors, leases and the fold gate are untouched. (#425)
-
-### Bug Fixes
-
-* **edit:** preserve recorded-history rendering for historical edit calls omitting `at`, so transcript entries from before `at` became required keep showing the file path and edit count. (#437)
-
 
 ### Performance Improvements
 
