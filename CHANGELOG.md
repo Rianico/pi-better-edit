@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [2.24.0] - 2026-12-19
+
 ### Features
 
 * **edit:** require an explicit `at` placement on every edit item — `"in-place"` rewrites the span, `"before"`/`"after"` insert at its boundary — refusing omitted or `null` `at` at schema and admission; the prompt description, README, GLOSSARY and ADR-0003 stop teaching a default. (#429)
