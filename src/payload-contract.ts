@@ -1,4 +1,5 @@
 import { Type } from "typebox";
+import { StringEnum } from "@earendil-works/pi-ai";
 import { EDITS_MAX_ITEMS } from "./constants.js";
 import { DomainError } from "./domain-errors.js";
 import { HASH_LEN } from "./hashline/alphabet.js";
@@ -117,13 +118,10 @@ export const editFileSchema = Type.String({
   description: "Path to the text file to edit",
 });
 
-const editAtSchema = Type.Union(
-  [Type.Literal("in-place"), Type.Literal("before"), Type.Literal("after")],
-  {
-    description:
-      'Required placement of the payload relative to the resolved target span: "in-place" rewrites the span; "before"/"after" insert at its boundary and require a single-line resolved target',
-  },
-);
+const editAtSchema = StringEnum(["in-place", "before", "after"] as const, {
+  description:
+    'Required placement of the payload relative to the resolved target span: "in-place" rewrites the span; "before"/"after" insert at its boundary and require a single-line resolved target',
+});
 
 const textRefSchema = Type.Object(
   {
@@ -139,7 +137,7 @@ const textRefSchema = Type.Object(
         Type.Null(),
       ]),
     ),
-    mode: Type.Union([Type.Literal("copy"), Type.Literal("cut")], {
+    mode: StringEnum(["copy", "cut"] as const, {
       description:
         '"copy" re-inserts the referenced span bytes; "cut" additionally retires them, in the serving file, foreign-source included',
     }),
@@ -147,7 +145,7 @@ const textRefSchema = Type.Object(
   { additionalProperties: false },
 );
 
-export const editModeSchema = Type.Union([Type.Literal("general"), Type.Literal("literal")], {
+export const editModeSchema = StringEnum(["general", "literal"] as const, {
   description: 'Optional edit mode: "general" or "literal"',
 });
 
