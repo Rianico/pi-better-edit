@@ -9,9 +9,9 @@ import {
   mkMdTheme,
   fmtCall,
   fmtResultMd,
-  getPreviewInput,
   getResultText,
   isApplied,
+  projectEditRenderArgs,
   type RPreview,
   type RRState,
 } from "./edit-render.js";
@@ -53,15 +53,12 @@ function makeRenderCall(preview: DebouncedPreview) {
     // SAFETY: pi TUI renderCall expects untyped context — cast isolates to adapter, validated by pi's runtime context shape
     preview.renderCall(ctx as unknown as Parameters<DebouncedPreview["renderCall"]>[0], args);
     const text = (ctx.lastComponent as Text | undefined) ?? new Text("", 0, 0);
-    text.setText(
-      fmtCall(
-        getPreviewInput(args),
-        // SAFETY: pi context carries untyped state/expanded — cast to RRState/boolean narrowed by getPreviewInput and theme contract
-        (ctx as unknown as { state: RRState }).state as RRState,
-        (ctx as unknown as { expanded: boolean }).expanded,
-        theme as never,
-      ),
-    );
+    // SAFETY: pi context carries untyped state — cast to RRState is the presenter's context contract
+    const state = (ctx as unknown as { state: RRState }).state as RRState;
+    // SAFETY: pi context carries untyped expanded — cast to boolean is the presenter's context contract
+    const expanded = (ctx as unknown as { expanded: boolean }).expanded;
+
+    text.setText(fmtCall(projectEditRenderArgs(args), state, expanded, theme as never));
     return text;
   };
 }

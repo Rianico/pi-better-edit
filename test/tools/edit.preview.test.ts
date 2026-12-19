@@ -565,6 +565,31 @@ describe("renderCall state transitions", () => {
     expect(state.preview).toBeUndefined();
     expect(state.previewGeneration).toBe(3);
   });
+
+  it("renders the file path and edit count for historical args omitting at", () => {
+    const tool = buildToolDef();
+    const { theme, state, context } = makeHarness("/tmp");
+    const historicalArgs = {
+      file: "sample.ts",
+      edits: [
+        { anchor_from: "AAAA", anchor_to: "AAAA", text: "one" },
+        { anchor_from: "BBBB", anchor_to: "BBBB", text: "two" },
+      ],
+    };
+    const component = tool.renderCall!(historicalArgs, theme as any, context as any) as Text;
+    const rendered = (component as any).text as string;
+    expect(rendered).toContain("sample.ts");
+    expect(rendered).toContain("(2 edits)");
+    expect(rendered).not.toContain("...");
+    expect(state.preview).toBeUndefined();
+    expect(historicalArgs).toEqual({
+      file: "sample.ts",
+      edits: [
+        { anchor_from: "AAAA", anchor_to: "AAAA", text: "one" },
+        { anchor_from: "BBBB", anchor_to: "BBBB", text: "two" },
+      ],
+    });
+  });
 });
 
 describe("renderResult", () => {
