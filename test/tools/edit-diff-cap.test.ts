@@ -7,7 +7,6 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { formatSize, truncateHead } from "@earendil-works/pi-coding-agent";
 import {
   MODEL_DIFF_MAX_BYTES,
   MODEL_DIFF_MAX_LINES,
@@ -40,16 +39,40 @@ function fileContent(rows: string[]): string {
   return `${rows.join("\n")}\n`;
 }
 
-function showingHint(diff: string): string {
-  const truncation = truncateHead(diff, {
-    maxLines: MODEL_DIFF_MAX_LINES,
-    maxBytes: MODEL_DIFF_MAX_BYTES,
-  });
-  return `[Diff truncated: showing ${truncation.outputLines}/${truncation.totalLines} lines (${formatSize(truncation.outputBytes)}/${formatSize(truncation.totalBytes)}) — re-read file to see full content]`;
+const FIRST_LINE_HINT = "[Diff truncated: first line exceeds 80.0KB — use read to inspect file]";
+
+function formatSpecSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes}B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)}KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)}MB`;
 }
 
-function firstLineHint(): string {
-  return `[Diff truncated: first line exceeds ${formatSize(MODEL_DIFF_MAX_BYTES)} — use read to inspect file]`;
+function specCapDiff(diff: string): { content: string; hint: string | undefined } {
+  const lines = diff.split("\n");
+  const totalBytes = Buffer.byteLength(diff, "utf-8");
+  if (lines.length <= 400 && totalBytes <= 81920) return { content: diff, hint: undefined };
+  if (Buffer.byteLength(lines[0]!, "utf-8") > 81920) {
+    return { content: "", hint: FIRST_LINE_HINT };
+  }
+  const kept: string[] = [];
+  let bytes = 0;
+  for (const line of lines) {
+    if (kept.length === 400) break;
+    const lineBytes = Buffer.byteLength(line, "utf-8") + (kept.length > 0 ? 1 : 0);
+    if (bytes + lineBytes > 81920) break;
+    kept.push(line);
+    bytes += lineBytes;
+  }
+  return {
+    content: kept.join("\n"),
+    hint: `[Diff truncated: showing ${kept.length}/${lines.length} lines (${formatSpecSize(bytes)}/${formatSpecSize(totalBytes)}) — re-read file to see full content]`,
+  };
+}
+
+function showingSpecHint(diff: string): string {
+  const capped = specCapDiff(diff);
+  if (capped.hint === undefined) throw new Error("spec fixture is not truncated");
+  return capped.hint;
 }
 
 function hookCtx(cwd: string) {
@@ -92,6 +115,13 @@ async function rewriteWholeFile(
   return { ctx, editTool, result };
 }
 
+describe("model diff cap contract", () => {
+  it("pins the 400-line and 80 KiB (81920-byte) model diff budgets", () => {
+    expect(MODEL_DIFF_MAX_LINES).toBe(400);
+    expect(MODEL_DIFF_MAX_BYTES).toBe(81920);
+  });
+});
+
 describe("capDiffBody boundaries", () => {
   it("leaves a 3-line diff uncapped with no hint", () => {
     const diff = "+a\n-b\n c";
@@ -99,60 +129,90 @@ describe("capDiffBody boundaries", () => {
   });
 
   it("leaves exactly 400 lines under the byte cap uncapped with no hint", () => {
-    const diff = numberedRows(MODEL_DIFF_MAX_LINES, "+row").join("\n");
-    expect(Buffer.byteLength(diff, "utf-8")).toBeLessThanOrEqual(MODEL_DIFF_MAX_BYTES);
+    const diff = numberedRows(400, "+row").join("\n");
+    expect(Buffer.byteLength(diff, "utf-8")).toBe(3491);
+    expect(capDiffBody(diff)).toEqual({ content: diff, hint: undefined });
+  });
+
+  it("leaves a diff of exactly 81920 UTF-8 bytes uncapped with no hint", () => {
+    const diff = `+${"a".repeat(81900)}\n+${"b".repeat(17)}`;
+    expect(Buffer.byteLength(diff, "utf-8")).toBe(81920);
     expect(capDiffBody(diff)).toEqual({ content: diff, hint: undefined });
   });
 
   it("caps a 401-line diff with the exact showing hint", () => {
-    const rows = numberedRows(MODEL_DIFF_MAX_LINES + 1, "+row");
+    const rows = numberedRows(401, "+row");
     const diff = rows.join("\n");
-    const head = rows.slice(0, MODEL_DIFF_MAX_LINES).join("\n");
-    const capped = capDiffBody(diff);
-    expect(capped.content).toBe(head);
-    expect(capped.hint).toBe(
-      `[Diff truncated: showing ${MODEL_DIFF_MAX_LINES}/${MODEL_DIFF_MAX_LINES + 1} lines (${formatSize(Buffer.byteLength(head, "utf-8"))}/${formatSize(Buffer.byteLength(diff, "utf-8"))}) — re-read file to see full content]`,
-    );
+    const head = rows.slice(0, 400).join("\n");
+    expect(Buffer.byteLength(head, "utf-8")).toBe(3491);
+    expect(Buffer.byteLength(diff, "utf-8")).toBe(3500);
+    expect(capDiffBody(diff)).toEqual({
+      content: head,
+      hint: "[Diff truncated: showing 400/401 lines (3.4KB/3.4KB) — re-read file to see full content]",
+    });
   });
 
-  it("returns empty content and the exact first-line hint when line 1 exceeds the byte cap", () => {
-    const diff = `-${"x".repeat(MODEL_DIFF_MAX_BYTES + 1)}`;
-    expect(capDiffBody(diff)).toEqual({ content: "", hint: firstLineHint() });
+  it("returns empty content and the exact first-line hint at 81921 bytes", () => {
+    const diff = `-${"x".repeat(81920)}`;
+    expect(Buffer.byteLength(diff, "utf-8")).toBe(81921);
+    expect(capDiffBody(diff)).toEqual({
+      content: "",
+      hint: "[Diff truncated: first line exceeds 80.0KB — use read to inspect file]",
+    });
+  });
+
+  it("fires the byte budget before the line budget on a 2-line 90000-byte diff", () => {
+    const diff = `+a\n+${"x".repeat(89996)}`;
+    expect(Buffer.byteLength(diff, "utf-8")).toBe(90000);
+    expect(capDiffBody(diff)).toEqual({
+      content: "+a",
+      hint: "[Diff truncated: showing 1/2 lines (2B/87.9KB) — re-read file to see full content]",
+    });
+  });
+
+  it("counts UTF-8 bytes across multibyte lines when crossing the byte budget", () => {
+    const lines = Array.from({ length: 100 }, () => `+${"é".repeat(420)}`);
+    const diff = lines.join("\n");
+    expect(Buffer.byteLength(lines[0]!, "utf-8")).toBe(841);
+    expect(Buffer.byteLength(diff, "utf-8")).toBe(84199);
+    const capped = capDiffBody(diff);
+    expect(capped.content).toBe(lines.slice(0, 97).join("\n"));
+    expect(Buffer.byteLength(capped.content, "utf-8")).toBe(81673);
+    expect(capped.hint).toBe(
+      "[Diff truncated: showing 97/100 lines (79.8KB/82.2KB) — re-read file to see full content]",
+    );
   });
 });
 
 describe("finalizeResult and finalizeToolResult cap the model text only", () => {
-  const diff = numberedRows(MODEL_DIFF_MAX_LINES + 1, "+row").join("\n");
+  const diff = numberedRows(401, "+row").join("\n");
+  const head = numberedRows(400, "+row").join("\n");
+  const expectedHint =
+    "[Diff truncated: showing 400/401 lines (3.4KB/3.4KB) — re-read file to see full content]";
 
   it("keeps summary before the capped body and hint before untruncated warnings", () => {
-    const capped = capDiffBody(diff);
     const text = finalizeResult({
       diff,
       summary: "Successfully edited 1 file(s)",
       warnings: ["W1", "W2"],
     });
-    expect(text).toBe(
-      `Successfully edited 1 file(s)\n\n${capped.content}\n\n${capped.hint}\n\nW1\nW2`,
-    );
+    expect(text).toBe(`Successfully edited 1 file(s)\n\n${head}\n\n${expectedHint}\n\nW1\nW2`);
   });
 
   it("caps a summary-less result and keeps warnings after the hint", () => {
-    const capped = capDiffBody(diff);
-    expect(finalizeResult({ diff, warnings: ["W1"] })).toBe(
-      `${capped.content}\n\n${capped.hint}\n\nW1`,
-    );
+    expect(finalizeResult({ diff, warnings: ["W1"] })).toBe(`${head}\n\n${expectedHint}\n\nW1`);
   });
 
   it("emits summary, first-line hint and warnings when the capped content is empty", () => {
-    const huge = `-${"x".repeat(MODEL_DIFF_MAX_BYTES + 1)}`;
+    const huge = `-${"x".repeat(81920)}`;
     const text = finalizeResult({
       diff: huge,
       summary: "Successfully edited 1 file(s)",
       warnings: ["W1"],
     });
-    expect(text).toBe(`Successfully edited 1 file(s)\n\n${firstLineHint()}\n\nW1`);
+    expect(text).toBe(`Successfully edited 1 file(s)\n\n${FIRST_LINE_HINT}\n\nW1`);
     expect(text).not.toContain("\n\n\n");
-    expect(finalizeResult({ diff: huge, warnings: ["W1"] })).toBe(`${firstLineHint()}\n\nW1`);
+    expect(finalizeResult({ diff: huge, warnings: ["W1"] })).toBe(`${FIRST_LINE_HINT}\n\nW1`);
   });
 
   it("guards on the raw empty diff before composition", () => {
@@ -164,9 +224,8 @@ describe("finalizeResult and finalizeToolResult cap the model text only", () => 
     const servedRows = [{ position: 0, hash: "AAAA" }];
     const details = { diff, summary: "S", warnings: ["W1"], servedRows };
     const before = JSON.stringify(details);
-    const capped = capDiffBody(diff);
     const result = finalizeToolResult(details);
-    expect(result.content[0]?.text).toBe(`S\n\n${capped.content}\n\n${capped.hint}\n\nW1`);
+    expect(result.content[0]?.text).toBe(`S\n\n${head}\n\n${expectedHint}\n\nW1`);
     expect(result.servedRows).toBe(servedRows);
     expect(details.diff).toBe(diff);
     expect(JSON.stringify(details)).toBe(before);
@@ -187,14 +246,15 @@ describe("edit tool model diff cap", () => {
       );
       expect(result.isError, getText(result)).toBeFalsy();
       const rawDiff = result.details.diff as string;
-      expect(rawDiff.split("\n").length).toBeGreaterThan(MODEL_DIFF_MAX_LINES);
+      expect(rawDiff.split("\n").length).toBeGreaterThan(400);
       const text = getText(result);
-      const hint = showingHint(rawDiff);
-      const capped = capDiffBody(rawDiff);
+      const hint = showingSpecHint(rawDiff);
+      const expected = specCapDiff(rawDiff);
       expect(text.split("\n")[0]).toContain("Successfully edited 1 file(s)");
+      expect(text).toContain(expected.content);
       expect(text).toContain(hint);
       expect(text.split("\n").length).toBeLessThanOrEqual(450);
-      expect(Buffer.byteLength(capped.content, "utf-8")).toBeLessThanOrEqual(MODEL_DIFF_MAX_BYTES);
+      expect(Buffer.byteLength(expected.content, "utf-8")).toBeLessThanOrEqual(81920);
       expect(await readFile(path, "utf-8")).toBe(fileContent(afterRows));
       expect(result.details.servedRows?.length).toBe(600);
       expect(result.details.servedByPath?.[0]?.servedRows.length).toBe(600);
@@ -241,20 +301,43 @@ describe("edit tool model diff cap", () => {
     const beforeRows = numberedRows(600, "old");
     const afterRows = numberedRows(600, "new");
     await withTempFile("dry.txt", fileContent(beforeRows), async ({ cwd, path }) => {
-      const { result } = await rewriteWholeFile(cwd, "dry.txt", path, beforeRows, afterRows, true);
+      const { ctx, result } = await rewriteWholeFile(
+        cwd,
+        "dry.txt",
+        path,
+        beforeRows,
+        afterRows,
+        true,
+      );
       expect(result.isError, getText(result)).toBeFalsy();
       const rawDiff = result.details.diff as string;
-      expect(rawDiff.split("\n").length).toBeGreaterThan(MODEL_DIFF_MAX_LINES);
+      expect(rawDiff.split("\n").length).toBeGreaterThan(400);
       const text = getText(result);
+      const expected = specCapDiff(rawDiff);
       expect(text.split("\n")[0]).toContain("[DRY RUN] Validated 1 file(s)");
-      expect(text).toContain(showingHint(rawDiff));
+      expect(text).toContain(expected.content);
+      expect(text).toContain(showingSpecHint(rawDiff));
+      expect(text.split("\n").length).toBeLessThanOrEqual(405);
       expect(result.details.dryRun).toBe(true);
       expect(result.details.servedRows).toEqual([]);
       expect(await readFile(path, "utf-8")).toBe(fileContent(beforeRows));
+
+      const hooks = createLifecycleHooks();
+      const hooked = await hooks.onToolResult(
+        {
+          toolName: "edit",
+          isError: false,
+          input: { file: "dry.txt" },
+          details: result.details,
+          content: result.content,
+        },
+        ctx,
+      );
+      expect(hooked).toBeUndefined();
     });
   });
 
-  it("replaces a 90KB single line end-to-end with the exact first-line hint", async () => {
+  it("caps a 90KB single line live edit and replaces its undo with the exact first-line hint", async () => {
     const hugeRow = `legacy ${"x".repeat(90 * 1024)}`;
     const before = "short\n";
     await withTempFile("huge.txt", before, async ({ cwd, path }) => {
@@ -274,16 +357,21 @@ describe("edit tool model diff cap", () => {
         ctx,
       );
       expect(edited.isError, getText(edited)).toBeFalsy();
-      expect(getText(edited).split("\n")[0]).toContain("Successfully edited 1 file(s)");
+      const editText = getText(edited);
+      expect(editText.split("\n")[0]).toContain("Successfully edited 1 file(s)");
+      expect(editText).not.toContain(hugeRow);
+      expect(editText).toContain(
+        "[Diff truncated: showing 2/3 lines (30B/90.0KB) — re-read file to see full content]",
+      );
       expect(edited.details.diff).toContain(hugeRow);
       expect(await readFile(path, "utf-8")).toBe(`${hugeRow}\n`);
 
       const undone = await undoTool.execute("u1", { path: "huge.txt" }, undefined, undefined, ctx);
       expect(undone.isError, getText(undone)).toBeFalsy();
       const rawDiff = undone.details!.diff;
-      expect(rawDiff.split("\n")[0]!.length).toBeGreaterThan(MODEL_DIFF_MAX_BYTES);
+      expect(Buffer.byteLength(rawDiff.split("\n")[0]!, "utf-8")).toBeGreaterThan(81920);
       const finalText = finalizeToolResult(undone.details!).content[0]?.text ?? "";
-      expect(finalText).toBe(firstLineHint());
+      expect(finalText).toBe(FIRST_LINE_HINT);
       expect(finalText).not.toContain("\n\n\n");
       expect(getText(undone)).toContain("Undone last edit on huge.txt.");
       expect(await readFile(path, "utf-8")).toBe(before);
@@ -321,7 +409,7 @@ describe("edit tool model diff cap", () => {
     const rawDiff = `--- a.ts ---\n${rendered}`;
     expect(result.details.diff).toBe(rawDiff);
     const text = result.content[0]!.text;
-    const hint = showingHint(rawDiff);
+    const hint = showingSpecHint(rawDiff);
     expect(text.split("\n")[0]).toContain("Successfully edited 1 file(s)");
     expect(text).toContain(hint);
     expect(text.indexOf(hint)).toBeLessThan(text.indexOf("W1"));
@@ -358,9 +446,9 @@ describe("undo_last_edit model diff cap", () => {
       );
       expect(undoResult.isError, getText(undoResult)).toBeFalsy();
       const rawDiff = undoResult.details!.diff;
-      expect(rawDiff.split("\n").length).toBeGreaterThan(MODEL_DIFF_MAX_LINES);
+      expect(rawDiff.split("\n").length).toBeGreaterThan(400);
       const beforeFinalize = JSON.stringify(undoResult.details);
-      const expectedHint = showingHint(rawDiff);
+      const expectedHint = showingSpecHint(rawDiff);
       const finalized = finalizeToolResult(undoResult.details!);
       const finalText = finalized.content[0]?.text ?? "";
       expect(finalText).toContain(expectedHint);
@@ -408,7 +496,7 @@ describe("undo_last_edit model diff cap", () => {
         ctx,
       );
       expect(undoResult.isError, getText(undoResult)).toBeFalsy();
-      expect(undoResult.details!.diff.split("\n").length).toBeLessThanOrEqual(MODEL_DIFF_MAX_LINES);
+      expect(undoResult.details!.diff.split("\n").length).toBeLessThanOrEqual(400);
       const hooks = createLifecycleHooks();
       const hooked = await hooks.onToolResult(
         {
@@ -473,8 +561,8 @@ describe("undo_last_edit model diff cap", () => {
       );
       expect(undoResult.isError, getText(undoResult)).toBeFalsy();
       const rawDiff = undoResult.details!.diff;
-      expect(rawDiff.split("\n").length).toBeGreaterThan(MODEL_DIFF_MAX_LINES);
-      const expectedHint = showingHint(rawDiff);
+      expect(rawDiff.split("\n").length).toBeGreaterThan(400);
+      const expectedHint = showingSpecHint(rawDiff);
       const beforeFinalize = JSON.stringify(undoResult.details);
       const finalized = finalizeToolResult(undoResult.details!);
       const finalText = finalized.content[0]?.text ?? "";
