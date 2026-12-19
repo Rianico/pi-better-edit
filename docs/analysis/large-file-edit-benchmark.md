@@ -404,3 +404,102 @@ Status of acceptance criteria:
   4. **#420 drift gate initial miss (193.6 ms at loadavg 28–41)** was cured by #422/#423 (quiet drift 97.2–127.7 ms; remediation 99.7 ms).
   - **Deferred INFO follow-ups (non-blocking, historical at #424):** (1) vacuum cross-check `length(lineage)` against `line_count*16` and deduplicate the record-size constant (`src/snapshot-store/vacuum.ts:23` vs `src/snapshot-lineage.ts:13`); (2) remove dead `loadAnchorHomes` export and dead `1 AS is_null` column (`src/served-session/session.ts:1496`, `src/snapshot-lineage.ts:321`); (3) document the `withIdentity` usedBits-drop constraint (`src/hashline/line-table.ts:183-193`). (The former adoptStatSnapshotFor invalid-blob follow-up is fixed in this remediation: invalid/missing lineage returns false/rolls back; the record-size constant, dead helper/column and constraint doc were removed/documented in the post-#428 cleanup.)
 - **Overall stop/go:** stop this branch after #424; no further code slices in this tranche. Human gate must explicitly waive or schedule follow-ups for cold-read stability (2/5 pass, median 55.2 ms — unstable), warm-read regression (+26.7% A/B), conditional WASM evaluation, and the three deferred INFO follow-ups listed above (record-size dedup and helper/column cleanup now addressed; see the deterministic section).
+
+
+---
+
+## #396 vacuum fast-path measurement and decision (2026-12-19)
+
+### Method and decision rule
+
+Issue #396 required a deterministic two-state measurement before choosing Option A (SQLite trigger-maintained committed-byte counter plus an O(1) post-insert check) or Option B (zero schema changes, computing totals/per-path counts first and skipping `listPinned` under budget).
+
+- **Counters:** `scripts/lib/process-counters.ts` (`darwin-proc_pid_rusage-v4-node-ffi`: retired instructions primary, hardware cycles secondary), 3 unrecorded warm-up samples and `N=5` timed samples per state, fresh store/fixture/session per sample, `errors=0`, `verified=5/5` in every state. Wall/CPU/loadavg are diagnostic only.
+- **SQL counts:** a `StatementSync.prototype` tracer recorded executed `all`/`get`/`run` statements and returned/changed rows; `EXPLAIN QUERY PLAN` captured the scan shape.
+- **Scratch harness:** a dev-only worker under the gitignored `tmp/` directory (not committed, per task instruction to keep scratch out of tracked files; the deterministic regression tests are tracked).
+
+| State | Paths x snapshots | Lineage bytes / snapshot | Committed snapshots | Total committed bytes |
+|---|---:|---:|---:|---:|
+| (a) small | 2 x 2 | 3,200 (200 lines) | 4 | 12,800 (12.5 KiB) |
+| (b1) near-budget large | 10 x 10 | 480,000 (30,000 lines) | 100 | 48,000,000 (45.78 MiB) |
+| (b2) adversarial | 400 x 10 | 11,776 (736 lines) | 4,000 | 47,104,000 (44.92 MiB) |
+
+All three states are under the 50 MiB global budget and at/below the per-path retention window; inserts are under budget and require no eviction.
+
+### Baseline at `12f9989`
+
+```bash
+BENCH_MODE=vacuum BENCH_JSON=tmp/vacuum-mode-baseline.json node tmp/run-bench-vacuum.mjs
+BENCH_MODE=edit BENCH_EDIT_LINES=3000 BENCH_TARGET=2500 BENCH_JSON=tmp/edit3k-baseline.json node tmp/run-bench-vacuum.mjs
+```
+
+`vacuumSnapshots(db)` alone (N=5, errors=0, verified=5/5):
+
+| State | Instructions median (min-max) | Cycles median | Executed SQL (rows) |
+|---|---:|---:|---|
+| (a) small | 551,989 (549,973-1,178,957) | 278,024 | `listSnapshots.all` rows=4; `listPinned.all` rows=0 |
+| (b1) near-budget | 2,431,108 (2,411,232-2,641,934) | 1,132,699 | `listSnapshots.all` rows=100; `listPinned.all` rows=0 |
+| (b2) adversarial | 109,116,152 (108,666,680-109,946,857) | 40,838,404 | `listSnapshots.all` rows=4,000; `listPinned.all` rows=0 |
+
+Query plans: `listSnapshots` is `SCAN file_snapshots USING INDEX idx_snapshots_created` (reads every committed row and `length(lineage)` over the 47.1 MB of blobs); `listPinned` is `SCAN fs` with two correlated scalar subqueries: `SEARCH served_leases USING COVERING INDEX idx_leases_file_snapshot (file_path=? AND served_snapshot_hash=?)` and `SEARCH fu USING INDEX idx_file_undo_path (path=?)`.
+
+Registered-tool `edit-3k` call on a store seeded to each state (N=5, errors=0, verified=5/5):
+
+| State | Edit instructions median | Edit cycles median | Vacuum share of edit (vacuum median / edit median) |
+|---|---:|---:|---:|
+| (a) small | 77,779,273 | 33,816,502 | 0.71% |
+| (b1) near-budget | 117,730,364 | 46,307,392 | 2.07% |
+| (b2) adversarial | 178,743,517 | 76,869,445 | **61.0%** |
+
+Attributable overhead on (b2) is 109,116,152 / 178,743,517 = **61.0%** of the snapshot-insert edit, and the (b2) edit minus (a) edit is 100,964,244 instructions, matching the vacuum scan delta. That is well above the 5% decision threshold -> **Option A** was implemented.
+
+### Option A implementation and post-change verification
+
+`src/hash-store.ts` provisions `snapshot_committed_bytes` (`id=1`, `bytes`) with insert/delete/update triggers on `file_snapshots` pricing `COALESCE(length(lineage), 0)` for committed rows. Table, triggers and backfill from existing rows are created together in one transaction inside the open sweep transaction on a fresh/upgrading store (or its own transaction when the stamp already matches), so raw SQL from any connection keeps the total ACID; `HASH_STORE_VERSION` was bumped 15 -> 16. `src/snapshot-store/vacuum.ts` takes the fast path only when `protectSnapshotIds` is non-empty: read the counter, return immediately if over the global budget, otherwise probe path count/newest lineage only for the protected ids' paths. Over-budget or over-retention falls through to the full sweep; the full sweep computes totals/path counts first and defers `listPinned` until eviction is possible. `onStoreOpen` still runs the full snapshot listing.
+
+```bash
+BENCH_MODE=vacuum BENCH_JSON=tmp/vacuum-mode-candidate.json node tmp/run-bench-vacuum.mjs
+BENCH_MODE=vacuum BENCH_FAST=1 BENCH_JSON=tmp/vacuum-fast-candidate.json node tmp/run-bench-vacuum.mjs
+BENCH_MODE=edit BENCH_EDIT_LINES=3000 BENCH_TARGET=2500 BENCH_JSON=tmp/edit3k-candidate-2.json node tmp/run-bench-vacuum.mjs
+```
+
+Post-change full sweep (`vacuumSnapshots(db)` without protected ids, the `onStoreOpen` shape; N=5, errors=0, verified=5/5):
+
+| State | Instructions median | Cycles median | Executed SQL (rows) |
+|---|---:|---:|---|
+| (a) small | 777,119 | 334,830 | `listSnapshots.all` rows=4; no pin probe |
+| (b1) near-budget | 2,158,830 | 1,110,158 | `listSnapshots.all` rows=100; no pin probe |
+| (b2) adversarial | 71,831,047 | 24,507,150 | `listSnapshots.all` rows=4,000; no pin probe |
+
+Post-change insert fast path (`vacuumSnapshots(db, { protectSnapshotIds: [insertedId] })`; N=5, errors=0, verified=5/5):
+
+| State | Instructions median | Cycles median | Executed SQL |
+|---|---:|---:|---|
+| (a) small | 760,318 | 342,520 | 3 `get` statements, rows=1 each: counter row, snapshot path, path count |
+| (b1) near-budget | 816,096 | 587,286 | 4 `get` statements, rows=1 each: counter, snapshot path, path count, newest path lineage bytes |
+| (b2) adversarial | 831,190 | 712,926 | 4 `get` statements, rows=1 each (same 4) |
+
+The fast path executes no `listSnapshots` and no `listPinned` query. On (b2) it cuts the vacuum decision from 109,116,152 to 831,190 instructions (-99.2%, ~131x fewer), and the registered-tool `edit-3k` median drops from 178,743,517 to 72,613,643 instructions (ratio 0.406; cycles 25,878,394; one 281M GC outlier sample in the raw N=5 array, median reported). Small (a) and near-budget (b1) sweep results are the first two rows of each table above.
+
+Structural regression tests in `test/core/snapshot-vacuum-fast-path.test.ts` pin: no full listing / no pin probe on an under-budget inserted snapshot (executed-SQL tracer), per-path retention and protected-id behavior under an under-budget store, counter ACID across a second raw-SQL connection including rollback, atomic backfill/trigger provisioning on reopen, and the deferred pin probe in an under-budget full sweep. Existing vacuum, soft-overflow, lease-expiry, claim-pin and open-stamp tests remain green.
+
+### Standard seven-scenario counter comparison vs `12f9989`
+
+```bash
+node scripts/bench-large-edit.mjs --json tmp/baseline-12f9989.json
+node scripts/bench-large-edit.mjs --json tmp/candidate-12f9989-final3.json --baseline tmp/baseline-12f9989.json
+```
+
+Both runs: backend `darwin-proc_pid_rusage-v4-node-ffi`, N=5 per scenario, `errors=0`, `verified=5/5`; candidate comparison exit 0 with no unavailable or regression flag (loadavg diagnostic 3.62/9.49/7.92; wall/CPU/loadavg are not gates).
+
+| Scenario | Baseline instructions | Candidate instructions | Instruction ratio | Baseline cycles | Candidate cycles | Cycle ratio |
+|---|---:|---:|---:|---:|---:|---:|
+| `clean-30k` | 559,618,889 | 536,107,184 | 0.9580 (neutral) | 143,877,975 | 139,859,202 | 0.9721 (neutral) |
+| `drift-30k` | 1,087,282,673 | 1,070,465,132 | 0.9845 (neutral) | 290,630,587 | 283,498,449 | 0.9755 (neutral) |
+| `edit-3k` | 77,372,389 | 71,276,485 | 0.9212 (improvement) | 26,136,253 | 24,932,224 | 0.9539 (neutral) |
+| `edit-100k` | 1,918,202,977 | 1,813,631,545 | 0.9455 (improvement) | 510,059,205 | 524,344,119 | 1.0280 (neutral) |
+| `batch-30k` | 750,191,083 | 769,921,346 | 1.0263 (neutral) | 175,950,530 | 183,817,709 | 1.0447 (neutral) |
+| `cold-read-30k` | 656,370,071 | 663,861,604 | 1.0114 (neutral) | 173,527,038 | 179,019,851 | 1.0317 (neutral) |
+| `warm-read-30k` | 323,562,039 | 257,208,642 | 0.7949 (improvement) | 97,489,216 | 75,295,853 | 0.7724 (improvement) |
+
+Every scenario's instruction ratio (0.7949-1.0263) and cycle ratio (0.7724-1.0447) is <= 1.05. The trigger counter + fast path adds no measurable regression to the standard edit/read scenarios while removing the O(committed snapshots) scan from the common inserted-snapshot path.

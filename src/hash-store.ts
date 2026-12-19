@@ -373,6 +373,84 @@ export function isExpiredActiveLease(
 }
 
 /**
+ * The trigger-maintained byte counter for committed snapshots (#396). It prices actual packed
+ * `length(lineage)` bytes — the same figure vacuum prices — and is initialized (table, triggers and
+ * backfill together) in one transaction on first open so raw SQL from any connection keeps it ACID.
+ * The name is exported so the vacuum fast path reads exactly this row.
+ */
+export const SNAPSHOT_COMMITTED_BYTES_TABLE = "snapshot_committed_bytes";
+
+const SNAPSHOT_COMMITTED_BYTES_DDL =
+  "CREATE TABLE IF NOT EXISTS snapshot_committed_bytes (" +
+  "id INTEGER PRIMARY KEY CHECK (id = 1), " +
+  "bytes INTEGER NOT NULL" +
+  ")";
+
+const SNAPSHOT_COMMITTED_BYTES_TRIGGER_DDLS: readonly string[] = [
+  "CREATE TRIGGER IF NOT EXISTS trg_snapshot_committed_bytes_insert " +
+    "AFTER INSERT ON file_snapshots BEGIN " +
+    "UPDATE snapshot_committed_bytes SET bytes = bytes + " +
+    "(CASE WHEN NEW.committed = 1 THEN COALESCE(length(NEW.lineage), 0) ELSE 0 END) " +
+    "WHERE id = 1; END",
+  "CREATE TRIGGER IF NOT EXISTS trg_snapshot_committed_bytes_delete " +
+    "AFTER DELETE ON file_snapshots BEGIN " +
+    "UPDATE snapshot_committed_bytes SET bytes = bytes - " +
+    "(CASE WHEN OLD.committed = 1 THEN COALESCE(length(OLD.lineage), 0) ELSE 0 END) " +
+    "WHERE id = 1; END",
+  "CREATE TRIGGER IF NOT EXISTS trg_snapshot_committed_bytes_update " +
+    "AFTER UPDATE OF committed, lineage ON file_snapshots BEGIN " +
+    "UPDATE snapshot_committed_bytes SET bytes = bytes - " +
+    "(CASE WHEN OLD.committed = 1 THEN COALESCE(length(OLD.lineage), 0) ELSE 0 END) + " +
+    "(CASE WHEN NEW.committed = 1 THEN COALESCE(length(NEW.lineage), 0) ELSE 0 END) " +
+    "WHERE id = 1; END",
+];
+
+/**
+ * Provision the committed-byte counter lazily. A healthy store answers one indexed row read and
+ * returns without taking a write lock; an upgrade (missing table, row or triggers) creates the
+ * whole trio and backfills from existing rows in one transaction, so a crash leaves the previous
+ * schema untouched rather than a table without its counter.
+ */
+function ensureSnapshotCommittedBytesCounter(db: DatabaseSync): void {
+  let counterReady: boolean;
+  try {
+    counterReady =
+      db.prepare("SELECT bytes FROM snapshot_committed_bytes WHERE id = 1").get() !== undefined;
+  } catch {
+    counterReady = false;
+  }
+  if (counterReady) return;
+  // SAFETY: node:sqlite exposes `isTransaction` at runtime although DatabaseSync's public type omits it.
+  const inTransaction = (db as unknown as { isTransaction?: boolean }).isTransaction === true;
+  if (!inTransaction) db.exec("BEGIN IMMEDIATE");
+  try {
+    db.exec(SNAPSHOT_COMMITTED_BYTES_DDL);
+    for (const ddl of SNAPSHOT_COMMITTED_BYTES_TRIGGER_DDLS) db.exec(ddl);
+    if (db.prepare("SELECT bytes FROM snapshot_committed_bytes WHERE id = 1").get() === undefined) {
+      db.prepare(
+        "INSERT INTO snapshot_committed_bytes (id, bytes) " +
+          "SELECT 1, COALESCE(SUM(CASE WHEN committed = 1 THEN COALESCE(length(lineage), 0) ELSE 0 END), 0) " +
+          "FROM file_snapshots",
+      ).run();
+    }
+    if (!inTransaction) db.exec("COMMIT");
+  } catch (error) {
+    if (!inTransaction) {
+      try {
+        db.exec("ROLLBACK");
+      } catch (rollbackError: unknown) {
+        reportDiagnostic(
+          "hash-store",
+          "[hash-store] failed to rollback snapshot byte counter init:",
+          rollbackError,
+        );
+      }
+    }
+    throw error;
+  }
+}
+
+/**
  * Create the line-identity tables, then run the open-time generation sweep.
  * The sweep deletes foreign-generation snapshots, orphan lineage rows and dangling leases; a
  * current-generation row survives, and the served mirror is never swept at all — its `snapshotId` is
@@ -408,59 +486,64 @@ export function ensureSnapshotTables(db: DatabaseSync): void {
   // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md
   addColumnIfMissing(db, "file_snapshots", "stat_key");
   db.exec("CREATE INDEX IF NOT EXISTS idx_snapshots_path_stat ON file_snapshots (path, stat_key)");
-  if (sweepSettledByOpen(db) || storeStampMatches(db)) return;
-
-  const hasTable = (table: DdlTable): boolean => {
-    try {
-      return readTableColumns(db, table).size > 0;
-    } catch (error) {
-      const err = error as { name?: string; message?: string };
-      throw new DomainError("E_UNKNOWN", {
-        errorName: err.name ?? "Error",
-        message: `failed to read columns of table "${table}": ${err.message ?? String(error)}`,
-      });
-    }
-  };
-  const hasLeases = hasTable("served_leases");
-  const sweepGenerations = (): void => {
-    if (hasLeases) {
-      // pi-lens-ignore: sql-injection -- the WHERE fragment is a module-level constant built from literals; no external input
-      db.exec(`DELETE FROM served_leases WHERE ${FOREIGN_GENERATION_LEASE_SQL}`);
-      // pi-lens-ignore: sql-injection -- the WHERE fragment is a module-level constant built from literals; no external input
-    }
-    // pi-lens-ignore: sql-injection -- the WHERE fragment is a module-level constant built from literals; no external input
-    db.exec(`DELETE FROM file_snapshots WHERE ${FOREIGN_GENERATION_SNAPSHOT_SQL}`);
-    if (hasLeases) {
-      // pi-lens-ignore: sql-injection -- the WHERE fragment is a module-level constant built from literals; no external input
-      db.exec(`DELETE FROM served_leases WHERE ${DANGLING_LEASE_SQL}`);
-    }
-  };
-  // SAFETY: `isTransaction` is an experimental `node:sqlite` field the read tolerates as absent
-  // SAFETY: (`undefined` reads as not-in-transaction); the read is a boolean guard.
-  // SAFETY: `BEGIN IMMEDIATE` cannot nest, so a caller already inside a transaction runs the sweep
-  // SAFETY: on that transaction instead of opening its own.
-  // SAFETY: the runtime floor is engines.node >= 24, so the read is present on every supported
-  // SAFETY: runtime; the same read guards the vacuum-evict and dropServedState paths.
-  const inSweepTransaction = (db as unknown as { isTransaction?: boolean }).isTransaction === true;
-  if (inSweepTransaction) {
-    sweepGenerations();
-  } else {
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      sweepGenerations();
-      db.exec("COMMIT");
-    } catch (error) {
+  if (!sweepSettledByOpen(db) && !storeStampMatches(db)) {
+    const hasTable = (table: DdlTable): boolean => {
       try {
-        db.exec("ROLLBACK");
-      } catch (rollbackError: unknown) {
-        reportDiagnostic(
-          "hash-store",
-          "[hash-store] failed to rollback sweep transaction:",
-          rollbackError,
-        );
+        return readTableColumns(db, table).size > 0;
+      } catch (error) {
+        const err = error as { name?: string; message?: string };
+        throw new DomainError("E_UNKNOWN", {
+          errorName: err.name ?? "Error",
+          message: `failed to read columns of table "${table}": ${err.message ?? String(error)}`,
+        });
       }
-      throw error;
+    };
+    const hasLeases = hasTable("served_leases");
+    const sweepGenerations = (): void => {
+      if (hasLeases) {
+        // pi-lens-ignore: sql-injection -- the WHERE fragment is a module-level constant built from literals; no external input
+        db.exec(`DELETE FROM served_leases WHERE ${FOREIGN_GENERATION_LEASE_SQL}`);
+        // pi-lens-ignore: sql-injection -- the WHERE fragment is a module-level constant built from literals; no external input
+      }
+      // pi-lens-ignore: sql-injection -- the WHERE fragment is a module-level constant built from literals; no external input
+      db.exec(`DELETE FROM file_snapshots WHERE ${FOREIGN_GENERATION_SNAPSHOT_SQL}`);
+      if (hasLeases) {
+        // pi-lens-ignore: sql-injection -- the WHERE fragment is a module-level constant built from literals; no external input
+        db.exec(`DELETE FROM served_leases WHERE ${DANGLING_LEASE_SQL}`);
+      }
+    };
+    // SAFETY: `isTransaction` is an experimental `node:sqlite` field the read tolerates as absent
+    // SAFETY: (`undefined` reads as not-in-transaction); the read is a boolean guard.
+    // SAFETY: `BEGIN IMMEDIATE` cannot nest, so a caller already inside a transaction runs the sweep
+    // SAFETY: on that transaction instead of opening its own.
+    // SAFETY: the runtime floor is engines.node >= 24, so the read is present on every supported
+    // SAFETY: runtime; the same read guards the vacuum-evict and dropServedState paths.
+    const inSweepTransaction =
+      (db as unknown as { isTransaction?: boolean }).isTransaction === true;
+    if (inSweepTransaction) {
+      sweepGenerations();
+      ensureSnapshotCommittedBytesCounter(db);
+    } else {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        sweepGenerations();
+        ensureSnapshotCommittedBytesCounter(db);
+        db.exec("COMMIT");
+      } catch (error) {
+        try {
+          db.exec("ROLLBACK");
+        } catch (rollbackError: unknown) {
+          reportDiagnostic(
+            "hash-store",
+            "[hash-store] failed to rollback sweep transaction:",
+            rollbackError,
+          );
+        }
+        throw error;
+      }
     }
+  } else {
+    ensureSnapshotCommittedBytesCounter(db);
   }
 }
 
