@@ -12,7 +12,6 @@ import { inStoreScope } from "../store-lifecycle.js";
 import { snapshotHashFor, upsertSnapshotFor } from "../snapshot-store";
 import { resEdit, type HEdit } from "../hashline/resolve.js";
 import { parseText } from "../hashline/parse.js";
-import { denseServeRows } from "../served-session/serve-render.js";
 import { resolveSpanMode } from "../span-mode-config.js";
 import { DomainError, buildTextRefHint, formatWarning } from "../domain-errors.js";
 import { findForeignServedSpan } from "../served-session/anchor-line-map.js";
