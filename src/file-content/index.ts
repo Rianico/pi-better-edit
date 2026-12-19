@@ -66,7 +66,7 @@ export interface PrepareResult {
   hadUtf8DecodeErrors: boolean;
 
   /** Normalized lines from the same decode pass as `normalized`, reused by snapshot materialization. */
-  lines?: string[];
+  lines?: readonly string[];
   preview: string;
   served: ServedRow[];
   truncation?: TruncationResult;

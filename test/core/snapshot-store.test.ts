@@ -411,12 +411,27 @@ describe("snapshot-store — normalized CAS snapshot get / upsert", () => {
           lines: ["alpha"],
         }),
       ).toThrow(/E_INTERNAL_INVARIANT/);
+
+      expect(() =>
+        upsertSnapshot(store, {
+          path: "/mismatch-linecount.ts",
+          snapshotHash: standardizedHash(content),
+          lineCount: 3,
+          hashes: ["AAAA", "BBBB"],
+          content,
+          lines: ["alpha", "bravo"],
+        }),
+      ).toThrow(/E_INTERNAL_INVARIANT/);
       const db = openRaw(home);
       try {
         expect(snapshotRows(db, "/mismatch-hash.ts")).toHaveLength(0);
         expect(snapshotRows(db, "/mismatch-lines.ts")).toHaveLength(0);
+
+        expect(snapshotRows(db, "/mismatch-linecount.ts")).toHaveLength(0);
         expect(nextId(db, "/mismatch-hash.ts")).toBeUndefined();
         expect(nextId(db, "/mismatch-lines.ts")).toBeUndefined();
+
+        expect(nextId(db, "/mismatch-linecount.ts")).toBeUndefined();
       } finally {
         db.close();
       }

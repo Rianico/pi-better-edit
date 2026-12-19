@@ -965,8 +965,8 @@ function materializeSnapshotInTxn(
     stmts.deleteSnapshot(existing.snapshot_id);
   }
   const lines: readonly string[] | undefined = lineTable?.lines ?? descriptor.lines ?? planLines;
-  let canonHashes: Uint32Array | undefined;
-  let rawHashes: Uint32Array | undefined;
+  let canonHashes: Uint32Array;
+  let rawHashes: Uint32Array;
   let walkedRows: LineageLine[] | undefined;
   if (lineTable !== undefined) {
     assertMaterializeAlignment(path, lineCount, hashes.length, lines!.length);
@@ -974,6 +974,13 @@ function materializeSnapshotInTxn(
     rawHashes = lineTable.rawHashes();
   } else if (lines !== undefined) {
     assertMaterializeAlignment(path, lineCount, hashes.length, lines.length);
+    canonHashes = new Uint32Array(hashes.length);
+    rawHashes = new Uint32Array(hashes.length);
+    for (let index = 0; index < hashes.length; index++) {
+      const line = lines[index]!;
+      canonHashes[index] = canonDigestU32(line);
+      rawHashes[index] = rawDigestU32(line);
+    }
   } else if (content === "" && hashes.length === 0) {
     assertMaterializeAlignment(path, lineCount, hashes.length, 0);
     canonHashes = new Uint32Array(0);
@@ -1002,12 +1009,13 @@ function materializeSnapshotInTxn(
     rawHashes = raw;
     walkedRows = pairing;
   }
-  const inherited =
-    lineIds === undefined
-      ? walkedRows !== undefined
+  let inherited: Map<number, number> | undefined;
+  if (lineIds === undefined) {
+    inherited =
+      walkedRows !== undefined
         ? inheritedFromLatest(store, path, walkedRows).inherited
-        : pairAgainstLatest(store, path, lines!).inherited
-      : undefined;
+        : pairAgainstLatest(store, path, lines ?? []).inherited;
+  }
   let freshIds = 0;
   for (let lineNumber = 1; lineNumber <= hashes.length; lineNumber++) {
     if (workingBufferIdentityAt(lineIds, inherited, lineNumber) === undefined) freshIds++;
@@ -1020,19 +1028,7 @@ function materializeSnapshotInTxn(
       workingBufferIdentityAt(lineIds, inherited, lineNumber) ?? nextFreshId++,
     );
   }
-  let lineage: Uint8Array;
-  if (canonHashes !== undefined && rawHashes !== undefined) {
-    lineage = encodeSnapshotLineageColumns(hashes, ids, canonHashes, rawHashes);
-  } else {
-    const canon = new Uint32Array(hashes.length);
-    const raw = new Uint32Array(hashes.length);
-    for (let index = 0; index < hashes.length; index++) {
-      const line = lines![index]!;
-      canon[index] = canonDigestU32(line);
-      raw[index] = rawDigestU32(line);
-    }
-    lineage = encodeSnapshotLineageColumns(hashes, ids, canon, raw);
-  }
+  const lineage = encodeSnapshotLineageColumns(hashes, ids, canonHashes, rawHashes);
   const insertedId = stmts.insertSnapshot(
     path,
     snapshotHash,
