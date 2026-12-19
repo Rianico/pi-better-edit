@@ -27,9 +27,41 @@ export interface DecodedSnapshotLineageLine extends SnapshotLineageLine {
   lineNumber: number;
 }
 
+const VALIDATED_SNAPSHOT_LINEAGE_BRAND: unique symbol = Symbol("validated-snapshot-lineage");
+
+/** A validated packed lineage bound to the snapshot row it was read from. */
 export interface ValidatedSnapshotLineage {
   readonly bytes: Uint8Array;
   readonly lineCount: number;
+  readonly snapshotId: number;
+  readonly snapshotHash: string;
+  readonly [VALIDATED_SNAPSHOT_LINEAGE_BRAND]: true;
+}
+
+interface BoundSnapshotLineage {
+  readonly bytes: Uint8Array;
+  readonly lineCount: number;
+  readonly snapshotId: number;
+  readonly snapshotHash: string;
+}
+
+const boundSnapshotLineages = new WeakMap<object, BoundSnapshotLineage>();
+
+function boundLineageOf(value: unknown): BoundSnapshotLineage | null {
+  if (typeof value !== "object" || value === null) return null;
+  const record = boundSnapshotLineages.get(value);
+  if (record === undefined) return null;
+  if (!Object.isFrozen(value)) return null;
+  const view = value as Record<PropertyKey, unknown>;
+  if (view[VALIDATED_SNAPSHOT_LINEAGE_BRAND] !== true) return null;
+  if (
+    view.snapshotId !== record.snapshotId ||
+    view.snapshotHash !== record.snapshotHash ||
+    view.lineCount !== record.lineCount
+  ) {
+    return null;
+  }
+  return record;
 }
 
 export interface DecodedSnapshotLineageId {
@@ -133,32 +165,62 @@ export function encodeSnapshotLineageColumns(
   return bytes;
 }
 
+/**
+ * Validates one persisted packed lineage BLOB and binds it to the snapshot row identity it was
+ * read from. The bytes are copied so later mutation of the source blob cannot alter the validated
+ * view, the wrapper is frozen, and only helpers holding this module's private brand accept it.
+ */
 export function prepareSnapshotLineage(
   blob: Uint8Array | ArrayBuffer | null | undefined,
   lineCount: number,
+  identity: { snapshotId: number; snapshotHash: string },
 ): ValidatedSnapshotLineage | null {
-  const bytes = validateSnapshotLineageBlob(blob, lineCount);
-  return bytes === null ? null : { bytes, lineCount };
+  if (typeof identity !== "object" || identity === null) return null;
+  const { snapshotId, snapshotHash } = identity;
+  if (!Number.isSafeInteger(snapshotId) || snapshotId < 0) return null;
+  if (typeof snapshotHash !== "string" || snapshotHash.length === 0) return null;
+  const validated = validateSnapshotLineageBlob(blob, lineCount);
+  if (validated === null) return null;
+  const internalBytes = new Uint8Array(validated.byteLength);
+  internalBytes.set(validated);
+  const view = {
+    lineCount,
+    snapshotId,
+    snapshotHash,
+    [VALIDATED_SNAPSHOT_LINEAGE_BRAND]: true as const,
+    get bytes(): Uint8Array {
+      return internalBytes.slice();
+    },
+  };
+  Object.freeze(view);
+  const lineage = view as ValidatedSnapshotLineage;
+  boundSnapshotLineages.set(lineage, { bytes: internalBytes, lineCount, snapshotId, snapshotHash });
+  return lineage;
 }
 
-export function snapshotLineageLineIdsPresentIn(
+/** True only for a prepared bound lineage whose identity equals the given snapshot row. */
+export function validatedSnapshotLineageMatches(
   lineage: ValidatedSnapshotLineage,
+  snapshotId: number,
+  snapshotHash: string,
+): boolean {
+  const record = boundLineageOf(lineage);
+  return (
+    record !== null && record.snapshotId === snapshotId && record.snapshotHash === snapshotHash
+  );
+}
+
+function lineIdsPresentInBytes(
+  bytes: Uint8Array,
+  lineCount: number,
   ids: ReadonlySet<number>,
 ): Set<number> {
   const found = new Set<number>();
   if (ids.size === 0) return found;
-  const view = new DataView(
-    lineage.bytes.buffer,
-    lineage.bytes.byteOffset,
-    lineage.bytes.byteLength,
-  );
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let remaining = ids.size;
   let offset = 0;
-  for (
-    let index = 0;
-    index < lineage.lineCount;
-    index++, offset += SNAPSHOT_LINEAGE_BYTES_PER_LINE
-  ) {
+  for (let index = 0; index < lineCount; index++, offset += SNAPSHOT_LINEAGE_BYTES_PER_LINE) {
     const id = view.getUint32(offset, true);
     if (!ids.has(id) || found.has(id)) continue;
     found.add(id);
@@ -168,15 +230,24 @@ export function snapshotLineageLineIdsPresentIn(
   return found;
 }
 
+export function snapshotLineageLineIdsPresentIn(
+  lineage: ValidatedSnapshotLineage,
+  ids: ReadonlySet<number>,
+): Set<number> {
+  const record = boundLineageOf(lineage);
+  if (record === null) return new Set<number>();
+  return lineIdsPresentInBytes(record.bytes, record.lineCount, ids);
+}
+
 export function snapshotLineageLineIdsPresent(
   blob: Uint8Array | ArrayBuffer | null | undefined,
   lineCount: number,
   ids: ReadonlySet<number>,
 ): Set<number> {
   if (ids.size === 0) return new Set<number>();
-  const lineage = prepareSnapshotLineage(blob, lineCount);
-  if (lineage === null) return new Set<number>();
-  return snapshotLineageLineIdsPresentIn(lineage, ids);
+  const bytes = validateSnapshotLineageBlob(blob, lineCount);
+  if (bytes === null) return new Set<number>();
+  return lineIdsPresentInBytes(bytes, lineCount, ids);
 }
 
 function decodeLine(
@@ -210,12 +281,8 @@ function recordCountOf(bytes: Uint8Array): number {
   return bytes.byteLength / SNAPSHOT_LINEAGE_BYTES_PER_LINE;
 }
 
-export function decodeSnapshotLineage(
-  blob: Uint8Array | ArrayBuffer | null | undefined,
-): DecodedSnapshotLineageLine[] {
-  const bytes = asBytes(blob);
+function decodeAllLinesInBytes(bytes: Uint8Array, count: number): DecodedSnapshotLineageLine[] {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const count = recordCountOf(bytes);
   const lines: DecodedSnapshotLineageLine[] = Array.from({ length: count });
   for (let index = 0; index < count; index++) {
     lines[index] = decodeLine(bytes, view, index + 1, index * SNAPSHOT_LINEAGE_BYTES_PER_LINE);
@@ -223,11 +290,26 @@ export function decodeSnapshotLineage(
   return lines;
 }
 
-export function decodeSnapshotLineageLinesIn(
+export function decodeSnapshotLineage(
+  blob: Uint8Array | ArrayBuffer | null | undefined,
+): DecodedSnapshotLineageLine[] {
+  const bytes = asBytes(blob);
+  return decodeAllLinesInBytes(bytes, recordCountOf(bytes));
+}
+
+export function decodeSnapshotLineageValidated(
   lineage: ValidatedSnapshotLineage,
+): DecodedSnapshotLineageLine[] {
+  const record = boundLineageOf(lineage);
+  if (record === null) return [];
+  return decodeAllLinesInBytes(record.bytes, record.lineCount);
+}
+
+function decodeLinesInBytes(
+  bytes: Uint8Array,
+  lineCount: number,
   lineNumbers: readonly number[],
 ): DecodedSnapshotLineageLine[] {
-  const { bytes, lineCount } = lineage;
   const unique = [...new Set(lineNumbers)]
     .filter(
       (lineNumber) => Number.isInteger(lineNumber) && lineNumber >= 1 && lineNumber <= lineCount,
@@ -248,13 +330,22 @@ export function decodeSnapshotLineageLinesIn(
   return lines;
 }
 
+export function decodeSnapshotLineageLinesIn(
+  lineage: ValidatedSnapshotLineage,
+  lineNumbers: readonly number[],
+): DecodedSnapshotLineageLine[] {
+  const record = boundLineageOf(lineage);
+  if (record === null) return [];
+  return decodeLinesInBytes(record.bytes, record.lineCount, lineNumbers);
+}
+
 export function decodeSnapshotLineageLines(
   blob: Uint8Array | ArrayBuffer | null | undefined,
   lineNumbers: readonly number[],
 ): DecodedSnapshotLineageLine[] {
   const bytes = asBytes(blob);
   const count = recordCountOf(bytes);
-  return decodeSnapshotLineageLinesIn({ bytes, lineCount: count }, lineNumbers);
+  return decodeLinesInBytes(bytes, count, lineNumbers);
 }
 
 export function decodeSnapshotLineageRange(

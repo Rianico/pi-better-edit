@@ -60,9 +60,17 @@ import { reportDiagnostic, reportWarning } from "../diagnostics.js";
 
 interface SnapshotRef {
   snapshot_id: number;
+  snapshot_hash: string;
   line_count: number;
   anchor_generation: number;
   lineage: Uint8Array | null;
+}
+
+interface SnapshotLineageRow {
+  snapshot_id: number;
+  snapshot_hash: string;
+  lineage: Uint8Array | null;
+  line_count: number;
 }
 
 /** The row a stat-identity adoption names: the committed snapshot for one file version (docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md). */
@@ -76,9 +84,7 @@ interface StatSnapshotRef {
 interface SnapshotStmts {
   findSnapshot: (path: string, snapshotHash: string) => SnapshotRef | undefined;
   findSnapshotByStat: (path: string, statKey: string) => StatSnapshotRef | undefined;
-  lineageRow: (
-    snapshotId: number,
-  ) => { lineage: Uint8Array | null; line_count: number } | undefined;
+  lineageRow: (snapshotId: number) => SnapshotLineageRow | undefined;
   lineageAnchors: (snapshotId: number) => { anchor: string }[];
   /** The lineage rows of a half-open 1-based line-number range, in line order (docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md page read). */
   lineageRange: (
@@ -130,7 +136,7 @@ function snapshotStmts(db: DatabaseSync): SnapshotStmts {
 
 function buildStmts(db: DatabaseSync): SnapshotStmts {
   const findStmt = db.prepare(
-    "SELECT snapshot_id, line_count, anchor_generation, lineage FROM file_snapshots " +
+    "SELECT snapshot_id, snapshot_hash, line_count, anchor_generation, lineage FROM file_snapshots " +
       "WHERE path = ? AND snapshot_hash = ? AND committed = 1",
   );
   // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md
@@ -145,14 +151,10 @@ function buildStmts(db: DatabaseSync): SnapshotStmts {
       "AND snapshot_hash LIKE ? ORDER BY created_at DESC, snapshot_id DESC LIMIT 1",
   );
   const lineageBySnapshotStmt = db.prepare(
-    "SELECT lineage, line_count FROM file_snapshots WHERE snapshot_id = ?",
+    "SELECT snapshot_id, snapshot_hash, lineage, line_count FROM file_snapshots WHERE snapshot_id = ?",
   );
-  const lineageRowOf = (
-    snapshotId: number,
-  ): { lineage: Uint8Array | null; line_count: number } | undefined =>
-    lineageBySnapshotStmt.get(snapshotId) as
-      | { lineage: Uint8Array | null; line_count: number }
-      | undefined;
+  const lineageRowOf = (snapshotId: number): SnapshotLineageRow | undefined =>
+    lineageBySnapshotStmt.get(snapshotId) as SnapshotLineageRow | undefined;
   const lineageOf = (snapshotId: number): Uint8Array | null => {
     const row = lineageRowOf(snapshotId);
     if (row === undefined) return null;
@@ -669,10 +671,17 @@ export async function adoptStatSnapshotFor(
         return false;
       }
       const lineageRow = snapshotStmts(store.db).lineageRow(row.snapshot_id);
-      const validatedLineage = prepareSnapshotLineage(
-        lineageRow?.lineage ?? null,
-        lineageRow?.line_count ?? 0,
-      );
+      const validatedLineage =
+        lineageRow === undefined
+          ? null
+          : prepareSnapshotLineage(lineageRow.lineage, lineageRow.line_count, {
+              snapshotId: row.snapshot_id,
+              snapshotHash: row.snapshot_hash,
+            });
+      if (validatedLineage === null) {
+        store.db.exec("ROLLBACK");
+        return false;
+      }
       const now = Date.now();
       // Ref: docs/.archive_adrs/0042-retention-runs-only-on-fresh-snapshot-commits.md
       if (plan.retireLeases) {
@@ -866,24 +875,26 @@ function materializeSnapshotInTxn(
   const { retireLeases, leases, servedMirror, statKey } = plan;
   const lines: readonly string[] = lineTable?.lines ?? splitLines(content);
   const stmts = snapshotStmts(store.db);
-  let existing = stmts.findSnapshot(path, snapshotHash);
-  if (
-    existing &&
-    (existing.anchor_generation !== ANCHOR_GENERATION ||
-      validateSnapshotLineageBlob(existing.lineage, existing.line_count) === null)
-  ) {
-    stmts.deleteSnapshot(existing.snapshot_id);
-    existing = undefined;
-  }
+  const existing = stmts.findSnapshot(path, snapshotHash);
   if (existing) {
-    if (retireLeases) {
-      retireAbsentLeases(store.db, path, existing.snapshot_id, Date.now());
+    const existingLineage =
+      existing.anchor_generation === ANCHOR_GENERATION
+        ? prepareSnapshotLineage(existing.lineage, existing.line_count, {
+            snapshotId: existing.snapshot_id,
+            snapshotHash: existing.snapshot_hash,
+          })
+        : null;
+    if (existingLineage !== null) {
+      if (retireLeases) {
+        retireAbsentLeases(store.db, path, existing.snapshot_id, Date.now(), existingLineage);
+      }
+      grantMaterializedLeases(store.db, leases, path, snapshotHash, existingLineage);
+      recordMaterializedMirror(store.db, servedMirror, path);
+      // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md
+      if (statKey !== undefined) stmts.setSnapshotStatKey(existing.snapshot_id, statKey);
+      return { snapshotId: existing.snapshot_id, inserted: false };
     }
-    grantMaterializedLeases(store.db, leases, path, snapshotHash);
-    recordMaterializedMirror(store.db, servedMirror, path);
-    // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md
-    if (statKey !== undefined) stmts.setSnapshotStatKey(existing.snapshot_id, statKey);
-    return { snapshotId: existing.snapshot_id, inserted: false };
+    stmts.deleteSnapshot(existing.snapshot_id);
   }
   const inherited =
     descriptor.lineIds === undefined ? pairAgainstLatest(store, path, lines).inherited : undefined;
@@ -929,10 +940,14 @@ function materializeSnapshotInTxn(
   if (insertedId === undefined) {
     return undefined;
   }
+  const insertedLineage = prepareSnapshotLineage(lineage, lineCount, {
+    snapshotId: insertedId,
+    snapshotHash,
+  });
   if (retireLeases) {
-    retireAbsentLeases(store.db, path, insertedId, Date.now());
+    retireAbsentLeases(store.db, path, insertedId, Date.now(), insertedLineage);
   }
-  grantMaterializedLeases(store.db, leases, path, snapshotHash);
+  grantMaterializedLeases(store.db, leases, path, snapshotHash, insertedLineage);
   recordMaterializedMirror(store.db, servedMirror, path);
   return { snapshotId: insertedId, inserted: true };
 }

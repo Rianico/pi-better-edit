@@ -16,6 +16,7 @@ import {
   loadLeases,
   sessionKeyFor,
 } from "../../src/served-session/session";
+import { prepareSnapshotLineage } from "../../src/snapshot-lineage.js";
 import { lineHashes } from "../../src/hashline/hash-identity.js";
 
 describe("sparse lease grant (#395)", () => {
@@ -291,14 +292,16 @@ describe("sparse lease grant (#395)", () => {
         .prepare("UPDATE served_leases SET updated_at = 1 WHERE session_id = ? AND file_path = ?")
         .run("regrant-other", path);
 
+      let strategy;
       store.db.exec("BEGIN IMMEDIATE");
       try {
-        grantLeasesInTransaction(store.db, sessionKey, path, rows, hash);
+        strategy = grantLeasesInTransaction(store.db, sessionKey, path, rows, hash);
         store.db.exec("COMMIT");
       } catch (error) {
         store.db.exec("ROLLBACK");
         throw error;
       }
+      expect(strategy).toBe("refresh");
 
       const after = loadLeases(store, sessionKey, path);
       expect(
@@ -361,9 +364,10 @@ describe("sparse lease grant (#395)", () => {
         .prepare("UPDATE served_leases SET updated_at = 1 WHERE session_id = ? AND file_path = ?")
         .run(sessionKey, path);
 
+      let fallbackStrategy;
       store.db.exec("BEGIN IMMEDIATE");
       try {
-        grantLeasesInTransaction(
+        fallbackStrategy = grantLeasesInTransaction(
           store.db,
           sessionKey,
           path,
@@ -378,6 +382,7 @@ describe("sparse lease grant (#395)", () => {
         store.db.exec("ROLLBACK");
         throw error;
       }
+      expect(fallbackStrategy).toBe("upsert");
 
       const repaired = loadLeases(store, sessionKey, path);
       expect(repaired.find((lease) => lease.anchor === hashes[0])?.canon_hash).toBe(expectedCanon);
@@ -386,9 +391,10 @@ describe("sparse lease grant (#395)", () => {
       store.db
         .prepare("UPDATE served_leases SET updated_at = 1 WHERE session_id = ? AND file_path = ?")
         .run(sessionKey, path);
+      let partialStrategy;
       store.db.exec("BEGIN IMMEDIATE");
       try {
-        grantLeasesInTransaction(
+        partialStrategy = grantLeasesInTransaction(
           store.db,
           sessionKey,
           path,
@@ -400,9 +406,167 @@ describe("sparse lease grant (#395)", () => {
         store.db.exec("ROLLBACK");
         throw error;
       }
+      expect(partialStrategy).toBe("upsert");
       const partial = loadLeases(store, sessionKey, path);
       expect(partial.find((lease) => lease.anchor === hashes[0])?.updated_at).toBeGreaterThan(1);
       expect(partial.find((lease) => lease.anchor === hashes[2])?.updated_at).toBe(1);
+    });
+  });
+
+  it("unit: null validated lineage with refreshRemaining grants nothing and refreshes nothing", async () => {
+    const content = "l1\nl2\nl3\n";
+    await withTempFile("grant_null_lineage.txt", content, async ({ path }) => {
+      const store = await loadHashStore();
+      const hashes = await materializedLineHashes(content, path);
+      const hash = snapshotHashFor(content);
+      await upsertSnapshotFor({ path, snapshotHash: hash, lineCount: 3, hashes, content });
+      const sessionKey = "grant-null-lineage";
+      grantLeasesInTransaction(
+        store.db,
+        sessionKey,
+        path,
+        [
+          { position: 0, hash: hashes[0]! },
+          { position: 2, hash: hashes[2]! },
+        ],
+        hash,
+      );
+      store.db
+        .prepare("UPDATE served_leases SET updated_at = 1 WHERE session_id = ? AND file_path = ?")
+        .run(sessionKey, path);
+      const before = loadLeases(store, sessionKey, path);
+
+      let strategy;
+      store.db.exec("BEGIN IMMEDIATE");
+      try {
+        strategy = grantLeasesInTransaction(
+          store.db,
+          sessionKey,
+          path,
+          [{ position: 1, hash: hashes[1]! }],
+          hash,
+          { refreshRemaining: true, validatedLineage: null },
+        );
+        store.db.exec("COMMIT");
+      } catch (error) {
+        store.db.exec("ROLLBACK");
+        throw error;
+      }
+      expect(strategy).toBe("none");
+      expect(loadLeases(store, sessionKey, path)).toEqual(before);
+      expect(before.every((lease) => lease.updated_at === 1)).toBe(true);
+      expect(before.some((lease) => lease.anchor === hashes[1])).toBe(false);
+    });
+  });
+
+  it("unit: a validated lineage bound to another snapshot grants and refreshes nothing", async () => {
+    const contentA = "a1\na2\na3\n";
+    const contentB = "b1\nb2\nb3\n";
+    await withTempFile("grant_mismatch.txt", contentB, async ({ path }) => {
+      const store = await loadHashStore();
+      const hashesA = await materializedLineHashes(contentA, path);
+      const hashA = snapshotHashFor(contentA);
+      await upsertSnapshotFor({
+        path,
+        snapshotHash: hashA,
+        lineCount: 3,
+        hashes: hashesA,
+        content: contentA,
+      });
+      const hashesB = await materializedLineHashes(contentB, path);
+      const hashB = snapshotHashFor(contentB);
+      await upsertSnapshotFor({
+        path,
+        snapshotHash: hashB,
+        lineCount: 3,
+        hashes: hashesB,
+        content: contentB,
+      });
+      const rowA = store.db
+        .prepare(
+          "SELECT snapshot_id, snapshot_hash, lineage, line_count FROM file_snapshots " +
+            "WHERE path = ? AND snapshot_hash = ?",
+        )
+        .get(path, hashA) as {
+        snapshot_id: number;
+        snapshot_hash: string;
+        lineage: Uint8Array;
+        line_count: number;
+      };
+      const lineageA = prepareSnapshotLineage(rowA.lineage, rowA.line_count, {
+        snapshotId: rowA.snapshot_id,
+        snapshotHash: rowA.snapshot_hash,
+      });
+      expect(lineageA).not.toBeNull();
+
+      const sessionKey = "grant-mismatch";
+      grantLeasesInTransaction(
+        store.db,
+        sessionKey,
+        path,
+        [{ position: 2, hash: hashesB[2]! }],
+        hashB,
+      );
+      store.db
+        .prepare("UPDATE served_leases SET updated_at = 1 WHERE session_id = ? AND file_path = ?")
+        .run(sessionKey, path);
+      const before = loadLeases(store, sessionKey, path);
+
+      let strategy;
+      store.db.exec("BEGIN IMMEDIATE");
+      try {
+        strategy = grantLeasesInTransaction(
+          store.db,
+          sessionKey,
+          path,
+          [
+            { position: 0, hash: hashesB[0]! },
+            { position: 1, hash: hashesB[1]! },
+          ],
+          hashB,
+          { refreshRemaining: true, validatedLineage: lineageA },
+        );
+        store.db.exec("COMMIT");
+      } catch (error) {
+        store.db.exec("ROLLBACK");
+        throw error;
+      }
+      expect(strategy).toBe("none");
+      expect(loadLeases(store, sessionKey, path)).toEqual(before);
+      expect(before.every((lease) => lease.updated_at === 1)).toBe(true);
+      expect(before.some((lease) => lease.anchor === hashesB[0])).toBe(false);
+
+      const rowB = store.db
+        .prepare(
+          "SELECT snapshot_id, snapshot_hash, lineage, line_count FROM file_snapshots " +
+            "WHERE path = ? AND snapshot_hash = ?",
+        )
+        .get(path, hashB) as typeof rowA;
+      const lineageB = prepareSnapshotLineage(rowB.lineage, rowB.line_count, {
+        snapshotId: rowB.snapshot_id,
+        snapshotHash: rowB.snapshot_hash,
+      });
+      expect(lineageB).not.toBeNull();
+      let validStrategy;
+      store.db.exec("BEGIN IMMEDIATE");
+      try {
+        validStrategy = grantLeasesInTransaction(
+          store.db,
+          sessionKey,
+          path,
+          [{ position: 0, hash: hashesB[0]! }],
+          hashB,
+          { refreshRemaining: true, validatedLineage: lineageB },
+        );
+        store.db.exec("COMMIT");
+      } catch (error) {
+        store.db.exec("ROLLBACK");
+        throw error;
+      }
+      expect(validStrategy).toBe("upsert");
+      const after = loadLeases(store, sessionKey, path);
+      expect(after.find((lease) => lease.anchor === hashesB[0])?.retired_at).toBeNull();
+      expect(after.every((lease) => lease.updated_at > 1)).toBe(true);
     });
   });
 });

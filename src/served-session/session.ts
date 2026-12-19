@@ -21,11 +21,11 @@ import type { ServeRecordPolicy, ServedEntry } from "./types.js";
 import { clearPath, clearSession, retireAnchorLine } from "./anchor-line-map.js";
 import { reportDiagnostic } from "../diagnostics.js";
 import {
-  decodeSnapshotLineage,
-  decodeSnapshotLineageLines,
   decodeSnapshotLineageLinesIn,
+  decodeSnapshotLineageValidated,
   prepareSnapshotLineage,
   snapshotLineageLineIdsPresentIn,
+  validatedSnapshotLineageMatches,
   type ValidatedSnapshotLineage,
 } from "../snapshot-lineage.js";
 
@@ -69,7 +69,7 @@ interface ServedStmts {
     snapshotHash: string,
     updatedAt: number,
     grants: LeaseGrant[],
-  ) => void;
+  ) => boolean;
   /**
    * Sparse-grant companion (#395): re-stamp every still-active lease on the path with the snapshot
    * hash the commit wrote, in ONE UPDATE, so `isUniformLeaseFastPath` keeps selecting served
@@ -259,24 +259,30 @@ function buildStmts(db: DatabaseSync): ServedStmts {
     "SELECT 1 AS one FROM served_session_meta WHERE hashes IS NOT NULL AND updated_at < ? LIMIT 1",
   );
   const lineageBySnapshotStmt = db.prepare(
-    "SELECT lineage, line_count FROM file_snapshots WHERE snapshot_id = ?",
+    "SELECT snapshot_id, snapshot_hash, lineage, line_count FROM file_snapshots WHERE snapshot_id = ?",
   );
-  const lineageRowOf = (
-    snapshotId: number,
-  ): { lineage: Uint8Array | null; line_count: number } | undefined =>
+  const lineageRowOf = (snapshotId: number) =>
     lineageBySnapshotStmt.get(snapshotId) as
-      | { lineage: Uint8Array | null; line_count: number }
+      | {
+          snapshot_id: number;
+          snapshot_hash: string;
+          lineage: Uint8Array | null;
+          line_count: number;
+        }
       | undefined;
   const validatedLineageOf = (snapshotId: number): ValidatedSnapshotLineage | null => {
     const row = lineageRowOf(snapshotId);
-    return row === undefined ? null : prepareSnapshotLineage(row.lineage, row.line_count);
+    return row === undefined
+      ? null
+      : prepareSnapshotLineage(row.lineage, row.line_count, {
+          snapshotId: row.snapshot_id,
+          snapshotHash: row.snapshot_hash,
+        });
   };
-  const lineageOf = (snapshotId: number): Uint8Array | null =>
-    validatedLineageOf(snapshotId)?.bytes ?? null;
   const lineageAnchorsOf = (snapshotId: number): LeaseLineageRow[] => {
-    const blob = lineageOf(snapshotId);
-    if (blob === null) return [];
-    return decodeSnapshotLineage(blob).map((row) => ({
+    const lineage = validatedLineageOf(snapshotId);
+    if (lineage === null) return [];
+    return decodeSnapshotLineageValidated(lineage).map((row) => ({
       anchor: row.anchor,
       line_id: row.lineId,
       canon_hash: String(row.canonHash),
@@ -286,9 +292,10 @@ function buildStmts(db: DatabaseSync): ServedStmts {
     snapshotId: number,
     lineNumbers: readonly number[],
   ): LeaseLineageRow[] => {
-    const blob = lineageOf(snapshotId);
-    if (blob === null || lineNumbers.length === 0) return [];
-    return decodeSnapshotLineageLines(blob, lineNumbers).map((row) => ({
+    if (lineNumbers.length === 0) return [];
+    const lineage = validatedLineageOf(snapshotId);
+    if (lineage === null) return [];
+    return decodeSnapshotLineageLinesIn(lineage, lineNumbers).map((row) => ({
       anchor: row.anchor,
       line_id: row.lineId,
       canon_hash: String(row.canonHash),
@@ -457,9 +464,9 @@ function buildStmts(db: DatabaseSync): ServedStmts {
     lineageForLines,
     lineageAnchorsOf,
     leaseUpsertMany: (sessionKey, path, snapshotHash, updatedAt, grants) => {
-      if (grants.length === 0) return;
-      withBusyRetry(() => {
-        if (refreshExistingLeases(sessionKey, path, snapshotHash, updatedAt, grants)) return;
+      if (grants.length === 0) return false;
+      return withBusyRetry(() => {
+        if (refreshExistingLeases(sessionKey, path, snapshotHash, updatedAt, grants)) return true;
         for (let i = 0; i < grants.length; i += LEASE_UPSERT_CHUNK) {
           const chunk = grants.slice(i, i + LEASE_UPSERT_CHUNK);
           const params: (string | number)[] = [];
@@ -477,6 +484,7 @@ function buildStmts(db: DatabaseSync): ServedStmts {
           }
           leaseUpsertStatement(db, chunk.length).run(...params);
         }
+        return false;
       });
     },
     leaseRefreshSnapshotHash: (sessionKey, path, snapshotHash, updatedAt) => {
@@ -509,8 +517,23 @@ function buildStmts(db: DatabaseSync): ServedStmts {
       const active = JSON.parse(activeRow.ids) as unknown as number[];
       if (active.length === 0) return;
       const activeIds = new Set(active);
-      const lineage =
-        validatedLineage === undefined ? validatedLineageOf(snapshotId) : validatedLineage;
+      let lineage: ValidatedSnapshotLineage | null;
+      if (validatedLineage === undefined) {
+        lineage = validatedLineageOf(snapshotId);
+      } else if (validatedLineage === null) {
+        lineage = null;
+      } else {
+        const target = lineageRowOf(snapshotId);
+        lineage =
+          target !== undefined &&
+          validatedSnapshotLineageMatches(
+            validatedLineage,
+            target.snapshot_id,
+            target.snapshot_hash,
+          )
+            ? validatedLineage
+            : null;
+      }
       const liveLineIds =
         lineage === null ? new Set<number>() : snapshotLineageLineIdsPresentIn(lineage, activeIds);
       for (const lineId of activeIds) {
@@ -1023,35 +1046,48 @@ export function grantLeasesInTransaction(
   rows: ReadonlyArray<{ position: number; hash: string | null }>,
   contentHash: string,
   options?: { refreshRemaining?: boolean; validatedLineage?: ValidatedSnapshotLineage | null },
-): void {
+): "refresh" | "upsert" | "none" {
   const live = rows.filter((row) => row.hash !== null);
   const refreshRemaining = options?.refreshRemaining === true;
-  if (live.length === 0 && !refreshRemaining) return;
+  if (live.length === 0 && !refreshRemaining) return "none";
   const stmts = servedStmts(db);
   const snapshot = stmts.snapshotByHash(path, contentHash);
-  if (!snapshot) return;
+  if (!snapshot) return "none";
+  const validatedOption = options?.validatedLineage;
+  let boundLineage: ValidatedSnapshotLineage | undefined;
+  if (validatedOption !== undefined) {
+    if (
+      validatedOption === null ||
+      !validatedSnapshotLineageMatches(
+        validatedOption,
+        snapshot.snapshot_id,
+        snapshot.snapshot_hash,
+      )
+    ) {
+      return "none";
+    }
+    boundLineage = validatedOption;
+  }
   const now = Date.now();
+  let strategy: "refresh" | "upsert" | "none" = "none";
   if (live.length > 0) {
     // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md
-    const validatedLineage = options?.validatedLineage;
     const entries =
-      validatedLineage !== undefined
-        ? validatedLineage === null
-          ? []
-          : live.length <= GRANT_PAGE_MAX
-            ? decodeSnapshotLineageLinesIn(
-                validatedLineage,
-                live.map((row) => row.position + 1),
-              ).map((row) => ({
-                anchor: row.anchor,
-                line_id: row.lineId,
-                canon_hash: String(row.canonHash),
-              }))
-            : decodeSnapshotLineage(validatedLineage.bytes).map((row) => ({
-                anchor: row.anchor,
-                line_id: row.lineId,
-                canon_hash: String(row.canonHash),
-              }))
+      boundLineage !== undefined
+        ? live.length <= GRANT_PAGE_MAX
+          ? decodeSnapshotLineageLinesIn(
+              boundLineage,
+              live.map((row) => row.position + 1),
+            ).map((row) => ({
+              anchor: row.anchor,
+              line_id: row.lineId,
+              canon_hash: String(row.canonHash),
+            }))
+          : decodeSnapshotLineageValidated(boundLineage).map((row) => ({
+              anchor: row.anchor,
+              line_id: row.lineId,
+              canon_hash: String(row.canonHash),
+            }))
         : live.length <= GRANT_PAGE_MAX
           ? stmts.lineageForLines(
               snapshot.snapshot_id,
@@ -1070,11 +1106,16 @@ export function grantLeasesInTransaction(
         lineNumber: row.position + 1,
       });
     }
-    stmts.leaseUpsertMany(sessionKey, path, snapshot.snapshot_hash, now, [...grants.values()]);
+    const refreshed = stmts.leaseUpsertMany(sessionKey, path, snapshot.snapshot_hash, now, [
+      ...grants.values(),
+    ]);
+    strategy = refreshed ? "refresh" : "upsert";
   }
   if (refreshRemaining) {
     stmts.leaseRefreshSnapshotHash(sessionKey, path, snapshot.snapshot_hash, now);
+    strategy = strategy === "none" ? "refresh" : strategy;
   }
+  return strategy;
 }
 
 /**

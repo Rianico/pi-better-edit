@@ -7,7 +7,11 @@ import { loadHashStore } from "../../src/hash-store";
 import { lineHashes } from "../../src/hashline/hash-identity.js";
 import { contentChecksum } from "../../src/hashline/hasher.js";
 import { fileSnap, prepareFile, statKeyOf } from "../../src/file-content/index.js";
-import { findStatSnapshotFor, snapshotHashFor } from "../../src/snapshot-store";
+import {
+  adoptStatSnapshotFor,
+  findStatSnapshotFor,
+  snapshotHashFor,
+} from "../../src/snapshot-store";
 import { loadLeases, sessionKeyFor } from "../../src/served-session/session";
 
 const CONTENT_A = "alpha\nbravo\ncharlie\ndelta\n";
@@ -365,6 +369,99 @@ describe("stat-identity snapshot adoption (ADR-0043)", () => {
       expect(getText(edited)).toContain("BRAVO");
     });
   });
+
+  it.each([
+    ["missing", null],
+    ["corrupt", (blob: Uint8Array) => blob.slice(0, blob.byteLength - 1)],
+  ] as const)(
+    "rejects stat adoption for a %s-lineage snapshot, rolls back, and heals via content-hash",
+    async (label, corrupt) => {
+      await withTempFile(`stat-${label}-lineage.txt`, CONTENT_A, async ({ cwd, path }) => {
+        const { ctx, readTool } = setupIntegrationTest(cwd);
+        const canonicalPath = await canonical(path);
+        const sessionKey = sessionKeyFor(ctx);
+        const first = await readTool.execute(
+          "r0",
+          { file: `stat-${label}-lineage.txt` },
+          undefined,
+          undefined,
+          ctx,
+        );
+        const expected = servedHashes(first);
+
+        const store = await loadHashStore();
+        const [row] = await rows<SnapshotRow & { lineage: Uint8Array | null }>(
+          "SELECT snapshot_id, snapshot_hash, line_count, stat_key, lineage FROM file_snapshots WHERE path = ?",
+          canonicalPath,
+        );
+        expect(row?.stat_key).toBeDefined();
+        const corrupted = corrupt === null ? null : corrupt(row!.lineage!);
+        store.db
+          .prepare("UPDATE file_snapshots SET lineage = ? WHERE snapshot_id = ?")
+          .run(corrupted, row!.snapshot_id);
+
+        const leasesBefore = await rows(
+          "SELECT * FROM served_leases ORDER BY session_id, file_path, anchor",
+        );
+        const metaBefore = await rows(
+          "SELECT * FROM served_session_meta ORDER BY session_id, file_path",
+        );
+        const committed = await adoptStatSnapshotFor(
+          {
+            path: canonicalPath,
+            statKey: row!.stat_key!,
+            snapshotHash: row!.snapshot_hash,
+          },
+          {
+            retireLeases: true,
+            leases: { sessionKey, rows: [{ position: 0, hash: expected[0]! }] },
+            servedMirror: { sessionKey, denseHashes: expected },
+          },
+        );
+        expect(committed).toBe(false);
+        expect(
+          await rows("SELECT * FROM served_leases ORDER BY session_id, file_path, anchor"),
+        ).toEqual(leasesBefore);
+        expect(
+          await rows("SELECT * FROM served_session_meta ORDER BY session_id, file_path"),
+        ).toEqual(metaBefore);
+        const adoptedRow = await rows<{ lineage: Uint8Array | null }>(
+          "SELECT lineage FROM file_snapshots WHERE snapshot_id = ?",
+          row!.snapshot_id,
+        );
+        expect(adoptedRow[0]?.lineage).toEqual(corrupted);
+
+        const second = await readTool.execute(
+          "r1",
+          { file: `stat-${label}-lineage.txt` },
+          undefined,
+          undefined,
+          ctx,
+        );
+        expect(getText(second)).toBe(getText(first));
+        expect(servedHashes(second)).toEqual(expected);
+        const healed = await rows<{
+          snapshot_hash: string;
+          stat_key: string | null;
+          lineage: Uint8Array | null;
+        }>(
+          "SELECT snapshot_hash, stat_key, lineage FROM file_snapshots WHERE path = ? AND snapshot_hash = ?",
+          canonicalPath,
+          row!.snapshot_hash,
+        );
+        expect(healed).toHaveLength(1);
+        expect(healed[0]?.stat_key).toBe(row!.stat_key);
+        expect(healed[0]?.lineage?.byteLength).toBe(4 * 16);
+        expect((await findStatSnapshotFor(canonicalPath, row!.stat_key!))?.snapshotHash).toBe(
+          row!.snapshot_hash,
+        );
+        const activeLeases = loadLeases(store, sessionKey, canonicalPath).filter(
+          (lease) => lease.retired_at === null,
+        );
+        expect(activeLeases.map((lease) => lease.anchor).sort()).toEqual([...expected].sort());
+      });
+    },
+  );
 
   it("renders the empty file's marker from the adopted snapshot", async () => {
     await withTempFile("stat-empty.txt", "", async ({ cwd, path }) => {

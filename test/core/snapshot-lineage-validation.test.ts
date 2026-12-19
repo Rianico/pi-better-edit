@@ -24,10 +24,15 @@ import {
   decodeSnapshotLineageAnchors,
   decodeSnapshotLineageIds,
   decodeSnapshotLineageLines,
+  decodeSnapshotLineageLinesIn,
   decodeSnapshotLineageRange,
   encodeSnapshotLineageColumns,
+  prepareSnapshotLineage,
   snapshotLineageLineIdsPresent,
+  snapshotLineageLineIdsPresentIn,
   validateSnapshotLineageBlob,
+  validatedSnapshotLineageMatches,
+  type ValidatedSnapshotLineage,
 } from "../../src/snapshot-lineage.js";
 import { initHasher } from "../../src/hashline/hasher";
 import { canonDigestU32, rawDigestU32 } from "../../src/hashline/hash-identity.js";
@@ -166,6 +171,46 @@ describe("packed snapshot lineage blob validation", () => {
     expect(() => decodeSnapshotLineageLines(new Uint8Array(17), [1])).toThrow(
       /not a multiple of 16/,
     );
+  });
+
+  it("binds a prepared lineage to its snapshot identity and rejects forged views", () => {
+    const blob = seedBlob();
+    const identity = { snapshotId: 7, snapshotHash: "epoch:abcd" };
+    const lineage = prepareSnapshotLineage(blob, 3, identity);
+    expect(lineage).not.toBeNull();
+    if (lineage === null) return;
+    expect(lineage.snapshotId).toBe(7);
+    expect(lineage.snapshotHash).toBe("epoch:abcd");
+    expect(lineage.lineCount).toBe(3);
+    expect(validatedSnapshotLineageMatches(lineage, 7, "epoch:abcd")).toBe(true);
+    expect(validatedSnapshotLineageMatches(lineage, 8, "epoch:abcd")).toBe(false);
+    expect(validatedSnapshotLineageMatches(lineage, 7, "epoch:other")).toBe(false);
+    expect(Object.isFrozen(lineage)).toBe(true);
+    expect(() => {
+      (lineage as { snapshotId: number }).snapshotId = 99;
+    }).toThrow(TypeError);
+
+    const exposed = lineage.bytes;
+    exposed[0] = 0;
+    expect(lineage.bytes[0]).toBe(blob[0]);
+    blob[0] = 0;
+    expect(lineage.bytes[0]).toBe(seedBlob()[0]);
+    expect(decodeSnapshotLineageLinesIn(lineage, [1, 2]).map((row) => row.lineId)).toEqual([
+      11, 22,
+    ]);
+    expect(snapshotLineageLineIdsPresentIn(lineage, new Set([11, 33]))).toEqual(new Set([11, 33]));
+
+    const forged = {
+      bytes: seedBlob(),
+      lineCount: 3,
+      snapshotId: 7,
+      snapshotHash: "epoch:abcd",
+    } as unknown as ValidatedSnapshotLineage;
+    expect(validatedSnapshotLineageMatches(forged, 7, "epoch:abcd")).toBe(false);
+    expect(snapshotLineageLineIdsPresentIn(forged, new Set([11]))).toEqual(new Set());
+    expect(decodeSnapshotLineageLinesIn(forged, [1])).toEqual([]);
+    expect(prepareSnapshotLineage(blob, 3, { snapshotId: -1, snapshotHash: "x" })).toBeNull();
+    expect(prepareSnapshotLineage(blob, 3, { snapshotId: 1, snapshotHash: "" })).toBeNull();
   });
 });
 
@@ -314,6 +359,28 @@ describe("packed snapshot lineage read validation", () => {
       const leases = loadLeases(store, sessionKey, seeded.path);
       expect(leases).toHaveLength(3);
       expect(leases.every((lease) => lease.retired_at !== null)).toBe(true);
+    });
+  });
+
+  it("fails closed when retire receives a validated lineage bound to another snapshot", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const seeded = seedSnapshot(store, "/validation/retire-bound.ts");
+      const sessionKey = "session-retire-bound";
+      const rows = ANCHORS.map((hash, position) => ({ position, hash }));
+      await createSessionHandle(sessionKey, seeded.path, store).recordLeases(
+        rows,
+        snapshotHashFor(CONTENT),
+      );
+      const other = prepareSnapshotLineage(seeded.blob, 3, {
+        snapshotId: seeded.snapshotId + 1,
+        snapshotHash: "epoch:other",
+      });
+      expect(other).not.toBeNull();
+      retireAbsentLeases(store.db, seeded.path, seeded.snapshotId, 1_234, other);
+      const leases = loadLeases(store, sessionKey, seeded.path);
+      expect(leases).toHaveLength(3);
+      expect(leases.every((lease) => lease.retired_at === 1_234)).toBe(true);
     });
   });
 });
