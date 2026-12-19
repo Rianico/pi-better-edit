@@ -327,6 +327,7 @@ async function runEditSample(
       if (anchor === undefined) throw new Error(`setup read had no anchor for line ${target}`);
       const tag = spec.kind === "batch" ? `batch-edited-${index + 1}` : "edited";
       return {
+        at: "in-place",
         anchor_from: anchor,
         anchor_to: anchor,
         text: replacementFor(target, tag),

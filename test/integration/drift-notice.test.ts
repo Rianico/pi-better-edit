@@ -369,7 +369,10 @@ describe("drift notices for changed served territory outside the edit range", ()
       await writeFile(path, "l0\nl1\nl2\nL3\nl4\nl5\n", "utf-8");
       const result = await editTool.execute(
         "e1",
-        { file: "sample.ts", edits: [{ anchor_from: l0Ref, anchor_to: l0Ref, text: "A" }] },
+        {
+          file: "sample.ts",
+          edits: [{ at: "in-place", anchor_from: l0Ref, anchor_to: l0Ref, text: "A" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -400,7 +403,10 @@ describe("drift notices for changed served territory outside the edit range", ()
       await writeFile(path, "l0\nl1\nl2\nl3\nL4\nl5\n", "utf-8");
       const result = await editTool.execute(
         "e1",
-        { file: "sample.ts", edits: [{ anchor_from: l0Ref, anchor_to: l0Ref, text: "A" }] },
+        {
+          file: "sample.ts",
+          edits: [{ at: "in-place", anchor_from: l0Ref, anchor_to: l0Ref, text: "A" }],
+        },
         undefined,
         undefined,
         ctx,
