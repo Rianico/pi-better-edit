@@ -1,4 +1,5 @@
 import { readFileSync } from "fs";
+import { Compile } from "typebox/compile";
 import { describe, expect, it } from "vitest";
 import register from "../../index";
 import { JANITOR_EVENTS } from "../../src/store-janitor";
@@ -37,6 +38,33 @@ describe("extension registration", () => {
       "tool_result",
     ];
     expect(eventNames.sort()).toEqual([...extensionSubscriptions, ...JANITOR_EVENTS].sort());
+  });
+});
+
+describe("undo_last_edit tool schema (#432)", () => {
+  it("rejects an empty path and unknown root properties", () => {
+    const tools = new Map<string, { parameters: unknown }>();
+    const pi = {
+      registerTool(tool: { name: string; parameters: unknown }) {
+        tools.set(tool.name, tool);
+      },
+      on() {},
+      registerCommand() {},
+    } as any;
+
+    register(pi);
+
+    const schema = tools.get("undo_last_edit")?.parameters as {
+      properties: Record<string, unknown>;
+      additionalProperties?: boolean;
+    };
+    expect(Object.keys(schema.properties)).toEqual(["path"]);
+    expect(schema.additionalProperties).toBe(false);
+
+    const validator = Compile(schema);
+    expect(validator.Check({ path: "sample.ts" })).toBe(true);
+    expect(validator.Check({ path: "" })).toBe(false);
+    expect(validator.Check({ path: "sample.ts", extra: true })).toBe(false);
   });
 });
 

@@ -9,7 +9,6 @@ import type { HashStore } from "../hash-store.js";
 import { HASH_LEN } from "../hashline/alphabet.js";
 import { resolveLineIdentity } from "../hashline/resolve.js";
 import { leaseSpanSource } from "../mutation-engine/edit-source.js";
-import { assertNever } from "../utils.js";
 import { visibleLineTotal, walkLines } from "./line-walker.js";
 /**
  * The contract sentence both guards speak (#272). The read schema is a union, so a non-array
@@ -72,7 +71,7 @@ function positiveInt(value: unknown, name: string): number {
 function admitMode(value: unknown): RenderMode | undefined {
   if (value === undefined) return undefined;
   if (value === "served" || value === "verbatim" || value === "outline") return value;
-  return assertNever(value as never);
+  throw badPayload('Read request field "mode" must be "served", "verbatim", or "outline".');
 }
 
 function admitWindow(window: unknown, label: string): AdmittedWindow {

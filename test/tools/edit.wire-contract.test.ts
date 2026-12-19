@@ -804,6 +804,21 @@ describe("Edit wire contract — admission names the field (§9.2, §9.3)", () =
     );
   });
 
+  it("refuses a whitespace-only text_ref.file at admission", () => {
+    expectBadPayload(
+      req([
+        {
+          at: "in-place",
+          anchor_from: "a1B",
+          anchor_to: "c2D",
+          text_ref: { anchor_from: "x", anchor_to: "y", file: "   ", mode: "copy" },
+        },
+      ]),
+      '"file"',
+      "whitespace-only",
+    );
+  });
+
   it("names the MISSING required key when an item's key set lacks one", () => {
     expectBadPayload(req([{ anchor_from: "a1B", text: "T", at: "after" }]), '"anchor_to"');
   });
@@ -1091,6 +1106,35 @@ function schemaAllowsNull(schema: unknown): boolean {
   if (Array.isArray(s.enum) && s.enum.includes(null)) return true;
   return Array.isArray(s.anyOf) && s.anyOf.some((variant) => schemaAllowsNull(variant));
 }
+
+describe("Edit wire contract — normalized span.file validation (#432)", () => {
+  function normalizedReference(includeFile: boolean): NormalizedEditRequest {
+    const text_ref = includeFile
+      ? { anchor_from: "x", anchor_to: "y", file: "other.txt", mode: "copy" }
+      : { anchor_from: "x", anchor_to: "y", mode: "copy" };
+    return normReq(
+      req([{ at: "in-place", anchor_from: "a1B", anchor_to: "c2D", text_ref }]),
+    ) as NormalizedEditRequest;
+  }
+
+  it("accepts a non-empty span.file and an absent span.file", () => {
+    expect(() => assertReq(normalizedReference(true))).not.toThrow();
+    expect(() => assertReq(normalizedReference(false))).not.toThrow();
+  });
+
+  it("rejects a malformed span.file in a normalized reference item", () => {
+    for (const file of ["", "   ", 42, null]) {
+      const normalized = normalizedReference(true);
+      const payload = normalized.edits[0]!.payload;
+      expect(payload.kind).toBe("reference");
+      if (payload.kind !== "reference") continue;
+      (payload.span as { file?: unknown }).file = file;
+      expect(() => assertReq(normalized), `span.file=${JSON.stringify(file)}`).toThrow(
+        /E_BAD_PAYLOAD/,
+      );
+    }
+  });
+});
 
 describe("Edit wire contract — served schema declares optional null (ADR-0036)", () => {
   type Node = { properties?: Record<string, Node>; items?: Node; anyOf?: Node[] };

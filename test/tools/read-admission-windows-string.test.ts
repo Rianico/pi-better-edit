@@ -81,6 +81,20 @@ describe("read admission — JSON-stringified windows (#271)", () => {
   });
 });
 
+describe("read admission — mode and file schema hygiene (#432)", () => {
+  it("refuses a null mode with E_BAD_PAYLOAD instead of an internal invariant", () => {
+    expect(() => admitReadRequest({ file: "a.ts", mode: null })).toThrow(/\[E_BAD_PAYLOAD\]/);
+    expect(() => admitReadRequest({ file: "a.ts", mode: null })).toThrow(
+      'Read request field "mode" must be "served", "verbatim", or "outline".',
+    );
+  });
+
+  it("refuses an empty file at the read schema", () => {
+    expect(validator.Check({ file: "" })).toBe(false);
+    expect(validator.Check({ file: "a.ts" })).toBe(true);
+  });
+});
+
 describe("read admission — a non-array windows names the contract (#272)", () => {
   it("refuses a non-array windows on the registered tool path with the contract sentence", async () => {
     await withTempFile("a.ts", TWELVE, async ({ cwd }) => {

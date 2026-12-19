@@ -68,6 +68,19 @@ describe("edit payload contract", () => {
     expect(
       validator.Check({
         file: "sample.ts",
+        edits: [
+          {
+            at: "in-place",
+            anchor_from: "aB3",
+            anchor_to: "cD4",
+            text_ref: { anchor_from: "x", anchor_to: "y", file: "", mode: "copy" },
+          },
+        ],
+      }),
+    ).toBe(false);
+    expect(
+      validator.Check({
+        file: "sample.ts",
         edits: [{ remove_from: "aB3", remove_to: "cD4", replacement_text: "new" }],
       }),
     ).toBe(false);
