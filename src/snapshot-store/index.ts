@@ -28,6 +28,7 @@ import {
 } from "./epoch.js";
 import { DomainError } from "../domain-errors.js";
 import { splitLines } from "../utils.js";
+import { walkLines } from "../file-content/line-walker.js";
 import { loadHashStore, onStoreOpen, ensureSnapshotTables, type HashStore } from "../hash-store.js";
 import { withStore, withBusyRetry, getCached } from "../store-kernel/index.js";
 import { deleteUndoForPath } from "../undo-store.js";
@@ -493,6 +494,12 @@ export interface SnapshotDescriptor {
    * The immutable content version this descriptor materializes, when the caller holds one: its
    * lines, anchors and lazy digest views are used directly instead of re-splitting and re-hashing.
    */
+  /**
+   * Normalized lines of `content` already split upstream, so materialization reuses them instead
+   * of splitting the whole file again (read enrollment, hash identity, loader).
+   */
+  lines?: readonly string[];
+
   lineTable?: LineTable;
 }
 
@@ -502,6 +509,7 @@ function planFor(options?: HashSnapshotUpsertOptions): MaterializePlan {
     ...(options?.leases !== undefined ? { leases: options.leases } : {}),
     ...(options?.servedMirror !== undefined ? { servedMirror: options.servedMirror } : {}),
     ...(options?.statKey !== undefined ? { statKey: options.statKey } : {}),
+    ...(options?.lines !== undefined ? { lines: options.lines } : {}),
   };
 }
 
@@ -757,15 +765,15 @@ function workingBufferIdentityAt(
 }
 
 /**
- * Pairs S_final's lines against S_latest (spec §3.1.3.2 / §3.2.4 step 1): every line `pairLineage` pairs
- * keeps its exact previous `line_id`, including a homogeneous run's ordinal carry; unpaired lines are the
- * batch's inserted lines and take a fresh counter block. With no prior snapshot for the path, every line
- * is unpaired.
+ * Pairs `curr` against `S_latest` (spec §3.1.3.2 / §3.2.4 step 1): every line `pairLineage` pairs
+ * keeps its exact previous `line_id`, including a homogeneous run's ordinal carry; unpaired lines
+ * are the batch's inserted lines and take a fresh counter block. With no prior snapshot for the
+ * path, every line is unpaired.
  */
-function pairAgainstLatest(
+function inheritedFromLatest(
   store: HashStore,
   path: string,
-  lines: readonly string[],
+  curr: readonly LineageLine[],
 ): InheritedIdentities {
   const inherited = new Map<number, number>();
   const stmts = snapshotStmts(store.db);
@@ -778,11 +786,6 @@ function pairAgainstLatest(
     canonHash: row.canon_hash,
     rawHash: row.raw_hash ?? undefined,
   }));
-  const curr: LineageLine[] = lines.map((line, index) => ({
-    lineNumber: index + 1,
-    canonHash: canonDigestU32(line),
-    rawHash: rawDigestU32(line),
-  }));
   const byLineNumber = new Map(previous.map((row) => [row.line_number, row.line_id]));
   for (const [prevLine, currLine] of pairLineage(prev, curr)) {
     const lineId = byLineNumber.get(prevLine);
@@ -791,12 +794,48 @@ function pairAgainstLatest(
   return { inherited };
 }
 
+function pairAgainstLatest(
+  store: HashStore,
+  path: string,
+  lines: readonly string[],
+): InheritedIdentities {
+  const curr: LineageLine[] = lines.map((line, index) => ({
+    lineNumber: index + 1,
+    canonHash: canonDigestU32(line),
+    rawHash: rawDigestU32(line),
+  }));
+  return inheritedFromLatest(store, path, curr);
+}
+
+/**
+ * Fresh materializations index hashes by line number, encode a lineage BLOB whose width is
+ * `lineCount`, and derive canon/raw digests per line. Any disagreement between those three
+ * lengths is an internal invariant failure that must roll the transaction back, never a default
+ * empty line persisted as valid lineage. Adopt-existing never reaches this check.
+ */
+function assertMaterializeAlignment(
+  path: string,
+  lineCount: number,
+  hashesLength: number,
+  linesLength: number,
+): void {
+  if (hashesLength !== lineCount || linesLength !== hashesLength) {
+    throw new DomainError("E_INTERNAL_INVARIANT", {
+      message:
+        `Snapshot materialization alignment mismatch for ${path}: ` +
+        `lineCount=${lineCount}, hashes=${hashesLength}, lines=${linesLength}.`,
+    });
+  }
+}
+
 /** The one transaction's own options: retirement is authoritative-only, `leases` adds the grant, `servedMirror` the mirror write, `statKey` the observed file version (docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md). */
 interface MaterializePlan {
   retireLeases: boolean;
   leases?: LeaseGrant;
   servedMirror?: HashSnapshotUpsertOptions["servedMirror"];
   statKey?: string;
+
+  lines?: readonly string[];
 }
 
 /**
@@ -901,9 +940,8 @@ function materializeSnapshotInTxn(
   descriptor: SnapshotDescriptor,
   plan: MaterializePlan,
 ): MaterializedSnapshot | undefined {
-  const { path, snapshotHash, lineCount, hashes, content, lineTable } = descriptor;
-  const { retireLeases, leases, servedMirror, statKey } = plan;
-  const lines: readonly string[] = lineTable?.lines ?? splitLines(content);
+  const { path, snapshotHash, lineCount, hashes, content, lineTable, lineIds } = descriptor;
+  const { retireLeases, leases, servedMirror, statKey, lines: planLines } = plan;
   const stmts = snapshotStmts(store.db);
   const existing = stmts.findSnapshot(path, snapshotHash);
   if (existing) {
@@ -926,38 +964,74 @@ function materializeSnapshotInTxn(
     }
     stmts.deleteSnapshot(existing.snapshot_id);
   }
+  const lines: readonly string[] | undefined = lineTable?.lines ?? descriptor.lines ?? planLines;
+  let canonHashes: Uint32Array | undefined;
+  let rawHashes: Uint32Array | undefined;
+  let walkedRows: LineageLine[] | undefined;
+  if (lineTable !== undefined) {
+    assertMaterializeAlignment(path, lineCount, hashes.length, lines!.length);
+    canonHashes = lineTable.canonHashes();
+    rawHashes = lineTable.rawHashes();
+  } else if (lines !== undefined) {
+    assertMaterializeAlignment(path, lineCount, hashes.length, lines.length);
+  } else if (content === "" && hashes.length === 0) {
+    assertMaterializeAlignment(path, lineCount, hashes.length, 0);
+    canonHashes = new Uint32Array(0);
+    rawHashes = new Uint32Array(0);
+    walkedRows = [];
+  } else {
+    const expected = hashes.length;
+    const canon = new Uint32Array(expected);
+    const raw = new Uint32Array(expected);
+    const pairing: LineageLine[] | undefined = lineIds === undefined ? [] : undefined;
+    let count = 0;
+    walkLines(content, [], (line, index) => {
+      const canonHash = canonDigestU32(line);
+      const rawHash = rawDigestU32(line);
+      if (index < expected) {
+        canon[index] = canonHash;
+        raw[index] = rawHash;
+      }
+      if (pairing !== undefined) {
+        pairing.push({ lineNumber: index + 1, canonHash, rawHash });
+      }
+      count++;
+    });
+    assertMaterializeAlignment(path, lineCount, expected, count);
+    canonHashes = canon;
+    rawHashes = raw;
+    walkedRows = pairing;
+  }
   const inherited =
-    descriptor.lineIds === undefined ? pairAgainstLatest(store, path, lines).inherited : undefined;
+    lineIds === undefined
+      ? walkedRows !== undefined
+        ? inheritedFromLatest(store, path, walkedRows).inherited
+        : pairAgainstLatest(store, path, lines!).inherited
+      : undefined;
   let freshIds = 0;
   for (let lineNumber = 1; lineNumber <= hashes.length; lineNumber++) {
-    if (workingBufferIdentityAt(descriptor.lineIds, inherited, lineNumber) === undefined)
-      freshIds++;
+    if (workingBufferIdentityAt(lineIds, inherited, lineNumber) === undefined) freshIds++;
   }
   const startId = freshIds > 0 ? stmts.allocateLineIds(path, freshIds) : 0;
   let nextFreshId = startId;
   const ids = new Uint32Array(hashes.length);
   for (let lineNumber = 1; lineNumber <= hashes.length; lineNumber++) {
     ids[lineNumber - 1] = requireLineId(
-      workingBufferIdentityAt(descriptor.lineIds, inherited, lineNumber) ?? nextFreshId++,
+      workingBufferIdentityAt(lineIds, inherited, lineNumber) ?? nextFreshId++,
     );
   }
   let lineage: Uint8Array;
-  if (lineTable !== undefined && lineTable.lines.length === hashes.length) {
-    lineage = encodeSnapshotLineageColumns(
-      hashes,
-      ids,
-      lineTable.canonHashes(),
-      lineTable.rawHashes(),
-    );
-  } else {
-    const canonHashes = new Uint32Array(hashes.length);
-    const rawHashes = new Uint32Array(hashes.length);
-    for (let index = 0; index < hashes.length; index++) {
-      const line = lines[index] ?? "";
-      canonHashes[index] = canonDigestU32(line);
-      rawHashes[index] = rawDigestU32(line);
-    }
+  if (canonHashes !== undefined && rawHashes !== undefined) {
     lineage = encodeSnapshotLineageColumns(hashes, ids, canonHashes, rawHashes);
+  } else {
+    const canon = new Uint32Array(hashes.length);
+    const raw = new Uint32Array(hashes.length);
+    for (let index = 0; index < hashes.length; index++) {
+      const line = lines![index]!;
+      canon[index] = canonDigestU32(line);
+      raw[index] = rawDigestU32(line);
+    }
+    lineage = encodeSnapshotLineageColumns(hashes, ids, canon, raw);
   }
   const insertedId = stmts.insertSnapshot(
     path,

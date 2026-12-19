@@ -86,8 +86,13 @@ export interface HashSnapshotUpsertOptions {
    * edit commits, undo restores) — their rows keep a NULL key and never match a stat lookup.
    */
   statKey?: string;
-}
 
+  /**
+   * Normalized lines of `content` already split upstream; forwarded to the snapshot descriptor
+   * so materialization reuses them instead of splitting the whole file again.
+   */
+  lines?: readonly string[];
+}
 /**
  * The three operations an identity needs from the snapshot store: look up the anchors this content
  * already has, persist the ones it derived, and read the latest committed lineage to align a checksum
@@ -129,6 +134,8 @@ export function snapshotIOFor(store: HashStore): HashSnapshotIO {
           lineCount,
           hashes,
           content,
+
+          ...(options?.lines !== undefined ? { lines: options.lines } : {}),
           ...(lineIds !== undefined ? { lineIds } : {}),
         },
         options,

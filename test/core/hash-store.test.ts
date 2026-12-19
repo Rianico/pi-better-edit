@@ -136,7 +136,7 @@ describe("hash-store — incremental writes (issue #8)", () => {
     await withTempHome(async () => {
       const store = await loadHashStore();
       const bigContent = "x\n".repeat(2000);
-      const bigHashes = bigContent.split("\n").map((_, i) => i.toString(16).padStart(4, "0"));
+      const bigHashes = splitLines(bigContent).map((_, i) => i.toString(16).padStart(4, "0"));
       await put(store, "/big.ts", bigContent, bigHashes);
       const before = getSnapshot(store, "/big.ts", bigContent);
 

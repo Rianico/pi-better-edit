@@ -29,7 +29,7 @@ import { vacuumSnapshots } from "../../src/snapshot-store";
 import { anchorRows, getText, setupIntegrationTest, withTempFile } from "../support/fixtures";
 import { getWritableTempRoot } from "../support/fixtures";
 import { initHasher } from "../../src/hashline/hasher";
-import { ANCHOR_GENERATION } from "../../src/hashline/hash-identity.js";
+import { ANCHOR_GENERATION, contentOnlyHashes } from "../../src/hashline/hash-identity.js";
 import { fixtureLineageBytes } from "../support/lineage-fixture";
 
 beforeAll(async () => {
@@ -59,11 +59,12 @@ async function withStoreDir(prefix: string, run: (dir: string) => Promise<void>)
 
 function plantSnapshot(store: HashStore, path: string, content: string): string {
   const snapshotHash = snapshotHashFor(content);
+  const hashes = contentOnlyHashes(content);
   upsertSnapshot(store, {
     path,
     snapshotHash,
-    lineCount: content.split("\n").length,
-    hashes: ["AAAA"],
+    lineCount: hashes.length,
+    hashes,
     content,
   });
   return snapshotHash;

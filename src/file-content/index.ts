@@ -64,6 +64,9 @@ export interface PrepareResult {
    */
   lineTotals: { visible: number; split: number };
   hadUtf8DecodeErrors: boolean;
+
+  /** Normalized lines from the same decode pass as `normalized`, reused by snapshot materialization. */
+  lines?: string[];
   preview: string;
   served: ServedRow[];
   truncation?: TruncationResult;
@@ -302,6 +305,8 @@ export async function prepareFile(
     ...(statAdoption !== undefined ? { statAdoption } : {}),
     ...(retiredHashes !== undefined ? { retiredHashes } : {}),
     ...(alignedLineIds !== undefined ? { lineIds: alignedLineIds } : {}),
+    ...(norm.lines !== undefined ? { lines: norm.lines } : {}),
+
     endingCounts: norm.endingCounts,
   };
 }

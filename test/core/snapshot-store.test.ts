@@ -291,7 +291,7 @@ describe("snapshot-store — normalized CAS snapshot get / upsert", () => {
       for (let i = 0; i < 5; i++) {
         // Ref: docs/spec/content-addressed-line-identity-mvcc.md — each version's first line is unique, so the growth is a genuine insertion; a homogeneous run inherits its line_ids ordinally and would hold the counter steady.
         const content = `v${i}\n` + "line\n".repeat(i);
-        put(store, "/grow.ts", content, ["AAAA"]);
+        put(store, "/grow.ts", content, contentOnlyHashes(content));
         const db = openRaw(home);
         counters.push(nextId(db, "/grow.ts")!);
         db.close();
@@ -385,6 +385,41 @@ describe("snapshot-store — normalized CAS snapshot get / upsert", () => {
 
       expect(latestLineageFor(store, "/empty.ts")).toBeUndefined();
       expect(latestLineageFor(store, "/missing.ts")).toBeUndefined();
+    });
+  });
+
+  it("fails closed and rolls back on fresh-insert alignment mismatches", async () => {
+    await withTempHome(async (home) => {
+      const store = await loadHashStore();
+      const content = "alpha\nbravo\n";
+      expect(() =>
+        upsertSnapshot(store, {
+          path: "/mismatch-hash.ts",
+          snapshotHash: standardizedHash(content),
+          lineCount: 2,
+          hashes: ["AAAA"],
+          content,
+        }),
+      ).toThrow(/E_INTERNAL_INVARIANT/);
+      expect(() =>
+        upsertSnapshot(store, {
+          path: "/mismatch-lines.ts",
+          snapshotHash: standardizedHash(content),
+          lineCount: 2,
+          hashes: ["AAAA", "BBBB"],
+          content,
+          lines: ["alpha"],
+        }),
+      ).toThrow(/E_INTERNAL_INVARIANT/);
+      const db = openRaw(home);
+      try {
+        expect(snapshotRows(db, "/mismatch-hash.ts")).toHaveLength(0);
+        expect(snapshotRows(db, "/mismatch-lines.ts")).toHaveLength(0);
+        expect(nextId(db, "/mismatch-hash.ts")).toBeUndefined();
+        expect(nextId(db, "/mismatch-lines.ts")).toBeUndefined();
+      } finally {
+        db.close();
+      }
     });
   });
 });

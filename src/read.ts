@@ -797,6 +797,8 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
                       lineCount: prepared.lineTotals.split,
                       hashes,
                       content: prepared.normalized,
+
+                      ...(prepared.lines !== undefined ? { lines: prepared.lines } : {}),
                       ...(prepared.lineIds !== undefined && hashes === prepared.fileHashes
                         ? { lineIds: prepared.lineIds }
                         : {}),
