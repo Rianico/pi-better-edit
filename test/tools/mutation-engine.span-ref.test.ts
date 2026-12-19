@@ -12,7 +12,7 @@ import {
 import { lineHashes, initHasher } from "../../src/hashline/hash-identity.js";
 import { loadHashStore, type HashStore } from "../../src/hash-store.js";
 import { readNormFile } from "../../src/file-reader.js";
-import type { NormalizedEditRequest, Placement } from "../../src/payload-contract.js";
+import { normReq, type NormalizedEditRequest, type Placement } from "../../src/payload-contract.js";
 
 useTestHome();
 
@@ -34,7 +34,6 @@ function spanRefItem(
       span: {
         anchor_from: source[0],
         anchor_to: source[1],
-        mode: retire ? ("cut" as const) : ("copy" as const),
       },
       mode: retire ? "cut" : "copy",
     },
@@ -64,25 +63,8 @@ function foreignRefItem(
     at: "in-place",
     payload: {
       kind: "reference",
-      span: { anchor_from: source[0], anchor_to: source[1], file, mode },
+      span: { anchor_from: source[0], anchor_to: source[1], file },
       mode,
-    },
-  };
-}
-
-function modeMismatchItem(
-  target: [string, string],
-  source: [string, string],
-  spanMode: "copy" | "cut",
-  payloadMode: "copy" | "cut",
-): NormalizedEditRequest["edits"][number] {
-  return {
-    target: { anchor_from: target[0], anchor_to: target[1] },
-    at: "in-place",
-    payload: {
-      kind: "reference",
-      span: { anchor_from: source[0], anchor_to: source[1], mode: spanMode },
-      mode: payloadMode,
     },
   };
 }
@@ -543,31 +525,38 @@ describe("MutationEngine — reference payloads at the engine seam (ticket-04 re
     });
   });
 
-  it("refuses a nested span.mode that disagrees with the payload mode (keel F3)", async () => {
-    await withTempFile("sample.txt", "a\nb\nc\nd\ne\n", async ({ cwd }) => {
+  it("refuses a foreign reference with stray nested span.mode before writing (keel F3)", async () => {
+    await withTempDir("spanref-stray-mode-", async (cwd) => {
+      await writeFile(join(cwd, "sample.txt"), "a\nb\nc\nd\ne\n", "utf-8");
+      await writeFile(join(cwd, "other.txt"), "x\ny\nz\n", "utf-8");
       const { ctx, readTool } = setupIntegrationTest(cwd);
-      const h = await lineHashes("a\nb\nc\nd\ne\n", join(cwd, "sample.txt"));
       await readTool.execute("r1", { file: "sample.txt" }, undefined, undefined, ctx);
-      for (const [spanMode, payloadMode] of [
-        ["cut", "copy"],
-        ["copy", "cut"],
-      ] as const) {
-        const result = await execute(
+      await readTool.execute("r2", { file: "other.txt" }, undefined, undefined, ctx);
+      const h = await lineHashes("a\nb\nc\nd\ne\n", join(cwd, "sample.txt"));
+      const s = await lineHashes("x\ny\nz\n", join(cwd, "other.txt"));
+      const normalized = normReq({
+        file: "sample.txt",
+        edits: [
           {
-            file: "sample.txt",
-            edits: [modeMismatchItem([h[4]!, h[4]!], [h[0]!, h[1]!], spanMode, payloadMode)],
+            anchor_from: h[4]!,
+            anchor_to: h[4]!,
+            at: "in-place",
+            text_ref: { anchor_from: s[0]!, anchor_to: s[1]!, file: "other.txt", mode: "copy" },
           },
-          cwd,
-          { sessionKey: TEST_SESSION_ID },
-        );
-        expect(
-          isMutationFailure(result),
-          `span.mode ${spanMode} vs mode ${payloadMode} must be refused, not validated silently`,
-        ).toBe(true);
-        if (!isMutationFailure(result)) continue;
-        expect(result.code).toBe("E_INTERNAL_INVARIANT");
-        await expect(readFile(`${cwd}/sample.txt`, "utf-8")).resolves.toBe("a\nb\nc\nd\ne\n");
-      }
+        ],
+      }) as NormalizedEditRequest;
+      const payload = normalized.edits[0]!.payload;
+      if (payload.kind !== "reference") throw new Error("expected a reference payload");
+      (payload.span as unknown as Record<string, unknown>).mode = "cut";
+      const result = await execute(normalized, cwd, { sessionKey: TEST_SESSION_ID });
+      expect(
+        isMutationFailure(result),
+        "stray conflicting span.mode must refuse, not resolve to payload.mode",
+      ).toBe(true);
+      if (!isMutationFailure(result)) return;
+      expect(result.code).toBe("E_BAD_PAYLOAD");
+      await expect(readFile(join(cwd, "sample.txt"), "utf-8")).resolves.toBe("a\nb\nc\nd\ne\n");
+      await expect(readFile(join(cwd, "other.txt"), "utf-8")).resolves.toBe("x\ny\nz\n");
     });
   });
 
@@ -584,7 +573,6 @@ describe("MutationEngine — reference payloads at the engine seam (ticket-04 re
           anchor_from: s[from - 1]!,
           anchor_to: s[to - 1]!,
           file: "source.txt",
-          mode: "copy" as const,
         },
         mode: "copy" as const,
       },

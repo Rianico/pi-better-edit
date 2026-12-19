@@ -29,7 +29,6 @@ const CWD_STORE = {} as HashStore;
 function referenceItem(
   refFile: string,
   payloadMode: "copy" | "cut",
-  spanMode: "copy" | "cut",
   anchorFrom: string,
   anchorTo: string,
 ): NormalizedEditItem {
@@ -39,7 +38,7 @@ function referenceItem(
     payload: {
       kind: "reference",
       mode: payloadMode,
-      span: { anchor_from: anchorFrom, anchor_to: anchorTo, file: refFile, mode: spanMode },
+      span: { anchor_from: anchorFrom, anchor_to: anchorTo, file: refFile },
     },
   };
 }
@@ -102,8 +101,8 @@ describe("foreign pre-pass stage (CAND-15)", () => {
 
       const result = await materializeForeignReferences(
         [
-          referenceItem("./src.txt", "copy", "copy", "aa00", "aa11"),
-          referenceItem("src.txt", "copy", "copy", "aa00", "aa11"),
+          referenceItem("./src.txt", "copy", "aa00", "aa11"),
+          referenceItem("src.txt", "copy", "aa00", "aa11"),
         ],
         { cwd, file: "target.txt", store: CWD_STORE, sessionKey: "fixture-session" },
       );
@@ -124,7 +123,7 @@ describe("foreign pre-pass stage (CAND-15)", () => {
       const literal = literalItem("aa00", "aa00");
 
       const result = await materializeForeignReferences(
-        [referenceItem("src.txt", "copy", "copy", "aa00", "aa00"), literal],
+        [referenceItem("src.txt", "copy", "aa00", "aa00"), literal],
         { cwd, file: "target.txt", store: CWD_STORE, sessionKey: "fixture-session" },
       );
 
@@ -132,27 +131,6 @@ describe("foreign pre-pass stage (CAND-15)", () => {
       expect(result.failures[0]?.index).toBe(0);
       expect(result.failures[0]?.error).toBeInstanceOf(DomainError);
       expect(result.items[1]).toBe(literal);
-    });
-  });
-
-  it("refuses a payload whose mode disagrees with its span mode", async () => {
-    await withTempDir("foreign-prepass-mode-", async (cwd) => {
-      await writeFile(join(cwd, "target.txt"), "x\n", "utf-8");
-      await writeFile(join(cwd, "src.txt"), "one\ntwo\n", "utf-8");
-      mocked.view = foreignView(join(cwd, "src.txt"), ["one", "two"]);
-
-      const result = await materializeForeignReferences(
-        [referenceItem("src.txt", "copy", "cut", "aa00", "aa11")],
-        { cwd, file: "target.txt", store: CWD_STORE, sessionKey: "fixture-session" },
-      );
-
-      expect(result.items[0]).toBeNull();
-      const failure = result.failures[0]!;
-      expect(failure.index).toBe(0);
-      expect((failure.error as DomainError).code).toBe("E_INTERNAL_INVARIANT");
-      expect(failure.error.message).toContain(
-        'The "text_ref" payload is inconsistent: its "mode" disagrees with the mode carried by the span it names. Nothing was written.',
-      );
     });
   });
 });

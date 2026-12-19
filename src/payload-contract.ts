@@ -69,7 +69,7 @@ type AnchorSpan = { anchor_from: string; anchor_to: string };
 
 export type DesiredContent =
   | { kind: "literal"; text: string }
-  | { kind: "reference"; span: SpanRef; mode: "copy" | "cut" }
+  | { kind: "reference"; span: Omit<SpanRef, "mode">; mode: "copy" | "cut" }
   | { kind: "empty" };
 
 export type NormalizedEditItem = { target: AnchorSpan; at: Placement; payload: DesiredContent };
@@ -511,12 +511,15 @@ export function editRequestFrom(input: unknown): PreAdmissionRequest | undefined
 
 function normalizedItemFrom(item: EditItem): NormalizedEditItem {
   const at = item.at;
-  const payload: DesiredContent =
-    item.text_ref !== undefined
-      ? { kind: "reference", span: item.text_ref, mode: item.text_ref.mode }
-      : item.text === ""
-        ? { kind: "empty" }
-        : { kind: "literal", text: item.text ?? "" };
+  let payload: DesiredContent;
+  if (item.text_ref !== undefined) {
+    const { mode, ...span } = item.text_ref;
+    payload = { kind: "reference", span, mode };
+  } else if (item.text === "") {
+    payload = { kind: "empty" };
+  } else {
+    payload = { kind: "literal", text: item.text ?? "" };
+  }
   return {
     target: { anchor_from: item.anchor_from, anchor_to: item.anchor_to },
     at,
@@ -595,6 +598,7 @@ function isNormalizedEditItem(value: unknown): value is NormalizedEditItem {
   if (payload.kind === "reference") {
     return (
       isRec(payload.span) &&
+      !("mode" in payload.span) &&
       typeof payload.span.anchor_from === "string" &&
       typeof payload.span.anchor_to === "string" &&
       (payload.span.file === undefined ||
