@@ -14,7 +14,13 @@ import { describe, expect, it } from "vitest";
 import { loadGuide, loadP } from "../../src/prompts";
 import { regRead } from "../../src/read";
 import { makeFakePiRegistry } from "../support/fixtures";
-import { EDIT_DESCRIPTION, EDIT_SNIPPET, EDIT_GUIDELINES } from "../../src/payload-contract";
+import {
+  EDIT_DESCRIPTION,
+  EDIT_SNIPPET,
+  EDIT_GUIDELINES,
+  editModeSchema,
+  editItemSchema,
+} from "../../src/payload-contract";
 import { buildToolDef } from "../../src/edit";
 import { HASH_LEN } from "../../src/hashline/alphabet.js";
 
@@ -192,6 +198,22 @@ describe("anchor file binding (#145)", () => {
 
   it("prompts/edit.md carries the byte-equal binding clause", () => {
     expect(editPrompt).toContain("for this file");
+  });
+});
+
+describe("schema descriptions keep evidence-gated mode and producer-only range (#432)", () => {
+  it("declares the edit mode enum without refusal or remedy prose", () => {
+    const description = (editModeSchema as unknown as { description?: string }).description ?? "";
+    expect(description).toContain('"general"');
+    expect(description).toContain('"literal"');
+    expect(description).not.toMatch(/refus|declar|remedy|verbatim|suspicious|intended|content/i);
+  });
+
+  it("describes edit[].range as internal producer metadata to omit", () => {
+    const range = (
+      editItemSchema as unknown as { properties: { range?: { description?: string } } }
+    ).properties.range;
+    expect(range?.description).toBe("Internal; omit.");
   });
 });
 

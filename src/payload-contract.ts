@@ -132,6 +132,7 @@ const textRefSchema = Type.Object(
     file: Type.Optional(
       Type.Union([
         Type.String({
+          minLength: 1,
           description:
             'Served file to read the span from (defaults to this file). Supports "copy" and "cut".',
         }),
@@ -147,8 +148,7 @@ const textRefSchema = Type.Object(
 );
 
 export const editModeSchema = Type.Union([Type.Literal("general"), Type.Literal("literal")], {
-  description:
-    'How to treat bytes reproducing served rows: "general" refuses them, "literal" declares them as intended file content',
+  description: 'Optional edit mode: "general" or "literal"',
 });
 
 /**
@@ -170,13 +170,16 @@ export const editItemSchema = Type.Object(
     text_ref: Type.Optional(Type.Union([textRefSchema, Type.Null()])),
     // Ref: docs/.archive_adrs/0036-optional-wire-fields-declared-nullable.md
     range: Type.Optional(
-      Type.Union([
-        Type.Object(
-          { from: Type.Integer({ minimum: 1 }), to: Type.Integer({ minimum: 1 }) },
-          { additionalProperties: false },
-        ),
-        Type.Null(),
-      ]),
+      Type.Union(
+        [
+          Type.Object(
+            { from: Type.Integer({ minimum: 1 }), to: Type.Integer({ minimum: 1 }) },
+            { additionalProperties: false },
+          ),
+          Type.Null(),
+        ],
+        { description: "Internal; omit." },
+      ),
     ),
   },
   {
@@ -403,8 +406,10 @@ function analyzeItem(value: unknown, index: number): string | undefined {
   if ("file" in text_ref && typeof refFile !== "string") {
     return `edit[${index}] "text_ref" "file" must be a string naming the served file to read from — omit "file" to reference this file.`;
   }
-  if (refFile === "") {
-    return `edit[${index}] "text_ref" "file" must name a served file to read from — an empty string is not a path (omit "file" to reference this file).`;
+  if (typeof refFile === "string" && refFile.trim().length === 0) {
+    return refFile === ""
+      ? `edit[${index}] "text_ref" "file" must name a served file to read from — an empty string is not a path (omit "file" to reference this file).`
+      : `edit[${index}] "text_ref" "file" must name a served file to read from — a whitespace-only string is not a path (omit "file" to reference this file).`;
   }
   if (typeof text_ref.anchor_from !== "string" || typeof text_ref.anchor_to !== "string") {
     return `edit[${index}] "text_ref" "anchor_from"/"anchor_to" must be bare ${HASH_LEN}-char hash anchor strings copied from the served output of the file they name: both anchors are required, so null is not a value here.`;
@@ -592,6 +597,8 @@ function isNormalizedEditItem(value: unknown): value is NormalizedEditItem {
       isRec(payload.span) &&
       typeof payload.span.anchor_from === "string" &&
       typeof payload.span.anchor_to === "string" &&
+      (payload.span.file === undefined ||
+        (typeof payload.span.file === "string" && payload.span.file.trim().length > 0)) &&
       (payload.mode === "copy" || payload.mode === "cut")
     );
   }

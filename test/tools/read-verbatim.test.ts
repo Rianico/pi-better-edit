@@ -479,7 +479,7 @@ describe("read verbatim — served-row reproduction guard", () => {
 });
 
 describe("read verbatim — exhaustiveness guard", () => {
-  it("fails closed on a mode outside the union", async () => {
+  it("fails closed on a mode outside the union with E_BAD_PAYLOAD", async () => {
     await withTempFile("guard.txt", "alpha\nbeta\n", async ({ cwd }) => {
       const tools = new Map<string, { execute: (...args: unknown[]) => Promise<unknown> }>();
       const pi = {
@@ -498,7 +498,7 @@ describe("read verbatim — exhaustiveness guard", () => {
           cwd,
           sessionManager: testSessionManager,
         }),
-      ).rejects.toThrow(/Unexpected value/);
+      ).rejects.toThrow(/\[E_BAD_PAYLOAD\]/);
     });
   });
 });

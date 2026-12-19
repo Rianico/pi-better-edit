@@ -551,11 +551,15 @@ export function regEditUndo(pi: ExtensionAPI): void {
       description: loadP("../prompts/undo-last-edit.md"),
       promptSnippet: loadP("../prompts/undo-last-edit-snippet.md"),
       promptGuidelines: loadGuide("../prompts/undo-last-edit-guidelines.md"),
-      parameters: Type.Object({
-        path: Type.String({
-          description: "Path to the file to undo",
-        }),
-      }),
+      parameters: Type.Object(
+        {
+          path: Type.String({
+            minLength: 1,
+            description: "Path to the file to undo",
+          }),
+        },
+        { additionalProperties: false },
+      ),
 
       async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
         try {
