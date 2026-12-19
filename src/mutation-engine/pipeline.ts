@@ -6,13 +6,12 @@ import { randomUUID } from "node:crypto";
 import { relative } from "node:path";
 import { genDiff, restoreEndings } from "../edit-diff.js";
 import { resolveEffectiveEolFromCounts } from "../eol-config.js";
-import { abortIf, assertNever, splitLines, visLines } from "../utils.js";
+import { abortIf, assertNever, splitLines } from "../utils.js";
 import { loadHashStore } from "../hash-store.js";
 import { inStoreScope } from "../store-lifecycle.js";
 import { snapshotHashFor, upsertSnapshotFor } from "../snapshot-store";
 import { resEdit, type HEdit } from "../hashline/resolve.js";
 import { parseText } from "../hashline/parse.js";
-import { denseServeRows } from "../served-session/serve-render.js";
 import { resolveSpanMode } from "../span-mode-config.js";
 import { DomainError, buildTextRefHint, formatWarning } from "../domain-errors.js";
 import { findForeignServedSpan } from "../served-session/anchor-line-map.js";
@@ -30,7 +29,8 @@ import { buildBatchResult, toSection } from "../edit-response.js";
 import { throwBatchRejection } from "./batch-rejection.js";
 import { DEFERRED_STORE_SYNC_WARNING } from "../constants.js";
 import type { ForeignCutRecord, ParsedItem, PipelineOptions, ProcessedEditFile } from "./types.js";
-import { loadEditFile, leaseSpanSource, requireSessionKey } from "./edit-source.js";
+import { loadEditFile, requireSessionKey } from "./edit-source.js";
+import { TurnFileState } from "./turn-state.js";
 import { assertBatchSpansDisjoint } from "./batch-span-gate.js";
 import { finalizeMutation } from "./finalize.js";
 import { foreignRefFileOf, materializeForeignReferences } from "./foreign-prepass.js";
@@ -168,12 +168,15 @@ async function runMutations(
 
   const {
     normalized: originalNormalized,
+    lines: originalLines,
     bom,
     originalEnding,
     fileHashes: originalHashes,
     hadUtf8DecodeErrors,
     absolutePath,
     served,
+    blockedHashes,
+    canonDigests,
     endingCounts,
     retiredHashes: [...loadedRetiredHashes],
   } = await loadEditFile({
@@ -191,6 +194,20 @@ async function runMutations(
   if (hadUtf8DecodeErrors) {
     throw new DomainError("E_LOSSY_TEXT", { path });
   }
+  const turn = new TurnFileState({
+    store: hashStore,
+    sessionKey,
+    absolutePath,
+    content: originalNormalized,
+    lines: originalLines,
+    anchors: originalHashes,
+    served,
+    canonDigests,
+    blockedHashes,
+    retiredHashes: loadedRetiredHashes,
+    isPreview,
+    usePositionsByIdentity: request.edits.length > 1,
+  });
 
   const { parsed: rawParsed, failures: parseFailures } = await parseEdits(
     materialization.items,
@@ -208,16 +225,13 @@ async function runMutations(
     gateEntries.length > 1 || (hasPreFailures && gateEntries.length > 0)
       ? await assertBatchSpansDisjoint(gateEntries, {
           served,
-          identity: leaseSpanSource({
-            store: hashStore,
-            sessionKey,
-            absolutePath,
-            content: originalNormalized,
-          }),
+          identity: turn.leaseSpanSource(),
           spanMode,
           path,
           originalHashes,
           originalNormalized,
+          lineTable: turn.lineTable,
+          servedEvidence: turn.servedEvidence,
         })
       : [];
   const earlyFailures = [...materialization.failures, ...parseFailures, ...gateFailures].sort(
@@ -246,6 +260,7 @@ async function runMutations(
     items,
     parsed,
     originalNormalized,
+    originalLines,
     originalHashes,
     served,
     sessionKey,
@@ -254,6 +269,7 @@ async function runMutations(
     mode,
     spanMode,
     isPreview,
+    turn,
     ...(options?.signal !== undefined ? { signal: options.signal } : {}),
   });
   if (!isPreview && state.appliedCount > 0) {
@@ -294,6 +310,7 @@ async function runMutations(
     store: hashStore,
     foreignCuts: materialization.cuts,
     spanMode,
+    turn,
   });
 }
 
@@ -365,7 +382,8 @@ async function finishCommittedFile(
       file.warnings.push(DEFERRED_STORE_SYNC_WARNING);
     }
   }
-  const resultLineCount = visLines(file.result).length;
+  const resultLineCount =
+    file.result === "" ? 0 : (file.resultLineTable?.lines.length ?? splitLines(file.result).length);
   const diffInfo = renderedDiffFor(file);
   if (diffInfo.unservedRemovedLines.length > 0) {
     file.warnings.push(
@@ -375,17 +393,18 @@ async function finishCommittedFile(
       }),
     );
   }
-  const denseRows = denseServeRows(file.resultHashes);
   try {
     // Ref: docs/.archive_adrs/0023-lease-lineage-is-the-span-verification-authority-served-canons-retire.md
+    const resultTable = file.resultLineTable;
     await upsertSnapshotFor(
       {
         path: file.absolutePath,
-        snapshotHash: snapshotHashFor(file.result),
-        lineCount: splitLines(file.result).length,
+        snapshotHash: resultTable?.snapshotHash() ?? snapshotHashFor(file.result),
+        lineCount: resultTable?.lines.length ?? splitLines(file.result).length,
         hashes: file.resultHashes,
         content: file.result,
         lineIds: file.resultLineIds,
+        ...(resultTable !== undefined ? { lineTable: resultTable } : {}),
       },
       {
         retireLeases: true,
@@ -397,7 +416,7 @@ async function finishCommittedFile(
         },
         servedMirror: {
           sessionKey,
-          rows: denseRows,
+          denseHashes: file.resultHashes,
           shape: {
             lineCount: resultLineCount,
             clearFrom: diffInfo.firstChangedLine !== undefined ? diffInfo.firstChangedLine - 1 : 0,

@@ -30,6 +30,8 @@ export interface HashOptions {
    */
   snapshotIO?: HashSnapshotIO;
   blockedHashes?: ReadonlySet<string>;
+  /** Lines already split by a decode pass; when absent the implementation splits `content`. */
+  lines?: readonly string[];
   /** Passed to `HashSnapshotIO.upsert`; see `HashSnapshotUpsertOptions`. Defaults to `false`. */
   retireLeases?: boolean;
   /**
@@ -183,9 +185,23 @@ const CANON_CLASS = CANON_CODE_POINTS.map((cp) => `\\u${cp.toString(16).padStart
  */
 const CANON_LEAD_RE = new RegExp(`^[${CANON_CLASS}]+`);
 const CANON_TRAIL_RE = new RegExp(`[${CANON_CLASS}]+$`);
+const CANON_SPACE = new Uint8Array(0x10000);
+for (const codePoint of CANON_CODE_POINTS) CANON_SPACE[codePoint] = 1;
+
+/**
+ * The frozen regex spelling, normative for the `canon()` fast path's exact output over every
+ * UTF-16 code unit. Tests compare the two implementations exhaustively.
+ */
+export function canonByFrozenRegex(line: string): string {
+  return line.replace(CANON_LEAD_RE, "").replace(CANON_TRAIL_RE, "");
+}
 
 export function canon(line: string): string {
-  return line.replace(CANON_LEAD_RE, "").replace(CANON_TRAIL_RE, "");
+  let start = 0;
+  let end = line.length;
+  while (start < end && CANON_SPACE[line.charCodeAt(start)] === 1) start++;
+  while (end > start && CANON_SPACE[line.charCodeAt(end - 1)] === 1) end--;
+  return start === 0 && end === line.length ? line : line.slice(start, end);
 }
 
 /**
@@ -194,8 +210,12 @@ export function canon(line: string): string {
  * ever stored twice in the session database (#151): a candidate reproduces a served line iff its
  * digest equals the digest the lease recorded for that anchor.
  */
+export function canonDigestU32(line: string): number {
+  return xxh32(canon(line));
+}
+
 export function canonDigest(line: string): string {
-  return String(xxh32(canon(line)));
+  return String(canonDigestU32(line));
 }
 
 /**
@@ -205,14 +225,22 @@ export function canonDigest(line: string): string {
  * prior run of lines holds ONE spelling; the canon alone cannot. A missing row value (legacy lineage) fails
  * closed at the carry gate, never open.
  */
-export function rawDigest(line: string): string {
-  return String(xxh32(line));
+export function rawDigestU32(line: string): number {
+  return xxh32(line);
 }
+
+export function rawDigest(line: string): string {
+  return String(rawDigestU32(line));
+}
+
+const ALPHA_INDEX = new Int16Array(256).fill(-1);
+for (let i = 0; i < ALPHA.length; i++) ALPHA_INDEX[ALPHA.charCodeAt(i)] = i;
 
 function hashToIndex(hash: string): number {
   let idx = 0;
   for (let j = 0; j < HASH_LEN; j++) {
-    const charIdx = ALPHA.indexOf(hash[j]!);
+    const code = hash.charCodeAt(j);
+    const charIdx = code < 256 ? ALPHA_INDEX[code]! : -1;
     if (charIdx < 0) return -1;
     idx = idx * ALPHA.length + charIdx;
   }
@@ -274,17 +302,85 @@ for (let i = 0; i < ALPHA.length; i++) {
   }
   ALPHA_CODES[i] = code;
 }
+function anchorSpelling(idx: number): string {
+  const base = ALPHA.length;
+  const d0 = ALPHA_CODES[idx % base];
+  idx = (idx / base) | 0;
+  const d1 = ALPHA_CODES[idx % base];
+  idx = (idx / base) | 0;
+  const d2 = ALPHA_CODES[idx % base];
+  idx = (idx / base) | 0;
+  const d3 = ALPHA_CODES[idx % base];
+  return String.fromCharCode(d3, d2, d1, d0);
+}
+
+function getUsedBit(used: UsedBits, idx: number): boolean {
+  return ((used.bits[idx >>> 5] >>> (idx & 31)) & 1) !== 0;
+}
+
+function setUsedBit(used: UsedBits, idx: number): void {
+  const word = idx >>> 5;
+  const mask = 1 << (idx & 31);
+  if ((used.bits[word] & mask) !== 0) return;
+  used.bits[word] |= mask;
+  used.count++;
+}
+
+function nextFreeBit(used: UsedBits, start: number): number {
+  const totalBits = HASH_SPACE;
+  if (used.count === totalBits) {
+    throw new DomainError("E_LARGE_FILE", HASH_SPACE_EXHAUSTED_PAYLOAD);
+  }
+  let idx = start % totalBits;
+  for (let i = 0; i < totalBits; i++) {
+    if (!getUsedBit(used, idx)) return idx;
+    idx += HASH_PROBE_STRIDE;
+    if (idx >= totalBits) idx -= totalBits;
+  }
+  throw new DomainError("E_LARGE_FILE", HASH_SPACE_EXHAUSTED_PAYLOAD);
+}
+
+function allocateUsedIndex(used: UsedBits, baseIdx: number, hint: { value: number }): number {
+  if (!getUsedBit(used, baseIdx)) {
+    setUsedBit(used, baseIdx);
+    hint.value = baseIdx + HASH_PROBE_STRIDE;
+    return baseIdx;
+  }
+  const nextIdx = nextFreeBit(used, hint.value);
+  setUsedBit(used, nextIdx);
+  hint.value = nextIdx + HASH_PROBE_STRIDE;
+  return nextIdx;
+}
+
+export type AnchorUsedBits = UsedBits;
+
+export function newAnchorUsedBits(): AnchorUsedBits {
+  const state = newUsedBits();
+  return state;
+}
+
+export function cloneAnchorUsedBits(used: AnchorUsedBits): AnchorUsedBits {
+  return { bits: used.bits.slice(), count: used.count };
+}
+
+export function markAnchorUsedBit(used: AnchorUsedBits, anchor: string): number {
+  const idx = hashToIndex(anchor);
+  if (idx >= 0) setUsedBit(used, idx);
+  return idx;
+}
+
+export function allocateAnchorBit(
+  used: AnchorUsedBits,
+  baseIdx: number,
+  hint: { value: number },
+): { anchor: string; index: number } {
+  const index = allocateUsedIndex(used, baseIdx, hint);
+  return { anchor: anchorSpelling(index), index };
+}
+
 export class HashIdentity {
   private idxToHash(idx: number): string {
-    const base = ALPHA.length;
-    const d0 = ALPHA_CODES[idx % base];
-    idx = (idx / base) | 0;
-    const d1 = ALPHA_CODES[idx % base];
-    idx = (idx / base) | 0;
-    const d2 = ALPHA_CODES[idx % base];
-    idx = (idx / base) | 0;
-    const d3 = ALPHA_CODES[idx % base];
-    return String.fromCharCode(d3, d2, d1, d0);
+    return anchorSpelling(idx);
   }
 
   /**
@@ -294,45 +390,23 @@ export class HashIdentity {
    * `HASH_CACHE_MAX_ENTRIES` bound is retired with it; `idxToHash` is pure, so output is unchanged.
    */
   private hashAt(idx: number): string {
-    return this.idxToHash(idx);
+    return anchorSpelling(idx);
   }
 
   private getBit(used: UsedBits, idx: number): boolean {
-    return ((used.bits[idx >>> 5] >>> (idx & 31)) & 1) !== 0;
+    return getUsedBit(used, idx);
   }
 
   private setBit(used: UsedBits, idx: number): void {
-    const word = idx >>> 5;
-    const mask = 1 << (idx & 31);
-    if ((used.bits[word] & mask) !== 0) return;
-    used.bits[word] |= mask;
-    used.count++;
+    setUsedBit(used, idx);
   }
 
   private nextZeroBit(used: UsedBits, start: number): number {
-    const totalBits = HASH_SPACE;
-    if (used.count === totalBits) {
-      throw new DomainError("E_LARGE_FILE", HASH_SPACE_EXHAUSTED_PAYLOAD);
-    }
-    let idx = start % totalBits;
-    for (let i = 0; i < totalBits; i++) {
-      if (!this.getBit(used, idx)) return idx;
-      idx += HASH_PROBE_STRIDE;
-      if (idx >= totalBits) idx -= totalBits;
-    }
-    throw new DomainError("E_LARGE_FILE", HASH_SPACE_EXHAUSTED_PAYLOAD);
+    return nextFreeBit(used, start);
   }
 
   private assignHash(used: UsedBits, baseIdx: number, hint: { value: number }): string {
-    if (!this.getBit(used, baseIdx)) {
-      this.setBit(used, baseIdx);
-      hint.value = baseIdx + HASH_PROBE_STRIDE;
-      return this.hashAt(baseIdx);
-    }
-    const nextIdx = this.nextZeroBit(used, hint.value);
-    this.setBit(used, nextIdx);
-    hint.value = nextIdx + HASH_PROBE_STRIDE;
-    return this.hashAt(nextIdx);
+    return anchorSpelling(allocateUsedIndex(used, baseIdx, hint));
   }
 
   contentOnlyHashes(content: string, blockedHashes?: ReadonlySet<string>): string[] {
@@ -373,8 +447,9 @@ export class HashIdentity {
     content: string,
     pathSeed: number,
     blockedHashes?: ReadonlySet<string>,
+    precomputedLines?: readonly string[],
   ): string[] {
-    const lines = splitLines(content);
+    const lines = precomputedLines ?? splitLines(content);
     const hashes = Array.from<string>({ length: lines.length });
     const used = newUsedBits();
     const hint = { value: 0 };
@@ -406,8 +481,9 @@ export class HashIdentity {
     pathSeed: number,
     blockedHashes?: ReadonlySet<string>,
     retiredHashes?: Set<string>,
+    precomputedLines?: readonly string[],
   ): { hashes: string[]; lineIds: (number | null)[] } {
-    const lines = splitLines(content);
+    const lines = precomputedLines ?? splitLines(content);
     const prev: LineageLine[] = latest.map((row) => ({
       lineNumber: row.lineNumber,
       canonHash: row.canonHash,
@@ -415,8 +491,8 @@ export class HashIdentity {
     }));
     const curr: LineageLine[] = lines.map((line, index) => ({
       lineNumber: index + 1,
-      canonHash: canonDigest(line),
-      rawHash: rawDigest(line),
+      canonHash: canonDigestU32(line),
+      rawHash: rawDigestU32(line),
     }));
     const pairing = pairLineage(prev, curr);
 
@@ -432,8 +508,8 @@ export class HashIdentity {
       pairedPrevLines.add(prevLine);
     }
 
-    const seenCanons = new Set<string>();
-    const twinCanons = new Set<string>();
+    const seenCanons = new Set<number>();
+    const twinCanons = new Set<number>();
     for (const row of latest) {
       if (seenCanons.has(row.canonHash)) twinCanons.add(row.canonHash);
       else seenCanons.add(row.canonHash);
@@ -732,6 +808,7 @@ export class HashIdentity {
         pathSeed,
         options?.blockedHashes,
         collected,
+        options?.lines,
       );
       return this.walkPlan(aligned.hashes, collected, options?.retiredHashes, aligned.lineIds);
     }
@@ -766,6 +843,8 @@ export class HashIdentity {
     const prior = options?.prior;
     const persist = options?.persist ?? true;
     const snapshotIO = options?.snapshotIO;
+    const lineCount = (): number =>
+      options?.lines !== undefined ? options.lines.length : splitLines(content).length;
     const upsertOptions: HashSnapshotUpsertOptions = {
       retireLeases: options?.retireLeases === true,
     };
@@ -784,7 +863,7 @@ export class HashIdentity {
           await snapshotIO.upsert(
             path,
             contentChecksum(content),
-            splitLines(content).length,
+            lineCount(),
             newHashes,
             content,
             upsertOptions,
@@ -810,7 +889,7 @@ export class HashIdentity {
           await snapshotIO.upsert(
             path,
             contentChecksum(content),
-            splitLines(content).length,
+            lineCount(),
             cached,
             content,
             upsertOptions,
@@ -831,16 +910,18 @@ export class HashIdentity {
             pathSeed,
             options?.blockedHashes,
             options?.retiredHashes,
+            options?.lines,
           )
         : undefined;
     const newHashes =
-      aligned?.hashes ?? this.fileScopedHashes(content, pathSeed, options?.blockedHashes);
+      aligned?.hashes ??
+      this.fileScopedHashes(content, pathSeed, options?.blockedHashes, options?.lines);
     if (persist && snapshotIO) {
       try {
         await snapshotIO.upsert(
           path,
           contentChecksum(content),
-          splitLines(content).length,
+          lineCount(),
           newHashes,
           content,
           upsertOptions,

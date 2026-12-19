@@ -7,6 +7,7 @@ import {
   extractHash,
   anchorRows,
 } from "../support/fixtures";
+import { snapshotLineageRowsByPathHash } from "../support/lineage-fixture";
 import { loadHashStore, type HashStore } from "../../src/hash-store";
 import { snapshotHashFor } from "../../src/snapshot-store";
 import { loadLeases, sessionKeyFor } from "../../src/served-session/session";
@@ -22,13 +23,11 @@ const BATCH_VERDICT =
   /^\[MODEL\] Batch rejected: \d+ of \d+ edits? failed; nothing was written\.$/m;
 
 function lineageRows(store: HashStore, path: string, snapshotHash: string): LineageRow[] {
-  return store.db
-    .prepare(
-      "SELECT ll.line_number, ll.line_id, ll.anchor FROM line_lineage ll " +
-        "JOIN file_snapshots fs ON fs.snapshot_id = ll.snapshot_id " +
-        "WHERE fs.path = ? AND fs.snapshot_hash = ? ORDER BY ll.line_number ASC",
-    )
-    .all(path, snapshotHash) as unknown as LineageRow[];
+  return snapshotLineageRowsByPathHash(store.db, path, snapshotHash).map((row) => ({
+    line_number: row.lineNumber,
+    line_id: row.lineId,
+    anchor: row.anchor,
+  }));
 }
 
 function lineageIds(store: HashStore, path: string, content: string): number[] {

@@ -2,11 +2,17 @@ import { describe, expect, it } from "vitest";
 import { realpath, rename, stat, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { anchorRows, getText, setupIntegrationTest, withTempFile } from "../support/fixtures";
+import { snapshotLineageRows } from "../support/lineage-fixture";
 import { loadHashStore } from "../../src/hash-store";
 import { lineHashes } from "../../src/hashline/hash-identity.js";
 import { contentChecksum } from "../../src/hashline/hasher.js";
 import { fileSnap, prepareFile, statKeyOf } from "../../src/file-content/index.js";
-import { findStatSnapshotFor, snapshotHashFor } from "../../src/snapshot-store";
+import {
+  adoptStatSnapshotFor,
+  findStatSnapshotFor,
+  snapshotHashFor,
+} from "../../src/snapshot-store";
+import { loadLeases, sessionKeyFor } from "../../src/served-session/session";
 
 const CONTENT_A = "alpha\nbravo\ncharlie\ndelta\n";
 const CONTENT_B = "alphA\nbravO\ncharliE\ndeltA\n";
@@ -119,6 +125,101 @@ describe("stat-identity snapshot adoption (ADR-0043)", () => {
       expect(prepared.fileHashes).toEqual(
         (await expectedAnchors(path, lines.join("\n") + "\n")).slice(9, 29),
       );
+    });
+  });
+
+  it("re-adopts a served page by refreshing leases without changing line identities", async () => {
+    await withTempFile("stat-regrant.txt", CONTENT_A, async ({ cwd, path }) => {
+      const { ctx, readTool } = setupIntegrationTest(cwd);
+      const canonicalPath = await canonical(path);
+      const sessionKey = sessionKeyFor(ctx);
+      const first = await readTool.execute(
+        "r0",
+        { file: "stat-regrant.txt" },
+        undefined,
+        undefined,
+        ctx,
+      );
+      const store = await loadHashStore();
+      const before = loadLeases(store, sessionKey, canonicalPath);
+      expect(before).toHaveLength(4);
+      store.db
+        .prepare("UPDATE served_leases SET updated_at = 1 WHERE session_id = ? AND file_path = ?")
+        .run(sessionKey, canonicalPath);
+      store.db
+        .prepare(
+          "UPDATE served_leases SET retired_at = 99 WHERE session_id = ? AND file_path = ? AND anchor = ?",
+        )
+        .run(sessionKey, canonicalPath, before[0]!.anchor);
+
+      const second = await readTool.execute(
+        "r1",
+        { file: "stat-regrant.txt" },
+        undefined,
+        undefined,
+        ctx,
+      );
+      expect(getText(second)).toBe(getText(first));
+
+      const after = loadLeases(store, sessionKey, canonicalPath);
+      expect(
+        after.map(({ anchor, line_id, canon_hash, served_snapshot_hash, served_line_number }) => ({
+          anchor,
+          line_id,
+          canon_hash,
+          served_snapshot_hash,
+          served_line_number,
+        })),
+      ).toEqual(
+        before.map(({ anchor, line_id, canon_hash, served_snapshot_hash, served_line_number }) => ({
+          anchor,
+          line_id,
+          canon_hash,
+          served_snapshot_hash,
+          served_line_number,
+        })),
+      );
+      expect(after.every((lease) => lease.retired_at === null)).toBe(true);
+      expect(after.every((lease) => lease.updated_at > 1)).toBe(true);
+    });
+  });
+
+  it("prepares a stat-adopted page with noPersist without writing the store", async () => {
+    await withTempFile("stat-preview.txt", CONTENT_A, async ({ cwd, path }) => {
+      const { ctx, readTool } = setupIntegrationTest(cwd);
+      await readTool.execute("r0", { file: "stat-preview.txt" }, undefined, undefined, ctx);
+      const store = await loadHashStore();
+      const snapshotsBefore = await rows(
+        "SELECT snapshot_id, snapshot_hash, stat_key FROM file_snapshots ORDER BY snapshot_id",
+      );
+      const leasesBefore = await rows(
+        "SELECT * FROM served_leases ORDER BY session_id, file_path, anchor",
+      );
+      const metaBefore = await rows(
+        "SELECT * FROM served_session_meta ORDER BY session_id, file_path",
+      );
+
+      const prepared = await prepareFile(path, cwd, {
+        store,
+        noPersist: true,
+        render: "served",
+        offset: 1,
+        limit: 2,
+      });
+
+      expect(prepared.statAdoption?.snapshotHash).toBe(snapshotHashFor(CONTENT_A));
+      expect(prepared.fileHashes).toHaveLength(2);
+      expect(
+        await rows(
+          "SELECT snapshot_id, snapshot_hash, stat_key FROM file_snapshots ORDER BY snapshot_id",
+        ),
+      ).toEqual(snapshotsBefore);
+      expect(
+        await rows("SELECT * FROM served_leases ORDER BY session_id, file_path, anchor"),
+      ).toEqual(leasesBefore);
+      expect(
+        await rows("SELECT * FROM served_session_meta ORDER BY session_id, file_path"),
+      ).toEqual(metaBefore);
     });
   });
 
@@ -271,6 +372,99 @@ describe("stat-identity snapshot adoption (ADR-0043)", () => {
     });
   });
 
+  it.each([
+    ["missing", null],
+    ["corrupt", (blob: Uint8Array) => blob.slice(0, blob.byteLength - 1)],
+  ] as const)(
+    "rejects stat adoption for a %s-lineage snapshot, rolls back, and heals via content-hash",
+    async (label, corrupt) => {
+      await withTempFile(`stat-${label}-lineage.txt`, CONTENT_A, async ({ cwd, path }) => {
+        const { ctx, readTool } = setupIntegrationTest(cwd);
+        const canonicalPath = await canonical(path);
+        const sessionKey = sessionKeyFor(ctx);
+        const first = await readTool.execute(
+          "r0",
+          { file: `stat-${label}-lineage.txt` },
+          undefined,
+          undefined,
+          ctx,
+        );
+        const expected = servedHashes(first);
+
+        const store = await loadHashStore();
+        const [row] = await rows<SnapshotRow & { lineage: Uint8Array | null }>(
+          "SELECT snapshot_id, snapshot_hash, line_count, stat_key, lineage FROM file_snapshots WHERE path = ?",
+          canonicalPath,
+        );
+        expect(row?.stat_key).toBeDefined();
+        const corrupted = corrupt === null ? null : corrupt(row!.lineage!);
+        store.db
+          .prepare("UPDATE file_snapshots SET lineage = ? WHERE snapshot_id = ?")
+          .run(corrupted, row!.snapshot_id);
+
+        const leasesBefore = await rows(
+          "SELECT * FROM served_leases ORDER BY session_id, file_path, anchor",
+        );
+        const metaBefore = await rows(
+          "SELECT * FROM served_session_meta ORDER BY session_id, file_path",
+        );
+        const committed = await adoptStatSnapshotFor(
+          {
+            path: canonicalPath,
+            statKey: row!.stat_key!,
+            snapshotHash: row!.snapshot_hash,
+          },
+          {
+            retireLeases: true,
+            leases: { sessionKey, rows: [{ position: 0, hash: expected[0]! }] },
+            servedMirror: { sessionKey, denseHashes: expected },
+          },
+        );
+        expect(committed).toBe(false);
+        expect(
+          await rows("SELECT * FROM served_leases ORDER BY session_id, file_path, anchor"),
+        ).toEqual(leasesBefore);
+        expect(
+          await rows("SELECT * FROM served_session_meta ORDER BY session_id, file_path"),
+        ).toEqual(metaBefore);
+        const adoptedRow = await rows<{ lineage: Uint8Array | null }>(
+          "SELECT lineage FROM file_snapshots WHERE snapshot_id = ?",
+          row!.snapshot_id,
+        );
+        expect(adoptedRow[0]?.lineage).toEqual(corrupted);
+
+        const second = await readTool.execute(
+          "r1",
+          { file: `stat-${label}-lineage.txt` },
+          undefined,
+          undefined,
+          ctx,
+        );
+        expect(getText(second)).toBe(getText(first));
+        expect(servedHashes(second)).toEqual(expected);
+        const healed = await rows<{
+          snapshot_hash: string;
+          stat_key: string | null;
+          lineage: Uint8Array | null;
+        }>(
+          "SELECT snapshot_hash, stat_key, lineage FROM file_snapshots WHERE path = ? AND snapshot_hash = ?",
+          canonicalPath,
+          row!.snapshot_hash,
+        );
+        expect(healed).toHaveLength(1);
+        expect(healed[0]?.stat_key).toBe(row!.stat_key);
+        expect(healed[0]?.lineage?.byteLength).toBe(4 * 16);
+        expect((await findStatSnapshotFor(canonicalPath, row!.stat_key!))?.snapshotHash).toBe(
+          row!.snapshot_hash,
+        );
+        const activeLeases = loadLeases(store, sessionKey, canonicalPath).filter(
+          (lease) => lease.retired_at === null,
+        );
+        expect(activeLeases.map((lease) => lease.anchor).sort()).toEqual([...expected].sort());
+      });
+    },
+  );
+
   it("renders the empty file's marker from the adopted snapshot", async () => {
     await withTempFile("stat-empty.txt", "", async ({ cwd, path }) => {
       const { ctx, readTool } = setupIntegrationTest(cwd);
@@ -381,10 +575,67 @@ describe("stat-identity snapshot adoption (ADR-0043)", () => {
         .prepare("SELECT snapshot_id FROM file_snapshots WHERE path = ? AND snapshot_hash = ?")
         .get(canonicalPath, snapshotHashFor(contentB)) as { snapshot_id: number } | undefined;
       expect(row).toBeDefined();
-      const lineage = store.db
-        .prepare("SELECT line_id FROM line_lineage WHERE snapshot_id = ? ORDER BY line_number ASC")
-        .all(row!.snapshot_id) as unknown as { line_id: number }[];
-      expect(lineage.map((entry) => entry.line_id)).toEqual([1, 4, 3]);
+      const lineage = snapshotLineageRows(store.db, row!.snapshot_id);
+      expect(lineage.map((entry) => entry.lineId)).toEqual([1, 4, 3]);
     });
   });
+
+  it.each([
+    [
+      "masked byte0",
+      (blob: Uint8Array) => {
+        blob[12] = 0x80 | 0x21;
+      },
+    ],
+    [
+      "byte1 control",
+      (blob: Uint8Array) => {
+        blob[12 + 1] = 0x21;
+      },
+    ],
+    [
+      "byte3 non-ASCII",
+      (blob: Uint8Array) => {
+        blob[12 + 3] = 0xff;
+      },
+    ],
+  ] as const)(
+    "falls back when a stat-matched blob has a tampered %s anchor",
+    async (_label, tamper) => {
+      await withTempFile("stat-tampered.txt", CONTENT_A, async ({ cwd, path }) => {
+        const { ctx, readTool } = setupIntegrationTest(cwd);
+        const canonicalPath = await canonical(path);
+        await readTool.execute("r0", { file: "stat-tampered.txt" }, undefined, undefined, ctx);
+        const [snapshot] = await snapshotRows(path);
+        const store = await loadHashStore();
+        const row = store.db
+          .prepare(
+            "SELECT snapshot_id, lineage FROM file_snapshots WHERE path = ? AND snapshot_hash = ?",
+          )
+          .get(canonicalPath, snapshot!.snapshot_hash) as {
+          snapshot_id: number;
+          lineage: Uint8Array;
+        };
+        const tampered = row.lineage.slice();
+        tamper(tampered);
+        store.db
+          .prepare("UPDATE file_snapshots SET lineage = ? WHERE snapshot_id = ?")
+          .run(tampered, row.snapshot_id);
+
+        const matched = await findStatSnapshotFor(canonicalPath, snapshot!.stat_key!);
+        expect(matched).toBeDefined();
+        expect(() => matched!.anchorsInRange(0, 1)).toThrow(/invalid packed lineage/);
+
+        const prepared = await prepareFile(path, cwd, {
+          store,
+          noPersist: true,
+          render: "served",
+          offset: 1,
+          limit: 1,
+        });
+        expect(prepared.statAdoption).toBeUndefined();
+        expect(prepared.fileHashes).toEqual(await expectedAnchors(path, CONTENT_A));
+      });
+    },
+  );
 });

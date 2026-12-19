@@ -17,6 +17,11 @@ import { initHasher, contentChecksum, xxh32 } from "../../src/hashline/hasher";
 import { canon, contentOnlyHashes, lineHashes } from "../../src/hashline/hash-identity.js";
 import { splitLines } from "../../src/utils";
 import { getWritableTempRoot } from "../support/fixtures";
+import {
+  fixtureLineageFromAnchors,
+  snapshotLineageRowsByPathHash,
+  updateSnapshotLineage,
+} from "../support/lineage-fixture";
 
 const SESSION = "fixture-session";
 
@@ -91,13 +96,12 @@ function counterRows(db: DatabaseSync, path: string): { next_id: number }[] {
 }
 
 function lineageRows(db: DatabaseSync, path: string, snapshotHash: string): LineageRow[] {
-  return db
-    .prepare(
-      "SELECT ll.line_number, ll.line_id, ll.canon_hash, ll.anchor FROM line_lineage ll " +
-        "JOIN file_snapshots fs ON fs.snapshot_id = ll.snapshot_id " +
-        "WHERE fs.path = ? AND fs.snapshot_hash = ? ORDER BY ll.line_number ASC",
-    )
-    .all(path, snapshotHash) as unknown as LineageRow[];
+  return snapshotLineageRowsByPathHash(db, path, snapshotHash).map((row) => ({
+    line_number: row.lineNumber,
+    line_id: row.lineId,
+    canon_hash: String(row.canonHash),
+    anchor: row.anchor,
+  }));
 }
 
 function nextId(db: DatabaseSync, path: string): number | undefined {
@@ -391,10 +395,14 @@ describe("snapshot-store — corrupt lineage handling", () => {
     const snapshot = db
       .prepare("SELECT snapshot_id FROM file_snapshots WHERE path = ?")
       .get(path) as { snapshot_id: number };
-    const update = db.prepare(
-      "UPDATE line_lineage SET anchor = ? WHERE snapshot_id = ? AND line_number = ?",
+    updateSnapshotLineage(db, snapshot.snapshot_id, (lines) =>
+      lines.map((line, index) => ({
+        lineId: line.lineId,
+        canonHash: line.canonHash,
+        rawHash: line.rawHash,
+        anchor: anchors[index] ?? line.anchor,
+      })),
     );
-    anchors.forEach((anchor, index) => update.run(anchor, snapshot.snapshot_id, index + 1));
     db.close();
   }
 
@@ -411,7 +419,7 @@ describe("snapshot-store — corrupt lineage handling", () => {
     await withTempHome(async (home) => {
       const store = await loadHashStore();
       put(store, "/p.ts", "x\ny\n", ["AAAA", "BBBB"]);
-      await corruptAnchors(home, "/p.ts", ["ZZ", "ZZZZ"]);
+      await corruptAnchors(home, "/p.ts", ["ZZ!!", "ZZZZ"]);
 
       expect(getSnapshot(store, "/p.ts", "x\ny\n")).toBeUndefined();
       expect(snapshotCount(home, "/p.ts")).toBe(0);
@@ -422,7 +430,7 @@ describe("snapshot-store — corrupt lineage handling", () => {
     await withTempHome(async (home) => {
       const store = await loadHashStore();
       put(store, "/p.ts", "x\ny\n", ["AAAA", "BBBB"]);
-      await corruptAnchors(home, "/p.ts", ["ZZ", "ZZZZ"]);
+      await corruptAnchors(home, "/p.ts", ["ZZ!!", "ZZZZ"]);
 
       expect(getSnapshot(store, "/p.ts", "x\ny\n", "keep")).toBeUndefined();
       expect(snapshotCount(home, "/p.ts")).toBe(1);
@@ -434,10 +442,10 @@ describe("snapshot-store — corrupt lineage handling", () => {
       const store = await loadHashStore();
       put(store, "/p.ts", "x\ny\n", ["AAAA", "BBBB"]);
       const db = openRaw(home);
-      db.prepare(
-        "DELETE FROM line_lineage WHERE snapshot_id IN " +
-          "(SELECT snapshot_id FROM file_snapshots WHERE path = ?) AND line_number = 2",
-      ).run("/p.ts");
+      db.prepare("UPDATE file_snapshots SET lineage = ? WHERE path = ?").run(
+        fixtureLineageFromAnchors(["AAAA"]),
+        "/p.ts",
+      );
       db.close();
 
       expect(getSnapshot(store, "/p.ts", "x\ny\n")).toBeUndefined();
@@ -455,14 +463,17 @@ describe("snapshot-store — pruneMissing", () => {
       expect(getSnapshot(store, "/gone.ts", "old\n")).toBeUndefined();
 
       const db = openRaw(home);
-      const lineage = db
-        .prepare(
-          "SELECT COUNT(*) AS n FROM line_lineage WHERE snapshot_id IN " +
-            "(SELECT snapshot_id FROM file_snapshots WHERE path = ?)",
-        )
+      const remaining = db
+        .prepare("SELECT COUNT(*) AS n FROM file_snapshots WHERE path = ?")
         .get("/gone.ts") as { n: number };
+      const legacy = db
+        .prepare(
+          "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'line_lineage'",
+        )
+        .get() as { n: number };
       db.close();
-      expect(lineage.n).toBe(0);
+      expect(remaining.n).toBe(0);
+      expect(legacy.n).toBe(0);
     });
   });
 

@@ -15,11 +15,13 @@ import {
   terminatorKindsUsed,
 } from "../eol-config.js";
 import type { HashStore } from "../hash-store.js";
+import { LineTable } from "../hashline/line-table.js";
 import type { ResolvedRange, ServedRow } from "../served-session/serve-render.js";
-import { getSnapshot, lineIdsByLine, snapshotHashFor } from "../snapshot-store";
+import { getSnapshot, lineIdsByLine } from "../snapshot-store";
 import type { SpanMode } from "../span-mode-config.js";
 import { splitLines } from "../utils.js";
 import type { MutateLoopState } from "./mutate-loop.js";
+import type { TurnFileState } from "./turn-state.js";
 import type { ForeignCutRecord, ProcessedEditFile } from "./types.js";
 
 export interface FinalizeInput {
@@ -38,6 +40,7 @@ export interface FinalizeInput {
   store: HashStore;
   foreignCuts: ForeignCutRecord[];
   spanMode: SpanMode;
+  turn?: TurnFileState;
 }
 
 export async function finalizeMutation(input: FinalizeInput): Promise<ProcessedEditFile> {
@@ -57,6 +60,7 @@ export async function finalizeMutation(input: FinalizeInput): Promise<ProcessedE
     store,
     foreignCuts,
     spanMode,
+    turn,
   } = input;
 
   const changed = changedTerminatorCount(endingCounts, effectiveEnding.value);
@@ -71,13 +75,20 @@ export async function finalizeMutation(input: FinalizeInput): Promise<ProcessedE
 
   let currentIds: (number | null)[] = state.lineIds;
   const result = state.content;
+  const baseTable = state.lineTable ?? LineTable.fromContent(result, state.hashes, state.lineIds);
   let resultHashes = state.hashes;
   if (state.appliedCount > 0 && state.lastApplied) {
     // Ref: docs/spec/content-addressed-line-identity-mvcc.md — the mutate loop already derived the anchors finalize commits, including the rare removed-hash probe-hint variant, so no second full-file pass runs here (#406).
     resultHashes = state.lastApplied.resultHashes;
     // Ref: docs/spec/content-addressed-line-identity-mvcc.md — the snapshot committed for this exact content is the identity every read serves, so it outranks an anchor a tombstone just forced away from.
     // Ref: docs/spec/content-addressed-line-identity-mvcc.md — a preview reads the same identity but never cleans up: the corrupt-row policy is "keep", so an unpersisted turn cannot delete a row it never owned.
-    const committed = getSnapshot(store, absolutePath, result, isPreview ? "keep" : "delete");
+    const committed = getSnapshot(
+      store,
+      absolutePath,
+      result,
+      isPreview ? "keep" : "delete",
+      baseTable.snapshotHash(),
+    );
     if (committed !== undefined && committed.length === resultHashes.length) {
       resultHashes = committed;
       // Ref: docs/spec/content-addressed-line-identity-mvcc.md — the identity names the ADOPTED snapshot, not the working buffer's spliced ids, because downstream leases and undo claims read `line_id` against the committed rows; `lineIdsByLine` reads that snapshot's identity rows directly.
@@ -89,16 +100,20 @@ export async function finalizeMutation(input: FinalizeInput): Promise<ProcessedE
   let driftNotice: string | undefined;
   let driftServedRows: ServedRow[] = [];
   if (!isPreview && state.union.startLine !== Infinity) {
-    const resultLines = splitLines(result);
+    const resultLines = baseTable.lines;
     try {
       const drift = await scanDrift({
         sessionKey,
         served,
         resultHashes,
         resultLines,
-        contentHash: snapshotHashFor(result),
+        contentHash: baseTable.snapshotHash(),
         intervals: state.editedIntervals,
         path: absolutePath,
+        ...(turn !== undefined ? { servedCanonDigests: turn.canonDigests } : {}),
+        ...(turn !== undefined ? { servedEvidence: turn.servedEvidence } : {}),
+        // Ref: https://github.com/Rianico/pi-better-edit/issues/422 — lazy provider: a clean edit with no missing served row never pays the canon pass.
+        resultCanonHashes: () => baseTable.canonHashes(),
       });
       if (drift !== undefined) {
         driftNotice = drift.text;
@@ -109,12 +124,17 @@ export async function finalizeMutation(input: FinalizeInput): Promise<ProcessedE
     }
   }
 
+  // Ref: https://github.com/Rianico/pi-better-edit/issues/422 — constructed after the drift scan so a lazy canon pass cached on `baseTable` is shared with the snapshot materialization copy instead of running twice.
+  const resultTable = baseTable.withIdentity(resultHashes, resultLineIds);
+
   const unionRange: ResolvedRange = {
     startLine: state.union.startLine === Infinity ? 1 : state.union.startLine,
     endLine: state.union.endLine === -Infinity ? 1 : state.union.endLine,
     startHash: state.union.startHash,
     endHash: state.union.endHash,
-    delta: splitLines(result).length - splitLines(originalNormalized).length,
+    delta:
+      baseTable.lines.length -
+      (turn !== undefined ? turn.originalLineCount : splitLines(originalNormalized).length),
   };
 
   return {
@@ -142,6 +162,7 @@ export async function finalizeMutation(input: FinalizeInput): Promise<ProcessedE
     editedIntervals: state.editedIntervals,
     literalDeclarations: state.literalDeclarations,
     foreignCuts,
+    resultLineTable: resultTable,
     ...(spanMode === "hint" ? { served } : {}),
   };
 }

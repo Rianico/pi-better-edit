@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { loadHashStore } from "../../src/hash-store.js";
 import { ALPHA } from "../../src/hashline/alphabet.js";
+import { LineTable } from "../../src/hashline/line-table.js";
 import {
   canonicalAnchorPath,
   fileBaseIndex,
@@ -384,6 +385,66 @@ describe("finalize stage (CAND-15)", () => {
       expect(plan.resultHashes).toBe(workingHashes);
       expect(plan.resultLineIds).toEqual([7, 8]);
       expect(plan.noopCount).toBe(1);
+    });
+  });
+
+  it("passes a lazy canon-digest provider to the drift scan and shares a computed cache with the result table", async () => {
+    await withTempDir("finalize-lazy-canon-", async (cwd) => {
+      const store = await loadHashStore();
+      vi.mocked(scanDrift).mockClear();
+      const table = LineTable.fromContent(RESULT, ["mm11", "mm22"], [null, null]);
+      const canonSpy = vi.spyOn(table, "canonHashes");
+      const state = loopState({
+        hashes: ["mm11", "mm22"],
+        lineIds: [null, null],
+        appliedCount: 1,
+        lastApplied: {
+          content: RESULT,
+          hashes: ["mm11", "mm22"],
+          removedHashes: new Set(),
+          resultHashes: ["mm11", "mm22"],
+        },
+        lineTable: table,
+        union: { startLine: 1, endLine: 1, startHash: "mm11", endHash: "mm11" },
+        editedIntervals: [EDITED_RANGE],
+      });
+
+      await finalizeMutation(finalizeInput(state, store, cwd));
+      const firstInput = vi.mocked(scanDrift).mock.calls.at(-1)?.[0];
+      expect(typeof firstInput?.resultCanonHashes).toBe("function");
+      expect(canonSpy).not.toHaveBeenCalled();
+
+      let produced: Uint32Array | undefined;
+      const secondTable = LineTable.fromContent(RESULT, ["mm11", "mm22"], [null, null]);
+      const secondSpy = vi.spyOn(secondTable, "canonHashes");
+      vi.mocked(scanDrift).mockImplementationOnce(async (input) => {
+        const source = input.resultCanonHashes;
+        if (typeof source === "function") produced = source();
+        return undefined;
+      });
+      const plan = await finalizeMutation(
+        finalizeInput(
+          loopState({
+            hashes: ["mm11", "mm22"],
+            lineIds: [null, null],
+            appliedCount: 1,
+            lastApplied: {
+              content: RESULT,
+              hashes: ["mm11", "mm22"],
+              removedHashes: new Set(),
+              resultHashes: ["mm11", "mm22"],
+            },
+            lineTable: secondTable,
+            union: { startLine: 1, endLine: 1, startHash: "mm11", endHash: "mm11" },
+            editedIntervals: [EDITED_RANGE],
+          }),
+          store,
+          cwd,
+        ),
+      );
+      expect(secondSpy).toHaveBeenCalledTimes(1);
+      expect(plan.resultLineTable?.canonHashes()).toBe(produced);
+      expect(secondSpy).toHaveBeenCalledTimes(1);
     });
   });
 

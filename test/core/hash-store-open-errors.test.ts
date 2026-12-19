@@ -41,10 +41,21 @@ vi.mock("node:sqlite", () => ({
         return { get: () => ({ quick_check: "ok" }) };
       }
       if (sql.includes("RETURNING")) {
+        const busyCheck = (): void => {
+          state.runCalls++;
+          if (state.busyOnce) {
+            const err = state.busyOnce;
+            if (!state.persistentBusy) state.busyOnce = null;
+            throw err;
+          }
+        };
         return {
-          get: () => ({ start_id: 1, snapshot_id: 1 }),
+          get: () => {
+            busyCheck();
+            return { start_id: 1, snapshot_id: 1 };
+          },
           all: () => [],
-          run: () => undefined,
+          run: () => busyCheck(),
         };
       }
       return {
@@ -142,7 +153,7 @@ describe("hash store open error handling", () => {
         path: "/p.ts",
         snapshotHash: "checksum",
         lineCount: 1,
-        hashes: ["AAA"],
+        hashes: ["AAAA"],
         content: "x\n",
       });
     }).not.toThrow();
@@ -162,7 +173,7 @@ describe("hash store open error handling", () => {
         path: "/p.ts",
         snapshotHash: "checksum",
         lineCount: 1,
-        hashes: ["AAA"],
+        hashes: ["AAAA"],
         content: "x\n",
       });
     }).toThrow(/locked/);

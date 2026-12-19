@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { computeDrift, driftEpisodeKey } from "../../src/drift";
-import { canonDigest } from "../../src/hashline/hash-identity.js";
+import { canonDigest, canonDigestU32 } from "../../src/hashline/hash-identity.js";
 
 describe("computeDrift", () => {
   it("returns undefined when nothing drifted outside the range", () => {
@@ -440,6 +440,182 @@ describe("drift-notice episode identity (CAND-9, ADR-0023)", () => {
     });
     expect(second).toBeDefined();
     expect(second!.allAlreadyReported).toBe(true);
+  });
+});
+
+describe("computeDrift — lazy served-aware drift planner (#422)", () => {
+  function countingArray<T>(items: T[]): { array: T[]; reads: () => number } {
+    let reads = 0;
+    const array = new Proxy(items, {
+      get(target, prop, receiver) {
+        if (typeof prop === "string" && /^(0|[1-9]\d*)$/.test(prop)) reads++;
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    return { array, reads: () => reads };
+  }
+
+  function deferredCanon(lines: string[]): {
+    calls: () => number;
+    provider: () => Uint32Array;
+  } {
+    let calls = 0;
+    const hashes = Uint32Array.from(lines, (line) => canonDigestU32(line));
+    return {
+      calls: () => calls,
+      provider: () => {
+        calls++;
+        return hashes;
+      },
+    };
+  }
+
+  it("performs no whole-file result scan or canon pass when every served row is inside the edited range", () => {
+    const served: (string | null)[] = Array.from({ length: 5000 }, () => null);
+    served[2499] = "hSrv";
+    const resultHashes = countingArray(Array.from({ length: 5000 }, (_, i) => `r${i}`));
+    const resultLines = countingArray(Array.from({ length: 5000 }, (_, i) => `line ${i}`));
+    const servedCanonDigests: (string | null)[] = Array.from(
+      { length: 5000 },
+      () => null as string | null,
+    );
+    servedCanonDigests[2499] = canonDigest("line 2499");
+    const canon = deferredCanon(["line 2499"]);
+
+    const result = computeDrift({
+      served,
+      resultHashes: resultHashes.array,
+      resultLines: resultLines.array,
+      servedCanonDigests,
+      resultCanonHashes: canon.provider,
+      range: {
+        startLine: 2500,
+        endLine: 2500,
+        startHash: "hSrv",
+        endHash: "hSrv",
+        delta: 0,
+      },
+      reported: new Set(),
+    });
+
+    expect(result).toBeUndefined();
+    expect(canon.calls()).toBe(0);
+    expect(resultHashes.reads()).toBe(0);
+    expect(resultLines.reads()).toBe(0);
+  });
+
+  it("keeps the rotated-survivor canon pass lazy when served rows outside the range all survive", () => {
+    const served: (string | null)[] = [null, "hEdit", null, "hKeep"];
+    const resultHashes = countingArray(["r0", "r1", "r2", "hKeep"]);
+    const resultLines = countingArray(["L0", "L1", "L2", "L3"]);
+    const canon = deferredCanon(["L0", "L1", "L2", "L3"]);
+
+    const result = computeDrift({
+      served,
+      resultHashes: resultHashes.array,
+      resultLines: resultLines.array,
+      servedCanonDigests: [null, canonDigest("L1"), null, canonDigest("L3")],
+      resultCanonHashes: canon.provider,
+      range: {
+        startLine: 2,
+        endLine: 2,
+        startHash: "hEdit",
+        endHash: "hEdit",
+        delta: 0,
+      },
+      reported: new Set(),
+    });
+
+    expect(result).toBeUndefined();
+    expect(canon.calls()).toBe(0);
+    expect(resultLines.reads()).toBe(0);
+  });
+
+  it("builds rotated-survivor indexing once on the first missing row and preserves duplicate-canon consumption", () => {
+    const served = ["hKeep", "hMissA", "hMissB"];
+    const servedCanonDigests = [canonDigest("keep"), canonDigest("dup"), canonDigest("dup")];
+    const resultHashes = ["hKeep", "r1", "r2"];
+    const resultLines = ["keep", "dup", "other"];
+    const range = {
+      startLine: 1,
+      endLine: 1,
+      startHash: "hKeep",
+      endHash: "hKeep",
+      delta: 0,
+    };
+    const canon = deferredCanon(resultLines);
+
+    const eager = computeDrift({
+      served,
+      servedCanonDigests,
+      resultHashes,
+      resultLines,
+      resultCanonHashes: Uint32Array.from(resultLines, (line) => canonDigestU32(line)),
+      range,
+      reported: new Set(),
+    });
+    const lazy = computeDrift({
+      served,
+      servedCanonDigests,
+      resultHashes,
+      resultLines,
+      resultCanonHashes: canon.provider,
+      range,
+      reported: new Set(),
+    });
+    const fallback = computeDrift({
+      served,
+      servedCanonDigests,
+      resultHashes,
+      resultLines,
+      range,
+      reported: new Set(),
+    });
+
+    expect(lazy).toEqual(eager);
+    expect(fallback).toEqual(eager);
+    expect(canon.calls()).toBe(1);
+    expect(lazy!.total).toBe(1);
+    expect(lazy!.rows).toEqual([
+      { position: 0, hash: "hKeep", content: "keep", drifted: false },
+      { position: 1, hash: "r1", content: "dup", drifted: true },
+      { position: 2, hash: "r2", content: "other", drifted: false },
+    ]);
+  });
+
+  it("handles a dense served mirror through the served-shaped lookup without a canon pass", () => {
+    const served = Array.from({ length: 24 }, (_, i) => `h${i}`);
+    const resultHashes = ["X0", ...served.slice(1)];
+    const resultLines = ["X0line", ...served.slice(1).map((_, i) => `L${i + 1}`)];
+    const canon = deferredCanon(resultLines);
+    const servedCanonDigests: (string | null)[] = Array.from(
+      { length: 24 },
+      () => null as string | null,
+    );
+
+    const result = computeDrift({
+      served,
+      resultHashes,
+      resultLines,
+      servedCanonDigests,
+      resultCanonHashes: canon.provider,
+      range: {
+        startLine: 3,
+        endLine: 3,
+        startHash: "h2",
+        endHash: "h2",
+        delta: 0,
+      },
+      reported: new Set(),
+    });
+
+    expect(result).toBeDefined();
+    expect(result!.total).toBe(1);
+    expect(result!.rows).toEqual([
+      { position: 0, hash: "X0", content: "X0line", drifted: true },
+      { position: 1, hash: "h1", content: "L1", drifted: false },
+    ]);
+    expect(canon.calls()).toBe(0);
   });
 });
 

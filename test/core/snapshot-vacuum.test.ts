@@ -23,6 +23,7 @@ import {
 } from "../../src/snapshot-store";
 import { initHasher } from "../../src/hashline/hasher";
 import { getWritableTempRoot } from "../support/fixtures";
+import { fixtureLineageFromAnchors } from "../support/lineage-fixture";
 
 beforeAll(async () => {
   await initHasher();
@@ -42,7 +43,23 @@ async function withTempHome(run: (home: string) => Promise<void>): Promise<void>
   }
 }
 
-/** One committed version of `path` plus one lineage row, so cascades are observable. */
+const validBlobCache = new Map<number, Uint8Array>();
+
+function validLineageBlob(lineCount: number): Uint8Array {
+  let blob = validBlobCache.get(lineCount);
+  if (blob === undefined) {
+    blob = new Uint8Array(lineCount * VACUUM_LINEAGE_BYTES_PER_LINE);
+    for (let offset = 12; offset < blob.byteLength; offset += VACUUM_LINEAGE_BYTES_PER_LINE) {
+      blob[offset] = 0x41;
+      blob[offset + 1] = 0x41;
+      blob[offset + 2] = 0x41;
+      blob[offset + 3] = 0x41;
+    }
+    validBlobCache.set(lineCount, blob);
+  }
+  return blob;
+}
+
 function seedVersion(
   db: DatabaseSync,
   path: string,
@@ -50,17 +67,13 @@ function seedVersion(
   lineCount: number,
   createdAt: number,
 ): number {
-  const row = db
+  const result = db
     .prepare(
-      "INSERT INTO file_snapshots (path, snapshot_hash, line_count, created_at, committed, anchor_generation) " +
-        "VALUES (?, ?, ?, ?, 1, ?) RETURNING snapshot_id",
+      "INSERT INTO file_snapshots (path, snapshot_hash, line_count, created_at, committed, anchor_generation, lineage) " +
+        "VALUES (?, ?, ?, ?, 1, ?, ?)",
     )
-    .get(path, hash, lineCount, createdAt, ANCHOR_GENERATION) as { snapshot_id: number };
-  db.prepare(
-    "INSERT INTO line_lineage (snapshot_id, line_number, line_id, canon_hash, anchor) " +
-      "VALUES (?, 1, ?, ?, ?)",
-  ).run(row.snapshot_id, row.snapshot_id * 1000, `canon-${hash}`, `anchor-${hash}`);
-  return row.snapshot_id;
+    .run(path, hash, lineCount, createdAt, ANCHOR_GENERATION, validLineageBlob(lineCount));
+  return Number(result.lastInsertRowid);
 }
 
 function seedLease(
@@ -130,19 +143,12 @@ function seedAnchoredSnapshot(
         "VALUES (?, ?, ?, ?, 1, ?) RETURNING snapshot_id",
     )
     .get(path, hash, anchors.length, createdAt, ANCHOR_GENERATION) as { snapshot_id: number };
-  const insert = db.prepare(
-    "INSERT INTO line_lineage (snapshot_id, line_number, line_id, canon_hash, anchor) " +
-      "VALUES (?, ?, ?, ?, ?)",
+  db.prepare("UPDATE file_snapshots SET lineage = ? WHERE snapshot_id = ?").run(
+    fixtureLineageFromAnchors(anchors, {
+      lineIds: anchors.map((_, index) => row.snapshot_id * 1000 + index),
+    }),
+    row.snapshot_id,
   );
-  anchors.forEach((anchor, index) => {
-    insert.run(
-      row.snapshot_id,
-      index + 1,
-      row.snapshot_id * 1000 + index,
-      `canon-${anchor}`,
-      anchor,
-    );
-  });
   return row.snapshot_id;
 }
 
@@ -169,22 +175,28 @@ function snapshotCount(db: DatabaseSync, path: string): number {
 }
 
 function lineageRows(db: DatabaseSync): number {
-  return (db.prepare("SELECT COUNT(*) AS n FROM line_lineage").get() as { n: number }).n;
+  return (
+    db.prepare("SELECT COUNT(*) AS n FROM file_snapshots WHERE length(lineage) > 0").get() as {
+      n: number;
+    }
+  ).n;
 }
 
 function totalBytes(db: DatabaseSync): number {
   const row = db
-    .prepare("SELECT COALESCE(SUM(line_count), 0) AS n FROM file_snapshots WHERE committed = 1")
+    .prepare(
+      "SELECT COALESCE(SUM(length(lineage)), 0) AS n FROM file_snapshots WHERE committed = 1",
+    )
     .get() as { n: number };
-  return row.n * VACUUM_LINEAGE_BYTES_PER_LINE;
+  return row.n;
 }
 
 /**
- * Priced at the per-line figure `VACUUM_LINEAGE_BYTES_PER_LINE` charges: 220_000 lines x 52 bytes = 11.44 MB per
- * version, so 6 versions (68.64 MB) overflow the 50 MB hard budget and evicting the 2 oldest lands at 45.76 MB.
+ * Priced at the per-line figure `VACUUM_LINEAGE_BYTES_PER_LINE` charges: 720_000 lines x 16 bytes = 11.52 MB per
+ * version, so 6 versions (69.12 MB) overflow the 50 MB hard budget and evicting the 2 oldest lands at 46.08 MB.
  * One path still clears the 10 MB per-path budget, keeping the floor-of-2 case reachable.
  */
-const BIG_LINES = 220_000;
+const BIG_LINES = 720_000;
 const BIG_FILES = 6;
 
 function seedBigStore(db: DatabaseSync): void {
@@ -210,7 +222,7 @@ describe("global LRU vacuum (spec §3.6.1)", () => {
     });
   });
 
-  it("evicts the evicted snapshot's line_lineage with it", async () => {
+  it("evicts the evicted snapshot's embedded lineage with it", async () => {
     await withTempHome(async () => {
       const store = await loadHashStore();
       const db = store.db;
@@ -525,6 +537,59 @@ describe("global LRU vacuum (spec §3.6.1)", () => {
       expect(versions(reopened.db)).toHaveLength(4);
     });
   });
+
+  it("prices by actual packed BLOB bytes, not declared line_count", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      const tamperedBytes = 15 * 1024 * 1024;
+      for (let index = 0; index < 4; index++) {
+        db.prepare(
+          "INSERT INTO file_snapshots (path, snapshot_hash, line_count, created_at, committed, anchor_generation, lineage) " +
+            "VALUES (?, ?, 1, ?, 1, ?, zeroblob(?))",
+        ).run(
+          `/tampered${index}.ts`,
+          `tampered-${index}`,
+          1000 * (index + 1),
+          ANCHOR_GENERATION,
+          tamperedBytes,
+        );
+      }
+      expect(totalBytes(db)).toBe(4 * tamperedBytes);
+      expect(totalBytes(db)).toBeGreaterThan(VACUUM_GLOBAL_BUDGET_BYTES);
+
+      const result = vacuumSnapshots(db);
+
+      expect(result.evicted).toBe(1);
+      expect(versions(db).map((v) => v.snapshot_hash)).toEqual([
+        "tampered-1",
+        "tampered-2",
+        "tampered-3",
+      ]);
+      expect(result.totalBytes).toBe(3 * tamperedBytes);
+      expect(result.totalBytes).toBeLessThanOrEqual(VACUUM_GLOBAL_BUDGET_BYTES);
+    });
+  });
+
+  it("does not evict snapshots whose declared line_count is huge but actual blobs are tiny", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      for (let index = 0; index < 6; index++) {
+        db.prepare(
+          "INSERT INTO file_snapshots (path, snapshot_hash, line_count, created_at, committed, anchor_generation, lineage) " +
+            "VALUES (?, ?, 1000000, ?, 1, ?, zeroblob(16))",
+        ).run(`/tiny${index}.ts`, `tiny-${index}`, 1000 * (index + 1), ANCHOR_GENERATION);
+      }
+      expect(totalBytes(db)).toBe(96);
+
+      const result = vacuumSnapshots(db);
+
+      expect(result.evicted).toBe(0);
+      expect(versions(db)).toHaveLength(6);
+      expect(result.totalBytes).toBe(96);
+    });
+  });
 });
 
 describe("retention is owed only by a fresh commit", () => {
@@ -563,14 +628,15 @@ describe("retention is owed only by a fresh commit", () => {
           descriptor: {
             path: "/p6.ts",
             snapshotHash: "hash-6",
-            lineCount: BIG_LINES,
-            hashes: [],
-            content: "",
+            lineCount: 1,
+            hashes: ["AAAA"],
+            content: "fresh\n",
           },
         },
       ]);
 
       expect(versions(db).map((v) => v.snapshot_hash)).toEqual([
+        "hash-2",
         "hash-3",
         "hash-4",
         "hash-5",

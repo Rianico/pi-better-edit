@@ -8,6 +8,13 @@
 
 * **contracts:** harden `edit`, `read`, and `undo_last_edit` schemas and admission: mark `edit[].range` internal, trim the `edit.mode` enum prose, bound `undo_last_edit.path`, reject whitespace-only `text_ref.file` and malformed normalized `span.file`, and fail `read` `mode: null` with `E_BAD_PAYLOAD`. (#438)
 
+### Performance Improvements
+
+* **store:** replace per-row snapshot lineage with one packed 16-byte-per-line BLOB per snapshot carrying uint32 line identity, canon digest, raw digest and the anchor spelling, plus a transactional idempotent legacy migration. Snapshot rows, line IDs, leases, undo pins, vacuum pricing and persisted JSON stay unchanged. (#441)
+* **edit:** share one repaired line table across a turn, copy untouched anchors and line IDs locally while splicing replacements, scope per-file served/canon/blocked/lease state to the turn, and lazily plan drift from served positions with bounded diff work. Anchor byte identity, duplicate-line identity, committed-snapshot adoption, preview/no-persist, drift notices and error contracts stay unchanged. (#441)
+* **store:** validate and bind packed lineage before stat adoption, validate once per adoption transaction, decode served line ranges in a single pass, avoid full active-id materialization and refresh an unchanged active lease set in place. Invalid or missing lineage heals through content-hash materialization. (#441)
+* **bench:** replace wall-time gates with deterministic retired-instruction and hardware-cycle counters from `proc_pid_rusage`, add baseline-relative fail-closed comparison and document the measurement procedure in `docs/reference/performance-measurement.md`. Wall time, CPU time and load average are diagnostic context only. (#441)
+
 
 ## [2.24.0] - 2026-12-19
 

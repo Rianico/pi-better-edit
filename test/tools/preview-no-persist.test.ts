@@ -4,9 +4,10 @@ import { DatabaseSync } from "node:sqlite";
 import { lineHashes } from "../../src/hashline/hash-identity.js";
 import { compPreview } from "../../src/edit";
 import { loadHashStore } from "../../src/hash-store";
-import { getSnapshot } from "../../src/snapshot-store";
+import { getSnapshot, snapshotHashFor } from "../../src/snapshot-store";
 import { hashStorePath } from "../../src/paths";
 import { withTempFile, setupIntegrationTest } from "../support/fixtures";
+import { updatePathHashLineage } from "../support/lineage-fixture";
 
 describe("compPreview no-persist guarantee", () => {
   it("does not persist hypothetical result to hash store", async () => {
@@ -105,14 +106,14 @@ describe("compPreview no-persist guarantee", () => {
       await readTool.execute("r1", { file: "sample.txt" }, undefined, undefined, ctx);
       const hashes = await lineHashes(content, absolutePath);
       const db = new DatabaseSync(hashStorePath(), { defensive: false } as any);
-      db.prepare(
-        "UPDATE line_lineage SET anchor = ? WHERE snapshot_id IN " +
-          "(SELECT snapshot_id FROM file_snapshots WHERE path = ?) AND line_number = ?",
-      ).run("ZZ", absolutePath, 1);
-      db.prepare(
-        "UPDATE line_lineage SET anchor = ? WHERE snapshot_id IN " +
-          "(SELECT snapshot_id FROM file_snapshots WHERE path = ?) AND line_number = ?",
-      ).run("ZZZZ", absolutePath, 2);
+      updatePathHashLineage(db, absolutePath, snapshotHashFor(content), (lines) =>
+        lines.map((line, index) => ({
+          lineId: line.lineId,
+          canonHash: line.canonHash,
+          rawHash: line.rawHash,
+          anchor: index === 0 ? "ZZ!!" : line.anchor,
+        })),
+      );
       db.close();
 
       const preview = await compPreview(
@@ -123,7 +124,7 @@ describe("compPreview no-persist guarantee", () => {
         cwd,
         ctx,
       );
-      expect(preview).toHaveProperty("diff");
+      expect(preview).toHaveProperty("error");
 
       const check = new DatabaseSync(hashStorePath(), {
         defensive: false,

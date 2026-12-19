@@ -7,6 +7,7 @@ import {
   extractHash,
   anchorRows,
 } from "../support/fixtures";
+import { snapshotLineageRowsByPathHash } from "../support/lineage-fixture";
 import { loadHashStore, type HashStore } from "../../src/hash-store";
 import { snapshotHashFor } from "../../src/snapshot-store";
 import { loadLeases, sessionKeyFor, type ServedLease } from "../../src/served-session/session";
@@ -21,14 +22,7 @@ function nextCounter(store: HashStore, path: string): number | undefined {
 }
 
 function lineageAnchors(store: HashStore, path: string, snapshotHash: string): string[] {
-  const rows = store.db
-    .prepare(
-      "SELECT ll.anchor AS anchor FROM line_lineage ll " +
-        "JOIN file_snapshots fs ON fs.snapshot_id = ll.snapshot_id " +
-        "WHERE fs.path = ? AND fs.snapshot_hash = ?",
-    )
-    .all(path, snapshotHash) as unknown as { anchor: string }[];
-  return rows.map((row) => row.anchor);
+  return snapshotLineageRowsByPathHash(store.db, path, snapshotHash).map((row) => row.anchor);
 }
 
 /**

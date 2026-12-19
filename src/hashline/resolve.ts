@@ -37,11 +37,11 @@ export interface LeaseSpanSource {
   rebasedLineOf(lineId: number): number | undefined;
   /**
    * Other files this session served one anchor for, excluding the file being edited.
-   * Backed by its own `served_leases` query on `(session_id, anchor)`; it runs
-   * on the failure path only, so the happy path pays nothing. A path-level
-   * clear deletes rows, so a previously served anchor then reads as holding
-   * no lease anywhere — re-reading is the correct recovery either way, so no
-   * special case is kept.
+   * The source lazily loads every anchor's homes for the session in one `served_leases`
+   * query and caches them for the turn; it runs on the failure path only, so the happy
+   * path pays nothing. A path-level clear deletes rows, so a previously served anchor
+   * then reads as holding no lease anywhere — re-reading is the correct recovery either
+   * way, so no special case is kept.
    */
   anchorHomes?(anchor: string): string[];
 
@@ -468,14 +468,10 @@ function warnUnicodeEsc(edit: HEdit, warnings: string[]): void {
 }
 
 export function swapReversedRanges(edit: HEdit, fileHashes: string[], warnings: string[]): HEdit {
-  const lineByHash = new Map<string, number>();
-  for (let i = 0; i < fileHashes.length; i++) {
-    lineByHash.set(fileHashes[i]!, i + 1);
-  }
   const [startRef, endRef] = edit.hash_bounds;
-  const startLine = lineByHash.get(startRef.hash);
-  const endLine = lineByHash.get(endRef.hash);
-  if (startLine === undefined || endLine === undefined || startLine <= endLine) {
+  const startIndex = fileHashes.lastIndexOf(startRef.hash);
+  const endIndex = fileHashes.lastIndexOf(endRef.hash);
+  if (startIndex < 0 || endIndex < 0 || startIndex <= endIndex) {
     return edit;
   }
   warnings.push(

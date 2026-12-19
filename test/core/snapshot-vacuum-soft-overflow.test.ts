@@ -78,17 +78,13 @@ function seedVersion(
   lineCount: number,
   createdAt: number,
 ): number {
-  const row = db
+  const result = db
     .prepare(
-      "INSERT INTO file_snapshots (path, snapshot_hash, line_count, created_at, committed) " +
-        "VALUES (?, ?, ?, ?, 1) RETURNING snapshot_id",
+      "INSERT INTO file_snapshots (path, snapshot_hash, line_count, created_at, committed, lineage) " +
+        "VALUES (?, ?, ?, ?, 1, zeroblob(?))",
     )
-    .get(path, hash, lineCount, createdAt) as { snapshot_id: number };
-  db.prepare(
-    "INSERT INTO line_lineage (snapshot_id, line_number, line_id, canon_hash, anchor) " +
-      "VALUES (?, 1, ?, ?, ?)",
-  ).run(row.snapshot_id, row.snapshot_id * 1000, `canon-${hash}`, `anc-${hash}`);
-  return row.snapshot_id;
+    .run(path, hash, lineCount, createdAt, lineCount * VACUUM_LINEAGE_BYTES_PER_LINE);
+  return Number(result.lastInsertRowid);
 }
 
 function seedLease(db: DatabaseSync, path: string, snapshotHash: string): void {
@@ -169,7 +165,7 @@ describe("vacuum soft-overflow diagnostic (spec §3.6.1)", () => {
     await withTempHome(async () => {
       const store = await loadHashStore();
       const db = store.db;
-      const bigLines = 300_000;
+      const bigLines = 720_000;
       for (let i = 0; i < 10; i++) {
         seedVersion(db, `/p${i}.ts`, `hash-${i}`, bigLines, 1000 * (i + 1));
         seedLease(db, `/p${i}.ts`, `hash-${i}`);
@@ -184,7 +180,7 @@ describe("vacuum soft-overflow diagnostic (spec §3.6.1)", () => {
           path: "/new.ts",
           snapshotHash: snapshotHashFor(content),
           lineCount: 1,
-          hashes: ["AAA"],
+          hashes: ["AAAA"],
           content,
         }),
       ).not.toThrow();
@@ -193,7 +189,7 @@ describe("vacuum soft-overflow diagnostic (spec §3.6.1)", () => {
           path: "/new2.ts",
           snapshotHash: snapshotHashFor("beta\n"),
           lineCount: 1,
-          hashes: ["AAB"],
+          hashes: ["AABB"],
           content: "beta\n",
         }),
       ).not.toThrow();
@@ -207,7 +203,7 @@ describe("vacuum soft-overflow diagnostic (spec §3.6.1)", () => {
         db.prepare("SELECT COUNT(*) AS n FROM file_snapshots").get() as { n: number }
       ).n;
       expect(pinnedAfter).toBeGreaterThanOrEqual(pinnedBefore);
-      expect(VACUUM_LINEAGE_BYTES_PER_LINE).toBe(52);
+      expect(VACUUM_LINEAGE_BYTES_PER_LINE).toBe(16);
     });
   });
 });

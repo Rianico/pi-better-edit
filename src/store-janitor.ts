@@ -18,7 +18,6 @@ import {
   EXPIRED_ACTIVE_LEASE_SQL,
   FOREIGN_GENERATION_LEASE_SQL,
   FOREIGN_GENERATION_SNAPSHOT_SQL,
-  ORPHAN_LINEAGE_SQL,
   healUnhealthyStore,
   isHealthy,
   loadHashStore,
@@ -140,7 +139,7 @@ function skipped(reason: "off" | "throttled" | "cold"): JanitorOutcome {
  * deleted twice, because nothing re-creates foreign-generation or expired rows during a run.
  */
 /** The only tables the janitor's batched deletes may name (#105 rider). */
-type JanitorTable = "file_snapshots" | "line_lineage" | "served_leases" | "file_undo";
+type JanitorTable = "file_snapshots" | "served_leases" | "file_undo";
 
 function deleteInBatches(
   db: DatabaseSync,
@@ -225,7 +224,6 @@ function collectGarbage(
       [],
       batchSize,
     );
-    const lineage = deleteInBatches(db, "line_lineage", ORPHAN_LINEAGE_SQL, [], batchSize);
     const dangling = deleteInBatches(db, "served_leases", DANGLING_LEASE_SQL, [], batchSize);
     // Ref: docs/.archive_adrs/0045-ttl-ends-lease-resolution.md
     const expiredActive = deleteInBatches(
@@ -251,7 +249,7 @@ function collectGarbage(
     );
     return {
       snapshots,
-      lineage,
+      lineage: 0,
       leases: leases + dangling,
       expiredLeases: expiredActive + expiredRetired,
       expiredUndo,

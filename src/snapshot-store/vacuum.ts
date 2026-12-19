@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { RESOLVABLE_LEASE_SQL } from "../hash-store.js";
+import { SNAPSHOT_LINEAGE_BYTES_PER_LINE } from "../snapshot-lineage.js";
 import { getCached, withBusyRetry } from "../store-kernel/index.js";
 import { SERVED_TTL_MS } from "../constants.js";
 import { reportDiagnostic } from "../diagnostics.js";
@@ -7,7 +8,8 @@ import { reportDiagnostic } from "../diagnostics.js";
 /**
  * The CAS store is a bounded cache: 50 MB globally, and
  * `min(10, max(2, floor(10 MB / snapshot_lineage_bytes)))` versions per path, where
- * `snapshot_lineage_bytes ≈ 52 × line_count`; eviction is global, oldest-`created_at` first.
+ * `snapshot_lineage_bytes` is the actual packed BLOB byte length (a NULL or zero-byte lineage falls back
+ * to the one-line minimum only as the retention denominator). Eviction is global, oldest-`created_at` first.
  * Identity wins over budget: a snapshot a live anchor can still resolve through — an active lease,
  * an undo restore target, or a lease retired inside the 1-hour grace — is PINNED. An all-pinned
  * candidate set defers instead: a soft overflow that lapses with the 7-day TTL, which
@@ -19,7 +21,7 @@ export const VACUUM_SOFT_OVERFLOW_BYTES = 100 * 1024 * 1024;
 export const VACUUM_PER_PATH_BUDGET_BYTES = 10 * 1024 * 1024;
 export const VACUUM_MAX_SNAPSHOTS_PER_PATH = 10;
 export const VACUUM_MIN_SNAPSHOTS_PER_PATH = 2;
-export const VACUUM_LINEAGE_BYTES_PER_LINE = 52;
+export const VACUUM_LINEAGE_BYTES_PER_LINE = SNAPSHOT_LINEAGE_BYTES_PER_LINE;
 export const VACUUM_RETIRED_PIN_MS = 60 * 60 * 1000;
 
 /** Bounds for one vacuum pass; the policy values are the module-level production constants. */
@@ -52,13 +54,13 @@ interface VacuumSnapshotRow {
   path: string;
   snapshot_hash: string;
   line_count: number;
+  lineage_bytes: number | null;
   created_at: number;
 }
 
 interface VacuumStmts {
   listSnapshots: () => VacuumSnapshotRow[];
   listPinned: (activeCutoff: number, graceCutoff: number) => { snapshot_id: number }[];
-  deleteLineage: (snapshotId: number) => void;
   deleteSnapshot: (snapshotId: number) => void;
 }
 
@@ -70,8 +72,8 @@ function vacuumStmts(db: DatabaseSync): VacuumStmts {
 
 function buildVacuumStmts(db: DatabaseSync): VacuumStmts {
   const listStmt = db.prepare(
-    "SELECT snapshot_id, path, snapshot_hash, line_count, created_at FROM file_snapshots " +
-      "WHERE committed = 1 ORDER BY created_at ASC, snapshot_id ASC",
+    "SELECT snapshot_id, path, snapshot_hash, line_count, length(lineage) AS lineage_bytes, created_at " +
+      "FROM file_snapshots WHERE committed = 1 ORDER BY created_at ASC, snapshot_id ASC",
   );
   const pinnedStmt = db.prepare(
     "SELECT DISTINCT fs.snapshot_id AS snapshot_id FROM file_snapshots fs " +
@@ -83,30 +85,39 @@ function buildVacuumStmts(db: DatabaseSync): VacuumStmts {
       "OR EXISTS (SELECT 1 FROM file_undo fu WHERE fu.path = fs.path " +
       "AND fu.snapshot_hash = fs.snapshot_hash))",
   );
-  const deleteLineageStmt = db.prepare("DELETE FROM line_lineage WHERE snapshot_id = ?");
   const deleteSnapshotStmt = db.prepare("DELETE FROM file_snapshots WHERE snapshot_id = ?");
   return {
     // SAFETY: node:sqlite returns the exact column list selected by `listStmt`; this cast names that projection.
     listSnapshots: () => listStmt.all() as unknown as VacuumSnapshotRow[],
     // SAFETY: `pinnedStmt` selects only `snapshot_id`; this cast names that projection.
     listPinned: (...params) => pinnedStmt.all(...params) as unknown as { snapshot_id: number }[],
-    deleteLineage: (snapshotId) => deleteLineageStmt.run(snapshotId),
     deleteSnapshot: (snapshotId) => deleteSnapshotStmt.run(snapshotId),
   };
 }
 
-function lineageBytes(row: VacuumSnapshotRow, perLine: number): number {
-  return perLine * Math.max(1, row.line_count);
+function lineageBytes(row: VacuumSnapshotRow): number {
+  const actual = Number(row.lineage_bytes ?? 0);
+  const declared = Number(row.line_count);
+  if (Number.isFinite(actual) && actual > 0 && Number.isFinite(declared) && declared >= 0) {
+    const expected = declared * SNAPSHOT_LINEAGE_BYTES_PER_LINE;
+    if (Number.isSafeInteger(expected) && expected !== actual) {
+      reportDiagnostic(
+        "snapshot-store",
+        `[snapshot-store] snapshot ${row.snapshot_id} lineage bytes ${actual} differ from line_count ${declared} * ${SNAPSHOT_LINEAGE_BYTES_PER_LINE}; pricing actual bytes`,
+      );
+    }
+  }
+  return Number.isFinite(actual) && actual > 0 ? actual : 0;
 }
 
 function perPathRetention(
-  newestLineCount: number,
+  newestLineageBytes: number,
   windowBudget: number,
   perLine: number,
   maxVersions: number,
   minVersions: number,
 ): number {
-  const snapshotLineageBytes = perLine * Math.max(1, newestLineCount);
+  const snapshotLineageBytes = Math.max(perLine, newestLineageBytes);
   const window = Math.floor(windowBudget / snapshotLineageBytes);
   return Math.min(maxVersions, Math.max(minVersions, window));
 }
@@ -136,25 +147,28 @@ export function vacuumSnapshots(db: DatabaseSync, options: VacuumOptions = {}): 
       .map((row) => row.snapshot_id),
   );
   for (const id of options.protectSnapshotIds ?? []) pinned.add(id);
-  const newestLineCount = new Map<string, number>();
+  const newestLineageBytes = new Map<string, number>();
   const pathCounts = new Map<string, number>();
+  const bytesBySnapshot = new Map<number, number>();
   let total = 0;
   for (const row of rows) {
-    newestLineCount.set(row.path, row.line_count);
+    const cost = lineageBytes(row);
+    bytesBySnapshot.set(row.snapshot_id, cost);
+    newestLineageBytes.set(row.path, cost);
     pathCounts.set(row.path, (pathCounts.get(row.path) ?? 0) + 1);
-    total += lineageBytes(row, VACUUM_LINEAGE_BYTES_PER_LINE);
+    total += cost;
   }
 
   const evict: number[] = [];
   let pinnedBytes = 0;
   for (const row of rows) {
-    const cost = lineageBytes(row, VACUUM_LINEAGE_BYTES_PER_LINE);
+    const cost = bytesBySnapshot.get(row.snapshot_id) ?? lineageBytes(row);
     if (pinned.has(row.snapshot_id)) {
       pinnedBytes += cost;
       continue;
     }
     const retention = perPathRetention(
-      newestLineCount.get(row.path) ?? row.line_count,
+      newestLineageBytes.get(row.path) ?? cost,
       VACUUM_PER_PATH_BUDGET_BYTES,
       VACUUM_LINEAGE_BYTES_PER_LINE,
       VACUUM_MAX_SNAPSHOTS_PER_PATH,
@@ -190,18 +204,12 @@ function deleteVacuumSnapshots(db: DatabaseSync, snapshotIds: number[]): void {
     // SAFETY: node:sqlite exposes `isTransaction` at runtime although DatabaseSync's public type omits it.
     const inTransaction = (db as unknown as { isTransaction?: boolean }).isTransaction === true;
     if (inTransaction) {
-      for (const id of snapshotIds) {
-        stmts.deleteLineage(id);
-        stmts.deleteSnapshot(id);
-      }
+      for (const id of snapshotIds) stmts.deleteSnapshot(id);
       return;
     }
     db.exec("BEGIN IMMEDIATE");
     try {
-      for (const id of snapshotIds) {
-        stmts.deleteLineage(id);
-        stmts.deleteSnapshot(id);
-      }
+      for (const id of snapshotIds) stmts.deleteSnapshot(id);
       db.exec("COMMIT");
     } catch (error) {
       try {

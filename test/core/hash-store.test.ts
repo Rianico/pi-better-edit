@@ -17,6 +17,7 @@ import { ANCHOR_GENERATION } from "../../src/hashline/hash-identity.js";
 import { initHasher } from "../../src/hashline/hasher";
 import { splitLines } from "../../src/utils";
 import { getWritableTempRoot } from "../support/fixtures";
+import { fixtureLineageBytes, fixtureLineageFromAnchors } from "../support/lineage-fixture";
 
 const SESSION = "fixture-session";
 
@@ -93,7 +94,7 @@ describe("hash-store — concurrency (issue #10)", () => {
       second.exec("BEGIN IMMEDIATE");
       second
         .prepare(
-          "INSERT INTO file_snapshots (path, snapshot_hash, line_count, created_at, committed, anchor_generation) VALUES (?, ?, ?, ?, 1, ?)",
+          "INSERT INTO file_snapshots (path, snapshot_hash, line_count, created_at, committed, anchor_generation, lineage) VALUES (?, ?, ?, ?, 1, ?, ?)",
         )
         .run(
           "/b.ts",
@@ -101,17 +102,8 @@ describe("hash-store — concurrency (issue #10)", () => {
           splitLines("beta\n").length,
           Date.now(),
           ANCHOR_GENERATION,
+          fixtureLineageBytes([{ lineId: 1, canonHash: "5", rawHash: "6", anchor: "BBCC" }]),
         );
-      const snapshotId = (
-        second.prepare("SELECT snapshot_id FROM file_snapshots WHERE path = ?").get("/b.ts") as {
-          snapshot_id: number;
-        }
-      ).snapshot_id;
-      second
-        .prepare(
-          "INSERT INTO line_lineage (snapshot_id, line_number, line_id, canon_hash, anchor) VALUES (?, ?, ?, ?, ?)",
-        )
-        .run(snapshotId, 1, 1, "canon-beta", "BBCC");
       second.prepare("INSERT INTO line_id_counters (path, next_id) VALUES (?, ?)").run("/b.ts", 2);
       second.exec("COMMIT");
       second.close();
@@ -144,7 +136,7 @@ describe("hash-store — incremental writes (issue #8)", () => {
     await withTempHome(async () => {
       const store = await loadHashStore();
       const bigContent = "x\n".repeat(2000);
-      const bigHashes = bigContent.split("\n").map((_, i) => i.toString(16).padStart(3, "0"));
+      const bigHashes = bigContent.split("\n").map((_, i) => i.toString(16).padStart(4, "0"));
       await put(store, "/big.ts", bigContent, bigHashes);
       const before = getSnapshot(store, "/big.ts", bigContent);
 
@@ -295,13 +287,13 @@ describe("hash-store — schema versioning", () => {
       for (const t of [
         "file_snapshots",
         "line_id_counters",
-        "line_lineage",
         "served_leases",
         "served_session_meta",
         "file_undo",
       ]) {
         expect(tables).toContain(t);
       }
+      expect(tables).not.toContain("line_lineage");
     });
   });
 
@@ -376,16 +368,15 @@ describe("hash-store — anchor_generation rename (issue #20)", () => {
       db.exec("ALTER TABLE file_snapshots RENAME COLUMN anchor_generation TO canon_version");
       db.exec("ALTER TABLE file_undo RENAME COLUMN anchor_generation TO canon_version");
       db.prepare(
-        "INSERT INTO file_snapshots (path, snapshot_hash, line_count, created_at, committed, canon_version) VALUES (?,?,?,?,1,?)",
-      ).run("/old.ts", "3:deadbeef", 1, Date.now(), 3);
-      const sid = (
-        db.prepare("SELECT snapshot_id FROM file_snapshots WHERE path = ?").get("/old.ts") as {
-          snapshot_id: number;
-        }
-      ).snapshot_id;
-      db.prepare(
-        "INSERT INTO line_lineage (snapshot_id, line_number, line_id, canon_hash, anchor) VALUES (?,?,?,?,?)",
-      ).run(sid, 1, 1, "canon-old", "ZZZZ");
+        "INSERT INTO file_snapshots (path, snapshot_hash, line_count, created_at, committed, canon_version, lineage) VALUES (?,?,?,?,1,?,?)",
+      ).run(
+        "/old.ts",
+        "3:deadbeef",
+        1,
+        Date.now(),
+        3,
+        fixtureLineageBytes([{ lineId: 1, canonHash: "11", rawHash: "12", anchor: "ZZZZ" }]),
+      );
       db.prepare(
         "INSERT INTO served_leases (session_id, file_path, anchor, line_id, canon_hash, served_snapshot_hash, served_line_number, updated_at, retired_at) VALUES (?,?,?,?,?,?,?,?,NULL)",
       ).run("s1", "/old.ts", "ZZZZ", 1, "canon-old", "3:deadbeef", 1, Date.now());
@@ -442,7 +433,6 @@ describe("hash-store — v7 CAS schema (issue #79)", () => {
   const V7_TABLES = [
     "file_snapshots",
     "line_id_counters",
-    "line_lineage",
     "served_leases",
     "served_session_meta",
     "file_undo",
@@ -480,13 +470,13 @@ describe("hash-store — v7 CAS schema (issue #79)", () => {
         for (const t of [
           "file_snapshots",
           "line_id_counters",
-          "line_lineage",
           "served_leases",
           "served_session_meta",
           "file_undo",
         ]) {
           expect(tables).toContain(t);
         }
+        expect(tables).not.toContain("line_lineage");
         expect(columnNames(db, "file_snapshots")).toEqual(
           expect.arrayContaining([
             "snapshot_id",
@@ -496,13 +486,11 @@ describe("hash-store — v7 CAS schema (issue #79)", () => {
             "created_at",
             "committed",
             "anchor_generation",
+            "lineage",
           ]),
         );
         expect(columnNames(db, "line_id_counters")).toEqual(
           expect.arrayContaining(["path", "next_id"]),
-        );
-        expect(columnNames(db, "line_lineage")).toEqual(
-          expect.arrayContaining(["snapshot_id", "line_number", "line_id", "canon_hash", "anchor"]),
         );
         expect(columnNames(db, "served_leases")).toEqual(
           expect.arrayContaining([
@@ -557,7 +545,7 @@ describe("hash-store — v7 CAS schema (issue #79)", () => {
         const indexes = indexNames(db);
         for (const idx of [
           "idx_snapshots_created",
-          "idx_lineage_snapshot_line_id",
+          "idx_snapshots_path_stat",
           "idx_leases_line",
           "idx_leases_line_num",
           "idx_leases_file_retired",
@@ -588,10 +576,6 @@ describe("hash-store — v7 CAS schema (issue #79)", () => {
     ).run();
     db.prepare("INSERT INTO line_id_counters (path, next_id) VALUES ('/a.ts', 42)").run();
     db.prepare(
-      "INSERT INTO line_lineage (snapshot_id, line_number, line_id, canon_hash, anchor) " +
-        "VALUES (1, 1, 42, 'canon42', 'abc|let x = 1;')",
-    ).run();
-    db.prepare(
       "INSERT INTO served_leases (session_id, file_path, anchor, line_id, canon_hash, " +
         "served_snapshot_hash, served_line_number, updated_at, retired_at) " +
         "VALUES ('s1', '/a.ts', 'abcc', 42, 'canon42', 'v1:aaaa', 1, 111, NULL)",
@@ -608,7 +592,6 @@ describe("hash-store — v7 CAS schema (issue #79)", () => {
   const V7_SELECT_ALL: Record<(typeof V7_TABLES)[number], string> = {
     file_snapshots: "SELECT * FROM file_snapshots ORDER BY rowid",
     line_id_counters: "SELECT * FROM line_id_counters ORDER BY rowid",
-    line_lineage: "SELECT * FROM line_lineage ORDER BY rowid",
     served_leases: "SELECT * FROM served_leases ORDER BY rowid",
     served_session_meta: "SELECT * FROM served_session_meta ORDER BY rowid",
     file_undo: "SELECT * FROM file_undo ORDER BY rowid",
@@ -662,7 +645,6 @@ describe("hash-store — v7 CAS schema (issue #79)", () => {
       expect(survivors).toEqual({
         ...seeded,
         file_snapshots: [],
-        line_lineage: [],
         served_leases: [],
       });
       expect(counter.next_id).toBe(42);
@@ -699,42 +681,37 @@ describe("hash-store — v7 CAS schema (issue #79)", () => {
       expect(survivors).toEqual({
         ...seeded,
         file_snapshots: [],
-        line_lineage: [],
         served_leases: [],
       });
     });
   });
 
-  it("enforces the line_lineage foreign key and cascades snapshot deletes", async () => {
+  it("stores snapshot lineage on the snapshot row and removes it with the snapshot", async () => {
     await withTempHome(async () => {
       const store = await loadHashStore();
-      expect(() =>
-        store.db
-          .prepare(
-            "INSERT INTO line_lineage (snapshot_id, line_number, line_id, canon_hash, anchor) " +
-              "VALUES (999, 1, 1, 'orphan', 'zzz|orphan')",
-          )
-          .run(),
-      ).toThrow(/FOREIGN KEY/i);
-
       store.db
         .prepare(
-          "INSERT INTO file_snapshots (snapshot_id, path, snapshot_hash, line_count, created_at) " +
-            "VALUES (7, '/x.ts', 'v1:xxxx', 1, 1)",
+          "INSERT INTO file_snapshots (snapshot_id, path, snapshot_hash, line_count, created_at, lineage) " +
+            "VALUES (7, '/x.ts', 'v1:xxxx', 1, 1, ?)",
         )
-        .run();
-      store.db
-        .prepare(
-          "INSERT INTO line_lineage (snapshot_id, line_number, line_id, canon_hash, anchor) " +
-            "VALUES (7, 1, 7, 'canon7', 'ddd|const x = 1;')",
-        )
-        .run();
+        .run(fixtureLineageFromAnchors(["DDDD"]));
+      expect(
+        (
+          store.db
+            .prepare(
+              "SELECT COUNT(*) AS n FROM file_snapshots WHERE snapshot_id = 7 AND length(lineage) = 16",
+            )
+            .get() as { n: number }
+        ).n,
+      ).toBe(1);
       store.db.prepare("DELETE FROM file_snapshots WHERE snapshot_id = 7").run();
-
-      const remaining = store.db
-        .prepare("SELECT COUNT(*) AS n FROM line_lineage WHERE snapshot_id = 7")
-        .get() as { n: number };
-      expect(remaining.n).toBe(0);
+      expect(
+        (
+          store.db
+            .prepare("SELECT COUNT(*) AS n FROM file_snapshots WHERE snapshot_id = 7")
+            .get() as { n: number }
+        ).n,
+      ).toBe(0);
     });
   });
 

@@ -10,10 +10,12 @@ import {
   assertMonotonicPairing,
   findStablePinBackbone,
   findUniquePins,
+  pairLineage,
   pairSnapshots,
   pairingScanBudget,
   type AnchorPin,
   type LineDescriptor,
+  type LineageLine,
 } from "../../src/hashline/patience-pairing";
 
 function descs(tokens: string[]): LineDescriptor[] {
@@ -355,6 +357,34 @@ describe("assertMonotonicPairing", () => {
  * makes is forced (the canon is unique in both snapshots), so the result must equal the
  * untrimmed engine's on every corpus. `trim: false` is the differential reference.
  */
+describe("pairLineage — numeric uint32 digests", () => {
+  it("pairs numeric canon/raw digests identically to string digests with ordinal carry", () => {
+    const prevStrings: LineageLine[] = [
+      { lineNumber: 1, canonHash: "10", rawHash: "100" },
+      { lineNumber: 2, canonHash: "20", rawHash: "200" },
+      { lineNumber: 3, canonHash: "20", rawHash: "200" },
+      { lineNumber: 4, canonHash: "30", rawHash: "300" },
+    ];
+    const currStrings: LineageLine[] = [
+      { lineNumber: 1, canonHash: "10", rawHash: "100" },
+      { lineNumber: 2, canonHash: "40", rawHash: "400" },
+      { lineNumber: 3, canonHash: "20", rawHash: "200" },
+      { lineNumber: 4, canonHash: "20", rawHash: "200" },
+      { lineNumber: 5, canonHash: "30", rawHash: "300" },
+    ];
+    const numeric = (lines: LineageLine[]): LineageLine[] =>
+      lines.map((line) => ({
+        lineNumber: line.lineNumber,
+        canonHash: Number(line.canonHash),
+        rawHash: Number(line.rawHash),
+      }));
+
+    const expected = asPairs(pairLineage(prevStrings, currStrings));
+    expect(expected).toHaveLength(4);
+    expect(asPairs(pairLineage(numeric(prevStrings), numeric(currStrings)))).toEqual(expected);
+  });
+});
+
 describe("pairSnapshots — unchanged boundary trim (issue #163)", () => {
   const uniqueRun = (count: number, prefix = "u"): string[] =>
     Array.from({ length: count }, (_, i) => `${prefix}${i}`);

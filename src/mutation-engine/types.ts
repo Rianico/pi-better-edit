@@ -11,6 +11,7 @@ import type { HashStore } from "../hash-store.js";
 import type { EditDetails, RMetrics } from "../edit-response.js";
 import type { DomainErrorCode, RangeCause } from "../domain-errors.js";
 import type { ServedRow } from "../domain-errors.js";
+import type { LineTable } from "../hashline/line-table.js";
 import type { HEdit } from "../hashline/resolve.js";
 
 /**
@@ -123,6 +124,8 @@ export interface ProcessedEditFile {
    * of an unserved removal. Absent means anchor rendering is unchanged.
    */
   served?: (string | null)[];
+  /** Immutable content version of `result`, shared with commit materialization. */
+  resultLineTable?: LineTable;
 }
 
 export interface MutationSuccess {

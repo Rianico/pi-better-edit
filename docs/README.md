@@ -10,7 +10,8 @@ Welcome to the internal engineering documentation for `pi-better-edit`.
 docs/
 ├── reference/       # Authoritative daily-driver references for developers and agents
 │   ├── error-and-warning-contract.md  # Closed registry of domain errors ([E_*]) & warnings ([W_*])
-│   └── benchmarks.md                  # Explicit Edit Benchmark data, methodology, and matrices
+│   ├── benchmarks.md                  # Explicit Edit Benchmark data, methodology, and matrices
+│   ├── performance-measurement.md     # Deterministic instruction/cycle measurement guide
 ├── spec/            # Formal architecture and component specifications
 │   ├── README.md                      # Specification roadmap and status catalog
 │   ├── content-addressed-line-identity-mvcc.md # Definitive MVCC v2 architecture specification
@@ -39,4 +40,5 @@ docs/
 4. **Reference Contracts**:
    - [`reference/error-and-warning-contract.md`](reference/error-and-warning-contract.md) for machine-actionable error diagnostics.
    - [`reference/benchmarks.md`](reference/benchmarks.md) for independent benchmark results and comparison matrices.
+   - [`reference/performance-measurement.md`](reference/performance-measurement.md) for the deterministic retired-instruction/cycle benchmark procedure and gates.
 5. **Empirical Research**: Explore [`articles/`](articles/) for whitespace formatter churn across languages and tokenizer stability analyses.

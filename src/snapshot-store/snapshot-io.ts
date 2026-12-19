@@ -13,18 +13,18 @@
 import type { HashStore } from "../hash-store.js";
 import { cacheKey, getSnapshot, latestLineageFor, upsertSnapshot } from "./index.js";
 
-/** One line of the newest committed lineage, as the checksum-miss alignment consumes it. */
+/** One line of the newest committed packed lineage, as the checksum-miss alignment consumes it. */
 export interface SnapshotLineageLine {
   lineNumber: number;
   lineId: number;
   anchor: string;
-  canonHash: string;
+  canonHash: number;
   /**
-   * `line_lineage.raw_hash` — xxh32 of the RAW line, the exact spelling this row was written for.
+   * `raw_hash` (uint32) — xxh32 of the RAW line, the exact spelling this row was written for.
    * Optional because legacy rows predate #344 and carry NULL: a missing digest is NO raw evidence, so a
    * consumer that needs one (the ordinal-carry gate) must fail closed rather than assume a match.
    */
-  rawHash?: string | undefined;
+  rawHash?: number | undefined;
 }
 
 export interface HashSnapshotUpsertOptions {
@@ -60,14 +60,25 @@ export interface HashSnapshotUpsertOptions {
    * mirror-without-lease become structurally unreachable on the post-write commit. Absent on
    * paths that write the mirror separately (the read path records serves through its own seam).
    */
-  servedMirror?: {
-    sessionKey: string;
-    rows: ReadonlyArray<{ position: number; hash: string | null }>;
-    /** Truncated-serve mirror shape: clamp to `lineCount`, clear from `clearFrom`. */
-    shape?: { lineCount: number; clearFrom?: number };
-    /** Anchors added to the legacy retired set in this transaction (undo's displaced cleanup). */
-    retireAnchors?: readonly string[];
-  };
+  servedMirror?:
+    | {
+        sessionKey: string;
+        rows: ReadonlyArray<{ position: number; hash: string | null }>;
+        denseHashes?: never;
+        /** Truncated-serve mirror shape: clamp to `lineCount`, clear from `clearFrom`. */
+        shape?: { lineCount: number; clearFrom?: number };
+        /** Anchors added to the legacy retired set in this transaction (undo's displaced cleanup). */
+        retireAnchors?: readonly string[];
+      }
+    | {
+        sessionKey: string;
+        denseHashes: readonly string[];
+        rows?: never;
+        /** Truncated-serve mirror shape: clamp to `lineCount`, clear from `clearFrom`. */
+        shape?: { lineCount: number; clearFrom?: number };
+        /** Anchors added to the legacy retired set in this transaction (undo's displaced cleanup). */
+        retireAnchors?: readonly string[];
+      };
   /**
    * The `stat(2)` identity the caller observed for this path when it materialized `content` (docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md):
    * stamped on the snapshot row in the same transaction, so the next read of the unchanged file adopts

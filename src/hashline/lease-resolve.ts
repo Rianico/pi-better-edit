@@ -25,6 +25,7 @@ import {
   UNVERIFIED_HEADLINE,
   verifyRebasedSpan,
   type FileSnapshotContext,
+  type ServedAnchorEvidence,
 } from "../served-session/serve-render.js";
 import type { SpanMode } from "../span-mode-config.js";
 
@@ -113,8 +114,9 @@ export function resolveLeasedEdit(args: {
   served: (string | null)[];
   source: LeaseSpanSource;
   spanMode?: SpanMode;
+  servedEvidence?: ServedAnchorEvidence;
 }): LeasedEditResolution {
-  const { edit, snapshot, served, source, spanMode } = args;
+  const { edit, snapshot, served, source, spanMode, servedEvidence } = args;
   const { fileHashes } = snapshot;
   const fromAnchor = edit.hash_bounds[0].hash;
   const toAnchor = edit.hash_bounds[1].hash;
@@ -180,8 +182,14 @@ export function resolveLeasedEdit(args: {
     toLine = healed;
   }
 
-  const fromServed = uniqueServedPosition(served, fromAnchor) ?? fromLease.servedLineNumber;
-  const toServed = uniqueServedPosition(served, toAnchor) ?? toLease.servedLineNumber;
+  const fromServed =
+    servedEvidence?.uniquePosition(fromAnchor) ??
+    uniqueServedPosition(served, fromAnchor) ??
+    fromLease.servedLineNumber;
+  const toServed =
+    servedEvidence?.uniquePosition(toAnchor) ??
+    uniqueServedPosition(served, toAnchor) ??
+    toLease.servedLineNumber;
   const servedStart = Math.min(fromServed, toServed);
   const servedEnd = Math.max(fromServed, toServed);
 

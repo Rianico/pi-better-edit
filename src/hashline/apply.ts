@@ -9,6 +9,7 @@ import {
   findNeverServedAnchorShapes,
   buildServedEditPrefixNote,
   LITERAL_BYPASS_NOTICE,
+  type ServedAnchorEvidence,
 } from "../served-session/serve-render.js";
 import { refusalTally } from "../served-session/refusal-tally.js";
 import {
@@ -22,13 +23,17 @@ import {
   type LeaseSpanSource,
 } from "./resolve.js";
 import { resolveLeasedEdit } from "./lease-resolve.js";
+import { applyLineSplices, type LineSpliceSpan, type LineTable } from "./line-table.js";
 
 type LIdx = {
   fileLines: string[];
-  lineStarts: number[];
+  lineStarts: readonly number[];
 };
 
-function buildIdx(content: string): LIdx {
+function buildIdx(content: string, table?: LineTable): LIdx {
+  if (table !== undefined) {
+    return { fileLines: table.lines as string[], lineStarts: table.lineStarts() };
+  }
   const fileLines = splitLines(content);
   const lineStarts: number[] = [];
   let offset = 0;
@@ -90,6 +95,8 @@ export interface ApplyVerificationContext {
    * leak one caller's refusals into another's (#132).
    */
   sessionKey?: string;
+  lineTable?: LineTable;
+  servedEvidence?: ServedAnchorEvidence;
   /** Applied warnings are suppressed in preview/dry-run plans. */
   isPreview?: boolean;
 }
@@ -224,7 +231,7 @@ function assembleLines(
   t1: number,
   t2: number,
   copied: string[],
-): string {
+): { content: string; lines: string[] } {
   const out: string[] = [];
   for (let i = 1; i <= fileLines.length; i++) {
     if (placement === "before" && i === t1) out.push(...copied);
@@ -237,7 +244,7 @@ function assembleLines(
     }
     if (placement === "after" && i === t2) out.push(...copied);
   }
-  return serializeLineList(content, fileLines, retired, out);
+  return { content: serializeLineList(content, fileLines, retired, out), lines: out };
 }
 
 /**
@@ -292,6 +299,7 @@ function resolveEdit(
   identity: LeaseSpanSource | undefined,
   spanMode: SpanMode | undefined,
   signal: AbortSignal | undefined,
+  servedEvidence: ServedAnchorEvidence | undefined,
 ): {
   resolved: RHEdit | undefined;
   mismatches: Parameters<typeof fmtMismatchWithServes>[0];
@@ -309,6 +317,7 @@ function resolveEdit(
       served,
       source: identity,
       ...(spanMode !== undefined ? { spanMode } : {}),
+      ...(servedEvidence !== undefined ? { servedEvidence } : {}),
     });
     return {
       resolved: leased.resolved,
@@ -327,6 +336,20 @@ function resolveEdit(
     reversed: byContent.reversed,
   };
 }
+/**
+ * Whether the resolved target span is already byte-for-byte the supplied replacement lines, so the
+ * source-edit path can omit the redundant target mutation span.
+ */
+function targetMatchesContent(resolved: RHEdit, fileLines: readonly string[]): boolean {
+  if (resolved.placement !== undefined) return false;
+  const t1 = resolved.hash_bounds[0].line;
+  const t2 = resolved.hash_bounds[1].line;
+  return (
+    t2 - t1 + 1 === resolved.content_lines.length &&
+    fileLines.slice(t1 - 1, t2).every((line, k) => line === resolved.content_lines[k])
+  );
+}
+
 export function applyEdit(
   content: string,
   edit: HEdit,
@@ -352,6 +375,10 @@ export function applyEdit(
   mutationSpans?: { startLine: number; endLine: number; inserted: number }[];
   /** Present for span-ref items: honest per-item line counts (invariant 8). */
   mutationStats?: { addedLines: number; removedLines: number };
+  /** The line-level splice the edit applied to the pre-item buffer. */
+  spliceSpans?: LineSpliceSpan[];
+  /** The resulting line array, assembled from the same splice without re-splitting the content. */
+  resultLines?: readonly string[];
 } {
   abortIf(signal);
 
@@ -364,11 +391,14 @@ export function applyEdit(
     spanMode,
     mode = "general",
     sessionKey,
+    lineTable,
+    servedEvidence,
   } = verification ?? {};
 
-  const lineIndex = buildIdx(content);
+  const lineIndex = buildIdx(content, lineTable);
   const fileHashes =
     precomputedHashes ??
+    lineTable?.anchors ??
     (filePath === undefined
       ? (() => {
           throw new DomainError("E_INTERNAL_INVARIANT", {
@@ -390,6 +420,7 @@ export function applyEdit(
     identity,
     spanMode,
     signal,
+    servedEvidence,
   );
   if (reversed) {
     warnings.push(formatWarning("W_REVERSED_ANCHORS", reversed));
@@ -437,6 +468,7 @@ export function applyEdit(
       identity,
       spanMode,
       signal,
+      servedEvidence,
     );
     if (source.reversed) {
       warnings.push(formatWarning("W_REVERSED_ANCHORS", source.reversed));
@@ -481,7 +513,7 @@ export function applyEdit(
     // Ref: docs/.archive_adrs/0009-bounded-hash-echo-guard.md
     const digests = canonDigests ?? [];
     const scan = { lines: resolved.content_lines, anchors: served, digests };
-    const hit = findServedHashEcho(scan.lines, scan.anchors, scan.digests, 1);
+    const hit = findServedHashEcho(scan.lines, scan.anchors, scan.digests, 1, servedEvidence);
     let servedCopy:
       | { k: number; hash: string; servedLine: number; offendingLine: string }
       | undefined;
@@ -527,6 +559,7 @@ export function applyEdit(
   let sourceRange: ResolvedRange | undefined;
   const targetRange = resolvedRange(resolved);
   let result: string;
+  let assembledLines: string[] | undefined;
   if (edit.source && resolvedSource) {
     const s1 = resolvedSource.hash_bounds[0].line;
     const s2 = resolvedSource.hash_bounds[1].line;
@@ -541,18 +574,14 @@ export function applyEdit(
         inserted: 0,
       });
     }
-    const targetSame =
-      resolved.placement === undefined &&
-      t2 - t1 + 1 === resolved.content_lines.length &&
-      lineIndex.fileLines.slice(t1 - 1, t2).every((line, k) => line === resolved.content_lines[k]);
-    if (!targetSame) {
+    if (!targetMatchesContent(resolved, lineIndex.fileLines)) {
       mutationSpans.push({
         startLine: targetRange.startLine,
         endLine: targetRange.endLine,
         inserted: resolved.content_lines.length,
       });
     }
-    result = assembleLines(
+    const assembled = assembleLines(
       content,
       lineIndex.fileLines,
       edit.source.retire ? { s1, s2 } : undefined,
@@ -561,6 +590,8 @@ export function applyEdit(
       t2,
       resolved.content_lines,
     );
+    result = assembled.content;
+    assembledLines = assembled.lines;
     abortIf(signal);
   } else {
     const spanResult = resToSpan(resolved, content, lineIndex);
@@ -602,12 +633,45 @@ export function applyEdit(
         removedLines: mutationSpans.reduce((n, span) => n + (span.endLine - span.startLine + 1), 0),
       }
     : undefined;
-  const changed = changedRange(content, result);
+  const spliceSpans: LineSpliceSpan[] = edit.source
+    ? (() => {
+        const spans: LineSpliceSpan[] = [];
+        if (sourceRange !== undefined) {
+          spans.push({
+            startLine: sourceRange.startLine,
+            endLine: sourceRange.endLine,
+            lines: [],
+          });
+        }
+        if (!targetMatchesContent(resolved, lineIndex.fileLines)) {
+          spans.push({
+            startLine: targetRange.startLine,
+            endLine: targetRange.endLine,
+            lines: resolved.content_lines,
+          });
+        }
+        return spans;
+      })()
+    : [
+        {
+          startLine: targetRange.startLine,
+          endLine: targetRange.endLine,
+          lines: resolved.content_lines,
+        },
+      ];
+  const resultLines = assembledLines ?? applyLineSplices(lineIndex.fileLines, spliceSpans);
+  const changed = changedRangeOfLines(content, result, lineIndex.fileLines, resultLines);
 
   let neverServedCount = 0;
   if (served) {
     const digests = canonDigests ?? [];
-    const mismatches = findServedPrefixMismatches(resolved.content_lines, served, digests, 1);
+    const mismatches = findServedPrefixMismatches(
+      resolved.content_lines,
+      served,
+      digests,
+      1,
+      servedEvidence,
+    );
     for (const mismatch of mismatches) {
       warnings.push(
         buildServedEditPrefixNote({
@@ -618,7 +682,12 @@ export function applyEdit(
       );
     }
   }
-  const neverServed = findNeverServedAnchorShapes(resolved.content_lines, served ?? [], 1);
+  const neverServed = findNeverServedAnchorShapes(
+    resolved.content_lines,
+    served ?? [],
+    1,
+    servedEvidence,
+  );
   if (neverServed.length > 0) {
     neverServedCount = neverServed.length;
   }
@@ -634,6 +703,8 @@ export function applyEdit(
     ...(sourceRange ? { sourceRange } : {}),
     ...(edit.source ? { mutationSpans } : {}),
     ...(mutationStats ? { mutationStats } : {}),
+    spliceSpans,
+    resultLines,
   };
 }
 
@@ -668,29 +739,22 @@ export function fmtRegion(hashes: readonly string[], lines: readonly string[]): 
   return lines.map((line, index) => `${hashes[index]}${HASH_SEP}${line}`).join("\n");
 }
 
-export function changedRange(
+function changedRangeOfLines(
   original: string,
   result: string,
+  originalLines: readonly string[],
+  resultLines: readonly string[],
 ): { firstChangedLine: number; lastChangedLine: number } | null {
   if (original === result) return null;
-
   if (original.length === 0) {
-    return {
-      firstChangedLine: 1,
-      lastChangedLine: splitLines(result).length,
-    };
+    return { firstChangedLine: 1, lastChangedLine: resultLines.length };
   }
-
-  const originalLines = splitLines(original);
-  const resultLines = splitLines(result);
-
   if (
     originalLines.length === resultLines.length &&
     originalLines.every((line, index) => line === resultLines[index])
   ) {
     return null;
   }
-
   const minLen = Math.min(originalLines.length, resultLines.length);
   let first = 0;
   while (first < minLen && originalLines[first] === resultLines[first]) {
@@ -710,4 +774,12 @@ export function changedRange(
     firstChangedLine: first + 1,
     lastChangedLine: Math.max(first, lastRes) + 1,
   };
+}
+
+export function changedRange(
+  original: string,
+  result: string,
+): { firstChangedLine: number; lastChangedLine: number } | null {
+  if (original === result) return null;
+  return changedRangeOfLines(original, result, splitLines(original), splitLines(result));
 }

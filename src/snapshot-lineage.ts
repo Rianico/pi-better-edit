@@ -1,0 +1,704 @@
+/**
+ * Packed snapshot lineage: one fixed-width 16-byte record per line — `line_id` (uint32 LE),
+ * `canon_hash` (uint32 LE), `raw_hash` (uint32 LE), and four ASCII anchor bytes. The high bit of
+ * the anchor's first byte records an absent legacy `raw_hash` (no raw evidence), keeping every
+ * record exactly 16 bytes. Once written, one snapshot's records are immutable. A read selects the
+ * snapshot's single packed BLOB and decodes only the requested line slice in JS; there is no SQL
+ * `substr` slice fetch.
+ */
+import type { DatabaseSync } from "node:sqlite";
+import { isAnchorCode, isAnchorSpelling } from "./hashline/alphabet.js";
+import { reportDiagnostic } from "./diagnostics.js";
+
+export const SNAPSHOT_LINEAGE_BYTES_PER_LINE = 16;
+
+const ANCHOR_OFFSET = 12;
+const NO_RAW_HASH_BIT = 0x80;
+const ANCHOR_MASK = 0x7f;
+
+interface SnapshotLineageLine {
+  lineId: number;
+  canonHash: number;
+  rawHash: number | null;
+  anchor: string;
+}
+
+export interface DecodedSnapshotLineageLine extends SnapshotLineageLine {
+  lineNumber: number;
+}
+
+const VALIDATED_SNAPSHOT_LINEAGE_BRAND: unique symbol = Symbol("validated-snapshot-lineage");
+
+/** A validated packed lineage bound to the snapshot row it was read from. */
+export interface ValidatedSnapshotLineage {
+  readonly bytes: Uint8Array;
+  readonly lineCount: number;
+  readonly snapshotId: number;
+  readonly snapshotHash: string;
+  readonly [VALIDATED_SNAPSHOT_LINEAGE_BRAND]: true;
+}
+
+interface BoundSnapshotLineage {
+  readonly bytes: Uint8Array;
+  readonly lineCount: number;
+  readonly snapshotId: number;
+  readonly snapshotHash: string;
+}
+
+const boundSnapshotLineages = new WeakMap<object, BoundSnapshotLineage>();
+
+function boundLineageOf(value: unknown): BoundSnapshotLineage | null {
+  if (typeof value !== "object" || value === null) return null;
+  const record = boundSnapshotLineages.get(value);
+  if (record === undefined) return null;
+  if (!Object.isFrozen(value)) return null;
+  const view = value as Record<PropertyKey, unknown>;
+  if (view[VALIDATED_SNAPSHOT_LINEAGE_BRAND] !== true) return null;
+  if (
+    view.snapshotId !== record.snapshotId ||
+    view.snapshotHash !== record.snapshotHash ||
+    view.lineCount !== record.lineCount
+  ) {
+    return null;
+  }
+  return record;
+}
+
+export interface DecodedSnapshotLineageId {
+  lineNumber: number;
+  lineId: number;
+}
+
+function asBytes(blob: Uint8Array | ArrayBuffer | null | undefined): Uint8Array {
+  if (blob === null || blob === undefined) return new Uint8Array(0);
+  if (blob instanceof Uint8Array) return blob;
+  return new Uint8Array(blob);
+}
+
+function requireUint32(value: number, name: string): number {
+  if (!Number.isInteger(value) || value < 0 || value > 0xffffffff) {
+    throw new Error(`${name} must be a uint32, got ${String(value)}`);
+  }
+  return value >>> 0;
+}
+
+function writeAnchorBytes(anchor: string, bytes: Uint8Array, offset: number): void {
+  if (anchor.length !== 4) {
+    throw new Error(`anchor must be 4 ASCII characters, got ${JSON.stringify(anchor)}`);
+  }
+  for (let index = 0; index < 4; index++) {
+    const code = anchor.charCodeAt(index);
+    if (code > 0x7f) {
+      throw new Error(`anchor must be ASCII, got ${JSON.stringify(anchor)}`);
+    }
+    bytes[offset + index] = code;
+  }
+}
+
+/**
+ * Validate one persisted packed lineage BLOB against the snapshot row's `line_count`: exact
+ * `line_count * 16` bytes, and every record's four anchor bytes are production anchor spellings
+ * (byte 0 after clearing the NO_RAW flag, bytes 1-3 unmasked). Returns the bytes view only when
+ * valid; `null` means fail closed before any decoder allocation.
+ */
+function validatedLineageBytes(
+  blob: Uint8Array | ArrayBuffer | null | undefined,
+  lineCount: number,
+): Uint8Array | null {
+  if (blob === null || blob === undefined) return null;
+  if (!Number.isSafeInteger(lineCount) || lineCount < 0) return null;
+  const expectedBytes = lineCount * SNAPSHOT_LINEAGE_BYTES_PER_LINE;
+  if (!Number.isSafeInteger(expectedBytes)) return null;
+  const bytes = blob instanceof Uint8Array ? blob : new Uint8Array(blob);
+  return bytes.byteLength === expectedBytes ? bytes : null;
+}
+
+export function validateSnapshotLineageBlob(
+  blob: Uint8Array | ArrayBuffer | null | undefined,
+  lineCount: number,
+): Uint8Array | null {
+  const bytes = validatedLineageBytes(blob, lineCount);
+  if (bytes === null) return null;
+  for (
+    let offset = ANCHOR_OFFSET;
+    offset < bytes.byteLength;
+    offset += SNAPSHOT_LINEAGE_BYTES_PER_LINE
+  ) {
+    const first = bytes[offset]!;
+    if (
+      !isAnchorCode(first & ANCHOR_MASK) ||
+      !isAnchorCode(bytes[offset + 1]!) ||
+      !isAnchorCode(bytes[offset + 2]!) ||
+      !isAnchorCode(bytes[offset + 3]!)
+    ) {
+      return null;
+    }
+  }
+  return bytes;
+}
+
+export function encodeSnapshotLineageColumns(
+  anchors: readonly string[],
+  lineIds: ArrayLike<number>,
+  canonHashes: ArrayLike<number>,
+  rawHashes: ArrayLike<number | null> | null,
+): Uint8Array {
+  const lineCount = anchors.length;
+  if (lineIds.length !== lineCount || canonHashes.length !== lineCount) {
+    throw new Error("snapshot lineage columns must carry one lineId and canonHash per anchor");
+  }
+  if (rawHashes !== null && rawHashes.length !== lineCount) {
+    throw new Error("snapshot lineage raw hashes must carry one entry per anchor");
+  }
+  const bytes = new Uint8Array(lineCount * SNAPSHOT_LINEAGE_BYTES_PER_LINE);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  for (let index = 0; index < lineCount; index++) {
+    const offset = index * SNAPSHOT_LINEAGE_BYTES_PER_LINE;
+    view.setUint32(offset, requireUint32(lineIds[index]!, "lineId"), true);
+    view.setUint32(offset + 4, requireUint32(canonHashes[index]!, "canonHash"), true);
+    const rawValue = rawHashes === null ? null : rawHashes[index]!;
+    const rawHash = rawValue === null ? null : requireUint32(rawValue, "rawHash");
+    view.setUint32(offset + 8, rawHash ?? 0, true);
+    writeAnchorBytes(anchors[index]!, bytes, offset + ANCHOR_OFFSET);
+    if (rawHash === null) bytes[offset + ANCHOR_OFFSET]! |= NO_RAW_HASH_BIT;
+  }
+  return bytes;
+}
+
+/**
+ * Validates one persisted packed lineage BLOB and binds it to the snapshot row identity it was
+ * read from. The bytes are copied so later mutation of the source blob cannot alter the validated
+ * view, the wrapper is frozen, and only helpers holding this module's private brand accept it.
+ */
+export function prepareSnapshotLineage(
+  blob: Uint8Array | ArrayBuffer | null | undefined,
+  lineCount: number,
+  identity: { snapshotId: number; snapshotHash: string },
+): ValidatedSnapshotLineage | null {
+  if (typeof identity !== "object" || identity === null) return null;
+  const { snapshotId, snapshotHash } = identity;
+  if (!Number.isSafeInteger(snapshotId) || snapshotId < 0) return null;
+  if (typeof snapshotHash !== "string" || snapshotHash.length === 0) return null;
+  const validated = validateSnapshotLineageBlob(blob, lineCount);
+  if (validated === null) return null;
+  const internalBytes = new Uint8Array(validated.byteLength);
+  internalBytes.set(validated);
+  const view = {
+    lineCount,
+    snapshotId,
+    snapshotHash,
+    [VALIDATED_SNAPSHOT_LINEAGE_BRAND]: true as const,
+    get bytes(): Uint8Array {
+      return internalBytes.slice();
+    },
+  };
+  Object.freeze(view);
+  const lineage = view as ValidatedSnapshotLineage;
+  boundSnapshotLineages.set(lineage, { bytes: internalBytes, lineCount, snapshotId, snapshotHash });
+  return lineage;
+}
+
+/** True only for a prepared bound lineage whose identity equals the given snapshot row. */
+export function validatedSnapshotLineageMatches(
+  lineage: ValidatedSnapshotLineage,
+  snapshotId: number,
+  snapshotHash: string,
+): boolean {
+  const record = boundLineageOf(lineage);
+  return (
+    record !== null && record.snapshotId === snapshotId && record.snapshotHash === snapshotHash
+  );
+}
+
+function lineIdsPresentInBytes(
+  bytes: Uint8Array,
+  lineCount: number,
+  ids: ReadonlySet<number>,
+): Set<number> {
+  const found = new Set<number>();
+  if (ids.size === 0) return found;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let remaining = ids.size;
+  let offset = 0;
+  for (let index = 0; index < lineCount; index++, offset += SNAPSHOT_LINEAGE_BYTES_PER_LINE) {
+    const id = view.getUint32(offset, true);
+    if (!ids.has(id) || found.has(id)) continue;
+    found.add(id);
+    remaining -= 1;
+    if (remaining === 0) return found;
+  }
+  return found;
+}
+
+export function snapshotLineageLineIdsPresentIn(
+  lineage: ValidatedSnapshotLineage,
+  ids: ReadonlySet<number>,
+): Set<number> {
+  const record = boundLineageOf(lineage);
+  if (record === null) return new Set<number>();
+  return lineIdsPresentInBytes(record.bytes, record.lineCount, ids);
+}
+
+export function snapshotLineageLineIdsPresent(
+  blob: Uint8Array | ArrayBuffer | null | undefined,
+  lineCount: number,
+  ids: ReadonlySet<number>,
+): Set<number> {
+  if (ids.size === 0) return new Set<number>();
+  const bytes = validateSnapshotLineageBlob(blob, lineCount);
+  if (bytes === null) return new Set<number>();
+  return lineIdsPresentInBytes(bytes, lineCount, ids);
+}
+
+function decodeLine(
+  bytes: Uint8Array,
+  view: DataView,
+  lineNumber: number,
+  offset: number,
+): DecodedSnapshotLineageLine {
+  const firstAnchorByte = bytes[offset + ANCHOR_OFFSET]!;
+  const rawMissing = (firstAnchorByte & NO_RAW_HASH_BIT) !== 0;
+  return {
+    lineNumber,
+    lineId: view.getUint32(offset, true),
+    canonHash: view.getUint32(offset + 4, true),
+    rawHash: rawMissing ? null : view.getUint32(offset + 8, true),
+    anchor: String.fromCharCode(
+      firstAnchorByte & ANCHOR_MASK,
+      bytes[offset + ANCHOR_OFFSET + 1]!,
+      bytes[offset + ANCHOR_OFFSET + 2]!,
+      bytes[offset + ANCHOR_OFFSET + 3]!,
+    ),
+  };
+}
+
+function recordCountOf(bytes: Uint8Array): number {
+  if (bytes.byteLength % SNAPSHOT_LINEAGE_BYTES_PER_LINE !== 0) {
+    throw new Error(
+      `snapshot lineage blob length ${bytes.byteLength} is not a multiple of ${SNAPSHOT_LINEAGE_BYTES_PER_LINE}`,
+    );
+  }
+  return bytes.byteLength / SNAPSHOT_LINEAGE_BYTES_PER_LINE;
+}
+
+function decodeAllLinesInBytes(bytes: Uint8Array, count: number): DecodedSnapshotLineageLine[] {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const lines: DecodedSnapshotLineageLine[] = Array.from({ length: count });
+  for (let index = 0; index < count; index++) {
+    lines[index] = decodeLine(bytes, view, index + 1, index * SNAPSHOT_LINEAGE_BYTES_PER_LINE);
+  }
+  return lines;
+}
+
+export function decodeSnapshotLineage(
+  blob: Uint8Array | ArrayBuffer | null | undefined,
+): DecodedSnapshotLineageLine[] {
+  const bytes = asBytes(blob);
+  return decodeAllLinesInBytes(bytes, recordCountOf(bytes));
+}
+
+export function decodeSnapshotLineageValidated(
+  lineage: ValidatedSnapshotLineage,
+): DecodedSnapshotLineageLine[] {
+  const record = boundLineageOf(lineage);
+  if (record === null) return [];
+  return decodeAllLinesInBytes(record.bytes, record.lineCount);
+}
+
+function decodeLinesInBytes(
+  bytes: Uint8Array,
+  lineCount: number,
+  lineNumbers: readonly number[],
+): DecodedSnapshotLineageLine[] {
+  const unique = [...new Set(lineNumbers)]
+    .filter(
+      (lineNumber) => Number.isInteger(lineNumber) && lineNumber >= 1 && lineNumber <= lineCount,
+    )
+    .sort((left, right) => left - right);
+  if (unique.length === 0) return [];
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const lines = Array.from<DecodedSnapshotLineageLine>({ length: unique.length });
+  for (let index = 0; index < unique.length; index++) {
+    const lineNumber = unique[index]!;
+    lines[index] = decodeLine(
+      bytes,
+      view,
+      lineNumber,
+      (lineNumber - 1) * SNAPSHOT_LINEAGE_BYTES_PER_LINE,
+    );
+  }
+  return lines;
+}
+
+export function decodeSnapshotLineageLinesIn(
+  lineage: ValidatedSnapshotLineage,
+  lineNumbers: readonly number[],
+): DecodedSnapshotLineageLine[] {
+  const record = boundLineageOf(lineage);
+  if (record === null) return [];
+  return decodeLinesInBytes(record.bytes, record.lineCount, lineNumbers);
+}
+
+export function decodeSnapshotLineageLines(
+  blob: Uint8Array | ArrayBuffer | null | undefined,
+  lineNumbers: readonly number[],
+): DecodedSnapshotLineageLine[] {
+  const bytes = asBytes(blob);
+  const count = recordCountOf(bytes);
+  return decodeLinesInBytes(bytes, count, lineNumbers);
+}
+
+export function decodeSnapshotLineageRange(
+  blob: Uint8Array | ArrayBuffer | null | undefined,
+  fromLine: number,
+  toLine: number,
+): DecodedSnapshotLineageLine[] {
+  const bytes = asBytes(blob);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const count = recordCountOf(bytes);
+  const start = Math.max(1, fromLine);
+  const end = Math.min(count, toLine);
+  if (start > end) return [];
+  const lines: DecodedSnapshotLineageLine[] = Array.from({ length: end - start + 1 });
+  for (let lineNumber = start; lineNumber <= end; lineNumber++) {
+    lines[lineNumber - start] = decodeLine(
+      bytes,
+      view,
+      lineNumber,
+      (lineNumber - 1) * SNAPSHOT_LINEAGE_BYTES_PER_LINE,
+    );
+  }
+  return lines;
+}
+
+export function decodeSnapshotLineageAnchors(
+  blob: Uint8Array | ArrayBuffer | null | undefined,
+): string[] {
+  const bytes = asBytes(blob);
+  const count = recordCountOf(bytes);
+  const anchors: string[] = Array.from({ length: count });
+  for (let index = 0; index < count; index++) {
+    const offset = index * SNAPSHOT_LINEAGE_BYTES_PER_LINE + ANCHOR_OFFSET;
+    anchors[index] = String.fromCharCode(
+      bytes[offset]! & ANCHOR_MASK,
+      bytes[offset + 1]!,
+      bytes[offset + 2]!,
+      bytes[offset + 3]!,
+    );
+  }
+  return anchors;
+}
+
+export function decodeSnapshotLineageIds(
+  blob: Uint8Array | ArrayBuffer | null | undefined,
+): DecodedSnapshotLineageId[] {
+  const bytes = asBytes(blob);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const count = recordCountOf(bytes);
+  const ids: DecodedSnapshotLineageId[] = Array.from({ length: count });
+  for (let index = 0; index < count; index++) {
+    ids[index] = {
+      lineNumber: index + 1,
+      lineId: view.getUint32(index * SNAPSHOT_LINEAGE_BYTES_PER_LINE, true),
+    };
+  }
+  return ids;
+}
+
+function parseLegacyDigest(value: unknown): number | null {
+  if (typeof value !== "string" || !/^\d+$/.test(value)) return null;
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > 0xffffffff) return null;
+  return parsed >>> 0;
+}
+
+function parseLegacyLineId(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 0xffffffff) {
+    return null;
+  }
+  return value >>> 0;
+}
+
+function isTransaction(db: DatabaseSync): boolean {
+  // SAFETY: node:sqlite exposes `isTransaction` at runtime although DatabaseSync's public type omits it.
+  return (db as unknown as { isTransaction?: boolean }).isTransaction === true;
+}
+
+function tableExists(db: DatabaseSync, table: string): boolean {
+  const row = db
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?")
+    .get(table) as { name?: string } | undefined;
+  return row?.name === table;
+}
+
+function columnExists(db: DatabaseSync, table: string, column: string): boolean {
+  const rows = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+  return rows.some((row) => row.name === column);
+}
+
+interface LegacyLineageRow {
+  snapshot_id: number;
+  line_number: number;
+  line_id: unknown;
+  canon_hash: unknown;
+  raw_hash: unknown;
+  anchor: unknown;
+}
+
+interface SnapshotTarget {
+  snapshotId: number;
+  path: string;
+  snapshotHash: string;
+  reason: string;
+}
+
+interface PendingSnapshot {
+  path: string;
+  snapshotHash: string;
+  lineCount: number;
+}
+
+interface PackedRepairRow {
+  snapshot_id: number;
+  path: string;
+  snapshot_hash: string;
+  line_count: number;
+}
+
+function quarantineSnapshots(db: DatabaseSync, targets: readonly SnapshotTarget[]): void {
+  if (targets.length === 0) return;
+  const deleteSnapshot = db.prepare("DELETE FROM file_snapshots WHERE snapshot_id = ?");
+  const deleteLeases = tableExists(db, "served_leases")
+    ? db.prepare("DELETE FROM served_leases WHERE file_path = ? AND served_snapshot_hash = ?")
+    : undefined;
+  for (const target of targets) {
+    reportDiagnostic(
+      "snapshot-lineage",
+      `[snapshot-lineage] quarantined snapshot ${target.snapshotId} (${target.path}): ${target.reason}`,
+    );
+    deleteSnapshot.run(target.snapshotId);
+    deleteLeases?.run(target.path, target.snapshotHash);
+  }
+}
+
+function selectPackedRepairRows(db: DatabaseSync): PackedRepairRow[] {
+  const rows = db
+    .prepare(
+      "SELECT snapshot_id, path, snapshot_hash, line_count " +
+        "FROM file_snapshots WHERE lineage IS NULL",
+    )
+    .all();
+  // SAFETY: the SELECT names exactly these columns; node:sqlite rows are untyped.
+  return rows as unknown as PackedRepairRow[];
+}
+
+function applyPackedRepair(db: DatabaseSync, rows: readonly PackedRepairRow[]): void {
+  if (rows.length === 0) return;
+  const updateEmpty = db.prepare(
+    "UPDATE file_snapshots SET lineage = zeroblob(0) WHERE snapshot_id = ?",
+  );
+  const quarantined: SnapshotTarget[] = [];
+  for (const row of rows) {
+    if (row.line_count === 0) {
+      updateEmpty.run(row.snapshot_id);
+      continue;
+    }
+    quarantined.push({
+      snapshotId: row.snapshot_id,
+      path: row.path,
+      snapshotHash: row.snapshot_hash,
+      reason: `NULL lineage for a ${row.line_count}-line snapshot`,
+    });
+  }
+  quarantineSnapshots(db, quarantined);
+}
+
+function repairPackedLineageRows(db: DatabaseSync): void {
+  const rows = selectPackedRepairRows(db);
+  if (rows.length === 0) return;
+  const ownedTransaction = !isTransaction(db);
+  if (ownedTransaction) db.exec("BEGIN IMMEDIATE");
+  try {
+    applyPackedRepair(db, rows);
+    if (ownedTransaction) db.exec("COMMIT");
+  } catch (error) {
+    if (ownedTransaction) {
+      try {
+        db.exec("ROLLBACK");
+      } catch (rollbackError: unknown) {
+        reportDiagnostic(
+          "snapshot-lineage",
+          "[snapshot-lineage] failed to rollback lineage repair:",
+          rollbackError,
+        );
+      }
+    }
+    throw error;
+  }
+}
+
+/**
+ * Transactional, idempotent migration from the row-oriented `line_lineage` table to one packed
+ * `file_snapshots.lineage` blob per committed snapshot. A failure rolls back both the column and
+ * the legacy table, leaving the old store usable. Malformed legacy rows quarantine only their own
+ * snapshot (and its dependent `served_leases`); healthy snapshots keep migrating.
+ */
+export function migrateLineageToPackedColumns(db: DatabaseSync): void {
+  if (!tableExists(db, "file_snapshots")) return;
+  const legacyExists = tableExists(db, "line_lineage");
+  const lineageColumnExists = columnExists(db, "file_snapshots", "lineage");
+  if (!legacyExists && lineageColumnExists) {
+    repairPackedLineageRows(db);
+    return;
+  }
+
+  const ownedTransaction = !isTransaction(db);
+  if (ownedTransaction) db.exec("BEGIN IMMEDIATE");
+  try {
+    if (!lineageColumnExists) {
+      // pi-lens-ignore: sql-injection -- fixed identifier; no external input
+      db.exec("ALTER TABLE file_snapshots ADD COLUMN lineage BLOB");
+    }
+    if (!legacyExists) {
+      applyPackedRepair(db, selectPackedRepairRows(db));
+      if (ownedTransaction) db.exec("COMMIT");
+      return;
+    }
+    const rawPendingRows = db
+      .prepare(
+        "SELECT snapshot_id, path, snapshot_hash, line_count FROM file_snapshots WHERE lineage IS NULL",
+      )
+      .all();
+    // SAFETY: the SELECT names exactly these columns; node:sqlite rows are untyped.
+    const pendingRows = rawPendingRows as unknown as {
+      snapshot_id: number;
+      path: string;
+      snapshot_hash: string;
+      line_count: number;
+    }[];
+    const pending = new Map<number, PendingSnapshot>(
+      pendingRows.map((row) => [
+        row.snapshot_id,
+        { path: row.path, snapshotHash: row.snapshot_hash, lineCount: row.line_count },
+      ]),
+    );
+    const quarantined: SnapshotTarget[] = [];
+    if (pending.size > 0) {
+      const update = db.prepare("UPDATE file_snapshots SET lineage = ? WHERE snapshot_id = ?");
+      const updateEmpty = db.prepare(
+        "UPDATE file_snapshots SET lineage = zeroblob(0) WHERE snapshot_id = ?",
+      );
+      const legacyColumnExists = columnExists(db, "line_lineage", "raw_hash");
+      const selectRows = legacyColumnExists
+        ? db.prepare(
+            "SELECT snapshot_id, line_number, line_id, canon_hash, raw_hash, anchor " +
+              "FROM line_lineage ORDER BY snapshot_id ASC, line_number ASC",
+          )
+        : db.prepare(
+            "SELECT snapshot_id, line_number, line_id, canon_hash, NULL AS raw_hash, anchor " +
+              "FROM line_lineage ORDER BY snapshot_id ASC, line_number ASC",
+          );
+      let currentSnapshotId: number | undefined;
+      let lines: SnapshotLineageLine[] = [];
+      let corruptReason: string | undefined;
+      let expectedLineNumber = 1;
+
+      const finalize = (snapshotId: number): void => {
+        const meta = pending.get(snapshotId);
+        pending.delete(snapshotId);
+        if (meta === undefined) return;
+        let reason = corruptReason;
+        if (reason === undefined && lines.length !== meta.lineCount) {
+          reason = `legacy lineage count ${lines.length} does not match line_count ${meta.lineCount}`;
+        }
+        if (reason !== undefined) {
+          quarantined.push({
+            snapshotId,
+            path: meta.path,
+            snapshotHash: meta.snapshotHash,
+            reason,
+          });
+        } else {
+          update.run(
+            encodeSnapshotLineageColumns(
+              lines.map((line) => line.anchor),
+              lines.map((line) => line.lineId),
+              lines.map((line) => line.canonHash),
+              lines.map((line) => line.rawHash),
+            ),
+            snapshotId,
+          );
+        }
+        lines = [];
+        corruptReason = undefined;
+      };
+
+      for (const raw of selectRows.iterate() as Iterable<LegacyLineageRow>) {
+        if (raw.snapshot_id !== currentSnapshotId) {
+          if (currentSnapshotId !== undefined) finalize(currentSnapshotId);
+          currentSnapshotId = raw.snapshot_id;
+          lines = [];
+          corruptReason = undefined;
+          expectedLineNumber = 1;
+        }
+        const meta = pending.get(currentSnapshotId);
+        if (meta === undefined) continue;
+        if (corruptReason !== undefined) continue;
+        if (raw.line_number !== expectedLineNumber) {
+          corruptReason = `legacy row line_number ${String(raw.line_number)} is not contiguous at expected ${expectedLineNumber}`;
+          continue;
+        }
+        expectedLineNumber++;
+        const lineId = parseLegacyLineId(raw.line_id);
+        if (lineId === null) {
+          corruptReason = `invalid legacy line_id ${String(raw.line_id)} at line ${raw.line_number}`;
+          continue;
+        }
+        const canonHash = parseLegacyDigest(raw.canon_hash);
+        if (canonHash === null) {
+          corruptReason = `invalid legacy canon_hash ${String(raw.canon_hash)} at line ${raw.line_number}`;
+          continue;
+        }
+        const rawHash = raw.raw_hash === null ? null : parseLegacyDigest(raw.raw_hash);
+        if (raw.raw_hash !== null && rawHash === null) {
+          corruptReason = `invalid legacy raw_hash ${String(raw.raw_hash)} at line ${raw.line_number}`;
+          continue;
+        }
+        if (!isAnchorSpelling(raw.anchor)) {
+          corruptReason = `invalid legacy anchor ${String(raw.anchor)} at line ${raw.line_number}`;
+          continue;
+        }
+        lines.push({ lineId, canonHash, rawHash, anchor: raw.anchor });
+      }
+      if (currentSnapshotId !== undefined) finalize(currentSnapshotId);
+      for (const [snapshotId, meta] of pending) {
+        if (meta.lineCount === 0) {
+          updateEmpty.run(snapshotId);
+        } else {
+          quarantined.push({
+            snapshotId,
+            path: meta.path,
+            snapshotHash: meta.snapshotHash,
+            reason: `no legacy lineage rows for a ${meta.lineCount}-line snapshot`,
+          });
+        }
+      }
+    }
+    quarantineSnapshots(db, quarantined);
+    db.exec("DROP TABLE line_lineage");
+    if (ownedTransaction) db.exec("COMMIT");
+  } catch (error) {
+    if (ownedTransaction) {
+      try {
+        db.exec("ROLLBACK");
+      } catch (rollbackError: unknown) {
+        reportDiagnostic(
+          "snapshot-lineage",
+          "[snapshot-lineage] failed to rollback lineage migration:",
+          rollbackError,
+        );
+      }
+    }
+    throw error;
+  }
+}

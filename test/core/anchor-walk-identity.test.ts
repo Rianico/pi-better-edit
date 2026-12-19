@@ -10,10 +10,10 @@ import { walkLines } from "../../src/file-content/line-walker.js";
 import { loadHashStore } from "../../src/hash-store.js";
 import {
   _lineHashesPure,
-  canonDigest,
+  canonDigestU32,
   defaultHashIdentity,
   fileHashesFor,
-  rawDigest,
+  rawDigestU32,
 } from "../../src/hashline/hash-identity.js";
 import { snapshotIOFor } from "../../src/snapshot-store";
 import { splitLines } from "../../src/utils.js";
@@ -122,8 +122,8 @@ describe("the walk carries aligned line identities for snapshot materialization 
       lineNumber: 1,
       lineId: 77,
       anchor: "AAAA",
-      canonHash: canonDigest("alpha"),
-      rawHash: rawDigest("alpha"),
+      canonHash: canonDigestU32("alpha"),
+      rawHash: rawDigestU32("alpha"),
     },
   ];
 

@@ -9,7 +9,7 @@
  */
 
 import { DatabaseSync } from "node:sqlite";
-import { HASH_RE } from "../hashline/alphabet.js";
+import { HASH_RE, isAnchorSpelling } from "../hashline/alphabet.js";
 import { ANCHOR_GENERATION } from "../hashline/hash-identity.js";
 import { SERVED_TTL_MS, SERVED_PRUNE_INTERVAL_MS } from "../constants.js";
 import { loadHashStore, onStoreOpen, type HashStore } from "../hash-store.js";
@@ -20,6 +20,14 @@ import type { OutlineFoldRange } from "../hashline/resolve.js";
 import type { ServeRecordPolicy, ServedEntry } from "./types.js";
 import { clearPath, clearSession, retireAnchorLine } from "./anchor-line-map.js";
 import { reportDiagnostic } from "../diagnostics.js";
+import {
+  decodeSnapshotLineageLinesIn,
+  decodeSnapshotLineageValidated,
+  prepareSnapshotLineage,
+  snapshotLineageLineIdsPresentIn,
+  validatedSnapshotLineageMatches,
+  type ValidatedSnapshotLineage,
+} from "../snapshot-lineage.js";
 
 export function sessionKeyFor(ctx?: { sessionManager?: { getSessionId(): string } }): string {
   const fromSession = ctx?.sessionManager?.getSessionId();
@@ -49,8 +57,10 @@ interface ServedStmts {
   snapshotByHash: (path: string, snapshotHash: string) => LeaseSnapshot | undefined;
   lineageAnchorsOf: (snapshotId: number) => LeaseLineageRow[];
   /**
-   * The lineage rows for exactly these line numbers (docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md): the page-priced half of a read
-   * grant. A whole-file serve keeps `lineageAnchorsOf`, where one scan beats a seek per line.
+   * The lineage rows for exactly these line numbers (docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md): decodes only the
+   * requested line numbers from the snapshot's single packed lineage BLOB (the BLOB is selected whole;
+   * only the requested records are decoded in JS). A whole-file serve keeps `lineageAnchorsOf`, where
+   * one full decode beats repeated range decodes.
    */
   lineageForLines: (snapshotId: number, lineNumbers: readonly number[]) => LeaseLineageRow[];
   leaseUpsertMany: (
@@ -59,7 +69,7 @@ interface ServedStmts {
     snapshotHash: string,
     updatedAt: number,
     grants: LeaseGrant[],
-  ) => void;
+  ) => boolean;
   /**
    * Sparse-grant companion (#395): re-stamp every still-active lease on the path with the snapshot
    * hash the commit wrote, in ONE UPDATE, so `isUniformLeaseFastPath` keeps selecting served
@@ -79,7 +89,13 @@ interface ServedStmts {
     path: string,
   ) => Array<{ anchor: string; canon_hash: string }>;
   leaseHomes: (sessionKey: string, anchor: string) => string[];
-  leaseRetireAbsent: (now: number, path: string, snapshotId: number) => void;
+  leaseHomesBySession: (sessionKey: string) => Array<{ anchor: string; file_path: string }>;
+  leaseRetireAbsent: (
+    now: number,
+    path: string,
+    snapshotId: number,
+    validatedLineage?: ValidatedSnapshotLineage | null,
+  ) => void;
   leaseDelete: (sessionKey: string, path: string) => void;
   leaseDeletePath: (path: string) => void;
   leaseWipe: (sessionKey: string) => void;
@@ -138,9 +154,12 @@ interface LeaseLineageRow {
 }
 
 const LEASE_UPSERT_CHUNK = 400;
-// Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md
-const LINEAGE_PAGE_CHUNK = 400;
 const GRANT_PAGE_MAX = 4096;
+
+function inTransaction(db: DatabaseSync): boolean {
+  // SAFETY: node:sqlite exposes `isTransaction` at runtime although DatabaseSync's public type omits it.
+  return (db as unknown as { isTransaction?: boolean }).isTransaction === true;
+}
 const leaseUpsertStmts = new WeakMap<
   DatabaseSync,
   Map<number, ReturnType<DatabaseSync["prepare"]>>
@@ -239,40 +258,48 @@ function buildStmts(db: DatabaseSync): ServedStmts {
   const metaExpiredHashesExistStmt = db.prepare(
     "SELECT 1 AS one FROM served_session_meta WHERE hashes IS NOT NULL AND updated_at < ? LIMIT 1",
   );
-  const lineageAnchorsStmt = db.prepare(
-    "SELECT anchor, line_id, canon_hash FROM line_lineage WHERE snapshot_id = ?",
+  const lineageBySnapshotStmt = db.prepare(
+    "SELECT snapshot_id, snapshot_hash, lineage, line_count FROM file_snapshots WHERE snapshot_id = ?",
   );
-  // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md
-  const lineagePagesCache = new Map<number, ReturnType<DatabaseSync["prepare"]>>();
-  const lineagePagesStmt = (size: number) => {
-    let stmt = lineagePagesCache.get(size);
-    if (stmt === undefined) {
-      const placeholders = Array.from({ length: size }, () => "?").join(",");
-      stmt = db.prepare(
-        "SELECT anchor, line_id, canon_hash FROM line_lineage " +
-          `WHERE snapshot_id = ? AND line_number IN (${placeholders})`,
-      );
-      lineagePagesCache.set(size, stmt);
-    }
-    return stmt;
+  const lineageRowOf = (snapshotId: number) =>
+    lineageBySnapshotStmt.get(snapshotId) as
+      | {
+          snapshot_id: number;
+          snapshot_hash: string;
+          lineage: Uint8Array | null;
+          line_count: number;
+        }
+      | undefined;
+  const validatedLineageOf = (snapshotId: number): ValidatedSnapshotLineage | null => {
+    const row = lineageRowOf(snapshotId);
+    return row === undefined
+      ? null
+      : prepareSnapshotLineage(row.lineage, row.line_count, {
+          snapshotId: row.snapshot_id,
+          snapshotHash: row.snapshot_hash,
+        });
   };
-  const lineagePageRows = (
+  const lineageAnchorsOf = (snapshotId: number): LeaseLineageRow[] => {
+    const lineage = validatedLineageOf(snapshotId);
+    if (lineage === null) return [];
+    return decodeSnapshotLineageValidated(lineage).map((row) => ({
+      anchor: row.anchor,
+      line_id: row.lineId,
+      canon_hash: String(row.canonHash),
+    }));
+  };
+  const lineageForLines = (
     snapshotId: number,
     lineNumbers: readonly number[],
   ): LeaseLineageRow[] => {
-    const rows: LeaseLineageRow[] = [];
-    for (const record of lineagePagesStmt(lineNumbers.length).all(snapshotId, ...lineNumbers)) {
-      const { anchor, line_id: lineId, canon_hash: canonHash } = record;
-      if (
-        typeof anchor !== "string" ||
-        typeof lineId !== "number" ||
-        typeof canonHash !== "string"
-      ) {
-        continue;
-      }
-      rows.push({ anchor, line_id: lineId, canon_hash: canonHash });
-    }
-    return rows;
+    if (lineNumbers.length === 0) return [];
+    const lineage = validatedLineageOf(snapshotId);
+    if (lineage === null) return [];
+    return decodeSnapshotLineageLinesIn(lineage, lineNumbers).map((row) => ({
+      anchor: row.anchor,
+      line_id: row.lineId,
+      canon_hash: String(row.canonHash),
+    }));
   };
   const leaseListCanonStmt = db.prepare(
     "SELECT anchor, canon_hash FROM served_leases WHERE session_id = ? AND file_path = ?",
@@ -295,12 +322,17 @@ function buildStmts(db: DatabaseSync): ServedStmts {
     "SELECT DISTINCT file_path AS file_path FROM served_leases " +
       "WHERE session_id = ? AND anchor = ? ORDER BY file_path ASC",
   );
-  // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md
-  const leaseRetireAbsentStmt = db.prepare(
+  const leaseHomesBySessionStmt = db.prepare(
+    "SELECT DISTINCT anchor, file_path FROM served_leases " +
+      "WHERE session_id = ? ORDER BY anchor ASC, file_path ASC",
+  );
+  const activeLeaseLineIdsStmt = db.prepare(
+    "SELECT json_group_array(line_id) AS ids FROM served_leases " +
+      "WHERE file_path = ? AND retired_at IS NULL AND line_id IS NOT NULL",
+  );
+  const retireLeaseLineStmt = db.prepare(
     "UPDATE served_leases SET retired_at = ? " +
-      "WHERE file_path = ? AND retired_at IS NULL AND line_id IS NOT NULL " +
-      "AND NOT EXISTS (SELECT 1 FROM line_lineage ll " +
-      "WHERE ll.snapshot_id = ? AND ll.line_id = served_leases.line_id)",
+      "WHERE file_path = ? AND retired_at IS NULL AND line_id IS NOT NULL AND line_id = ?",
   );
   // Ref: https://github.com/Rianico/pi-better-edit/issues/395
   const leaseRefreshSnapshotHashStmt = db.prepare(
@@ -338,6 +370,49 @@ function buildStmts(db: DatabaseSync): ServedStmts {
       "outline_folds = excluded.outline_folds, updated_at = excluded.updated_at",
   );
   const metaWipeStmt = db.prepare("DELETE FROM served_session_meta WHERE session_id = ?");
+  const existingLeaseIdentitiesStmt = db.prepare(
+    "SELECT anchor, line_id, canon_hash, served_snapshot_hash, served_line_number, retired_at " +
+      "FROM served_leases WHERE session_id = ? AND file_path = ? LIMIT ?",
+  );
+  existingLeaseIdentitiesStmt.setReturnArrays(true);
+  const refreshLeaseTimestampsStmt = db.prepare(
+    "UPDATE served_leases SET updated_at = ? " +
+      "WHERE session_id = ? AND file_path = ? AND retired_at IS NULL",
+  );
+  const refreshExistingLeases = (
+    sessionKey: string,
+    path: string,
+    snapshotHash: string,
+    updatedAt: number,
+    grants: readonly LeaseGrant[],
+  ): boolean => {
+    if (!inTransaction(db)) return false;
+    const rawExisting = existingLeaseIdentitiesStmt.all(sessionKey, path, grants.length + 1);
+    // SAFETY: `setReturnArrays(true)` yields rows in the SELECT's exact column order.
+    const existing = rawExisting as unknown as Array<
+      [string, number, string, string, number, number | null]
+    >;
+    if (existing.length !== grants.length) return false;
+    const byAnchor = new Map<string, [string, number, string, string, number, number | null]>();
+    for (const row of existing) byAnchor.set(row[0], row);
+    for (const grant of grants) {
+      const row = byAnchor.get(grant.anchor);
+      if (
+        row === undefined ||
+        row[1] !== grant.lineId ||
+        row[2] !== grant.canonHash ||
+        row[3] !== snapshotHash ||
+        row[4] !== grant.lineNumber ||
+        row[5] !== null
+      ) {
+        return false;
+      }
+      byAnchor.delete(grant.anchor);
+    }
+    if (byAnchor.size !== 0) return false;
+    refreshLeaseTimestampsStmt.run(updatedAt, sessionKey, path);
+    return true;
+  };
   return {
     // SAFETY: `node:sqlite` returns untyped rows; the SELECT above lists exactly `hashes`.
     metaGetHashes: (...params) =>
@@ -386,20 +461,12 @@ function buildStmts(db: DatabaseSync): ServedStmts {
     // SAFETY: `node:sqlite` returns untyped rows; the SELECT above lists exactly these columns.
     snapshotByHash: (path: string, snapshotHash: string) =>
       snapshotByHashStmt.get(path, snapshotHash, ANCHOR_GENERATION) as LeaseSnapshot | undefined,
-    lineageForLines: (snapshotId, lineNumbers) => {
-      const rows: LeaseLineageRow[] = [];
-      for (let i = 0; i < lineNumbers.length; i += LINEAGE_PAGE_CHUNK) {
-        const chunk = lineNumbers.slice(i, i + LINEAGE_PAGE_CHUNK);
-        rows.push(...lineagePageRows(snapshotId, chunk));
-      }
-      return rows;
-    },
-    // SAFETY: `node:sqlite` returns untyped rows; the SELECT above lists exactly these columns.
-    lineageAnchorsOf: (...params) =>
-      lineageAnchorsStmt.all(...params) as unknown as LeaseLineageRow[],
+    lineageForLines,
+    lineageAnchorsOf,
     leaseUpsertMany: (sessionKey, path, snapshotHash, updatedAt, grants) => {
-      if (grants.length === 0) return;
-      withBusyRetry(() => {
+      if (grants.length === 0) return false;
+      return withBusyRetry(() => {
+        if (refreshExistingLeases(sessionKey, path, snapshotHash, updatedAt, grants)) return true;
         for (let i = 0; i < grants.length; i += LEASE_UPSERT_CHUNK) {
           const chunk = grants.slice(i, i + LEASE_UPSERT_CHUNK);
           const params: (string | number)[] = [];
@@ -417,6 +484,7 @@ function buildStmts(db: DatabaseSync): ServedStmts {
           }
           leaseUpsertStatement(db, chunk.length).run(...params);
         }
+        return false;
       });
     },
     leaseRefreshSnapshotHash: (sessionKey, path, snapshotHash, updatedAt) => {
@@ -435,8 +503,43 @@ function buildStmts(db: DatabaseSync): ServedStmts {
       (leaseHomesStmt.all(sessionKey, anchor) as unknown as Array<{ file_path: string }>).map(
         (row) => row.file_path,
       ),
-    leaseRetireAbsent: (now, path, snapshotId) => {
-      leaseRetireAbsentStmt.run(now, path, snapshotId);
+    // SAFETY: `node:sqlite` returns untyped rows; the SELECT above lists exactly `anchor`, `file_path`.
+    leaseHomesBySession: (sessionKey) =>
+      leaseHomesBySessionStmt.all(sessionKey) as unknown as Array<{
+        anchor: string;
+        file_path: string;
+      }>,
+    leaseRetireAbsent: (now, path, snapshotId, validatedLineage) => {
+      // SAFETY: the aggregate SELECT names exactly `ids`, a JSON array of INTEGER `line_id` values.
+      const activeRow = activeLeaseLineIdsStmt.get(path) as { ids: string | null } | undefined;
+      if (activeRow === undefined || activeRow.ids === null) return;
+      // SAFETY: `json_group_array` over `line_id INTEGER NOT NULL` always yields a JSON number array.
+      const active = JSON.parse(activeRow.ids) as unknown as number[];
+      if (active.length === 0) return;
+      const activeIds = new Set(active);
+      let lineage: ValidatedSnapshotLineage | null;
+      if (validatedLineage === undefined) {
+        lineage = validatedLineageOf(snapshotId);
+      } else if (validatedLineage === null) {
+        lineage = null;
+      } else {
+        const target = lineageRowOf(snapshotId);
+        lineage =
+          target !== undefined &&
+          validatedSnapshotLineageMatches(
+            validatedLineage,
+            target.snapshot_id,
+            target.snapshot_hash,
+          )
+            ? validatedLineage
+            : null;
+      }
+      const liveLineIds =
+        lineage === null ? new Set<number>() : snapshotLineageLineIdsPresentIn(lineage, activeIds);
+      for (const lineId of activeIds) {
+        if (liveLineIds.has(lineId)) continue;
+        retireLeaseLineStmt.run(now, path, lineId);
+      }
     },
     leaseDelete: (sessionKey, path) => {
       withBusyRetry(() => {
@@ -561,7 +664,7 @@ function isValidServedList(value: unknown): value is (string | null)[] {
   if (!Array.isArray(value)) return false;
   for (const entry of value) {
     if (entry === null) continue;
-    if (typeof entry !== "string" || !HASH_RE.test(entry)) return false;
+    if (!isAnchorSpelling(entry)) return false;
   }
   return true;
 }
@@ -589,7 +692,7 @@ function buildServedHashIndex(updated: (string | null)[]): Map<string, number> {
 function validateServedEntry(entry: { position: number; hash: string | null }): void {
   if (!Number.isInteger(entry.position) || entry.position < 0)
     throw new TypeError(`Invalid served position: ${entry.position}`);
-  if (entry.hash !== null && (typeof entry.hash !== "string" || !HASH_RE.test(entry.hash)))
+  if (entry.hash !== null && !isAnchorSpelling(entry.hash))
     throw new TypeError(`Invalid served hash: ${String(entry.hash)}`);
 }
 
@@ -598,7 +701,11 @@ function applySingleServedEntry(
   entry: { position: number; hash: string | null },
   index: Map<string, number>,
 ): void {
-  while (updated.length <= entry.position) updated.push(null);
+  const oldLength = updated.length;
+  if (oldLength <= entry.position) {
+    updated.length = entry.position + 1;
+    updated.fill(null, oldLength);
+  }
   if (entry.hash !== null) {
     const existing = index.get(entry.hash);
     if (existing !== undefined && existing !== entry.position) {
@@ -618,13 +725,82 @@ function applySingleServedEntry(
 function patchServed(
   updated: (string | null)[],
   entries: ReadonlyArray<{ position: number; hash: string | null }>,
-): void {
+): (string | null)[] {
+  let denseFromZero = true;
+  for (let i = 0; i < entries.length; i++) {
+    if (entries[i]!.position !== i) {
+      denseFromZero = false;
+      break;
+    }
+  }
+  if (denseFromZero && entries.length >= updated.length) {
+    const out: (string | null)[] = [];
+    out.length = entries.length;
+    const index = new Map<string, number>();
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i]!;
+      validateServedEntry(entry);
+      const hash = entry.hash;
+      if (hash !== null) {
+        const prev = index.get(hash);
+        if (prev !== undefined && prev !== i) out[prev] = null;
+        index.set(hash, i);
+      }
+      out[i] = hash;
+    }
+    while (out.length > 0 && out.at(-1) === null) out.pop();
+    return out;
+  }
   const index = buildServedHashIndex(updated);
   for (const entry of entries) {
     validateServedEntry(entry);
     applySingleServedEntry(updated, entry, index);
   }
   while (updated.length > 0 && updated.at(-1) === null) updated.pop();
+  return updated;
+}
+
+function patchServedDenseHashes(
+  before: readonly (string | null)[],
+  hashes: readonly string[],
+  shape: TruncatedServeShape | undefined,
+): (string | null)[] {
+  for (let i = 0; i < hashes.length; i++) {
+    if (!isAnchorSpelling(hashes[i])) {
+      throw new TypeError(`Invalid served hash: ${String(hashes[i])}`);
+    }
+  }
+  let shapedLength = before.length;
+  if (shape !== undefined && shapedLength > shape.lineCount) shapedLength = shape.lineCount;
+  if (shapedLength <= hashes.length) {
+    const out: (string | null)[] = [];
+    out.length = hashes.length;
+    const index = new Map<string, number>();
+    for (let i = 0; i < hashes.length; i++) {
+      const hash = hashes[i]!;
+      const prev = index.get(hash);
+      if (prev !== undefined && prev !== i) out[prev] = null;
+      index.set(hash, i);
+      out[i] = hash;
+    }
+    return out;
+  }
+  const updated = shape ? shapeMirror(before, shape) : [...before];
+  const index = buildServedHashIndex(updated);
+  for (let i = 0; i < hashes.length; i++) {
+    const hash = hashes[i]!;
+    const existing = index.get(hash);
+    if (existing !== undefined && existing !== i) {
+      updated[existing] = null;
+      index.delete(hash);
+    }
+    const oldAtPos = updated[i];
+    if (oldAtPos !== null && oldAtPos !== hash) index.delete(oldAtPos);
+    index.set(hash, i);
+    updated[i] = hash;
+  }
+  while (updated.length > 0 && updated.at(-1) === null) updated.pop();
+  return updated;
 }
 
 /**
@@ -726,8 +902,7 @@ function upsertServedInner(
 ): void {
   if (entries.length === 0) return;
   withStore(() => {
-    const updated = [...readServedMirror(store, sessionKey, path)];
-    patchServed(updated, entries);
+    const updated = patchServed([...readServedMirror(store, sessionKey, path)], entries);
     servedStmts(store.db).metaUpsertHashes(sessionKey, path, JSON.stringify(updated), Date.now());
   });
   grantLeasesForRows(store, sessionKey, path, entries);
@@ -738,6 +913,10 @@ interface TruncatedServeShape {
   clearFrom?: number;
 }
 
+type ServedMirrorWrite =
+  | { rows: ReadonlyArray<{ position: number; hash: string | null }>; denseHashes?: never }
+  | { denseHashes: readonly string[]; rows?: never };
+
 /** Clamp (`lineCount`) and clear (`clearFrom`) a served mirror, leaving the caller's copy intact. */
 function shapeMirror(
   mirror: readonly (string | null)[],
@@ -745,8 +924,7 @@ function shapeMirror(
 ): (string | null)[] {
   const shaped = [...mirror];
   if (shaped.length > shape.lineCount) shaped.length = shape.lineCount;
-  if (shape.clearFrom !== undefined)
-    for (let i = shape.clearFrom; i < shaped.length; i++) shaped[i] = null;
+  if (shape.clearFrom !== undefined) shaped.fill(null, shape.clearFrom);
   return shaped;
 }
 
@@ -761,12 +939,14 @@ function writeServeMirrorInner(
   store: HashStore,
   sessionKey: string,
   path: string,
-  rows: ReadonlyArray<{ position: number; hash: string | null }>,
+  write: ServedMirrorWrite,
   shape?: TruncatedServeShape,
 ): void {
   const before = readServedMirror(store, sessionKey, path);
-  const updated = shape ? shapeMirror(before, shape) : [...before];
-  patchServed(updated, rows);
+  const updated =
+    write.rows !== undefined
+      ? patchServed(shape ? shapeMirror(before, shape) : [...before], write.rows)
+      : patchServedDenseHashes(before, write.denseHashes, shape);
   const isNoOp = before.length === updated.length && before.every((v, i) => v === updated[i]);
   if (!isNoOp) {
     servedStmts(store.db).metaUpsertHashes(sessionKey, path, JSON.stringify(updated), Date.now());
@@ -788,7 +968,7 @@ function writeServeRecord(
 ): void {
   try {
     withStore(() => {
-      writeServeMirrorInner(store, sessionKey, path, rows, shape);
+      writeServeMirrorInner(store, sessionKey, path, { rows }, shape);
     });
   } catch (error) {
     reportDiagnostic(
@@ -865,26 +1045,56 @@ export function grantLeasesInTransaction(
   path: string,
   rows: ReadonlyArray<{ position: number; hash: string | null }>,
   contentHash: string,
-  options?: { refreshRemaining?: boolean },
-): void {
+  options?: { refreshRemaining?: boolean; validatedLineage?: ValidatedSnapshotLineage | null },
+): "refresh" | "upsert" | "none" {
   const live = rows.filter((row) => row.hash !== null);
   const refreshRemaining = options?.refreshRemaining === true;
-  if (live.length === 0 && !refreshRemaining) return;
+  if (live.length === 0 && !refreshRemaining) return "none";
   const stmts = servedStmts(db);
   const snapshot = stmts.snapshotByHash(path, contentHash);
-  if (!snapshot) return;
+  if (!snapshot) return "none";
+  const validatedOption = options?.validatedLineage;
+  let boundLineage: ValidatedSnapshotLineage | undefined;
+  if (validatedOption !== undefined) {
+    if (
+      validatedOption === null ||
+      !validatedSnapshotLineageMatches(
+        validatedOption,
+        snapshot.snapshot_id,
+        snapshot.snapshot_hash,
+      )
+    ) {
+      return "none";
+    }
+    boundLineage = validatedOption;
+  }
   const now = Date.now();
+  let strategy: "refresh" | "upsert" | "none" = "none";
   if (live.length > 0) {
     // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md
-    const byAnchor = new Map(
-      (live.length <= GRANT_PAGE_MAX
-        ? stmts.lineageForLines(
-            snapshot.snapshot_id,
-            live.map((row) => row.position + 1),
-          )
-        : stmts.lineageAnchorsOf(snapshot.snapshot_id)
-      ).map((entry) => [entry.anchor, entry]),
-    );
+    const entries =
+      boundLineage !== undefined
+        ? live.length <= GRANT_PAGE_MAX
+          ? decodeSnapshotLineageLinesIn(
+              boundLineage,
+              live.map((row) => row.position + 1),
+            ).map((row) => ({
+              anchor: row.anchor,
+              line_id: row.lineId,
+              canon_hash: String(row.canonHash),
+            }))
+          : decodeSnapshotLineageValidated(boundLineage).map((row) => ({
+              anchor: row.anchor,
+              line_id: row.lineId,
+              canon_hash: String(row.canonHash),
+            }))
+        : live.length <= GRANT_PAGE_MAX
+          ? stmts.lineageForLines(
+              snapshot.snapshot_id,
+              live.map((row) => row.position + 1),
+            )
+          : stmts.lineageAnchorsOf(snapshot.snapshot_id);
+    const byAnchor = new Map(entries.map((entry) => [entry.anchor, entry]));
     const grants = new Map<string, LeaseGrant>();
     for (const row of live) {
       const lineage = byAnchor.get(row.hash!);
@@ -896,11 +1106,16 @@ export function grantLeasesInTransaction(
         lineNumber: row.position + 1,
       });
     }
-    stmts.leaseUpsertMany(sessionKey, path, snapshot.snapshot_hash, now, [...grants.values()]);
+    const refreshed = stmts.leaseUpsertMany(sessionKey, path, snapshot.snapshot_hash, now, [
+      ...grants.values(),
+    ]);
+    strategy = refreshed ? "refresh" : "upsert";
   }
   if (refreshRemaining) {
     stmts.leaseRefreshSnapshotHash(sessionKey, path, snapshot.snapshot_hash, now);
+    strategy = strategy === "none" ? "refresh" : strategy;
   }
+  return strategy;
 }
 
 /**
@@ -913,8 +1128,9 @@ export function retireAbsentLeases(
   filePath: string,
   snapshotId: number,
   now: number = Date.now(),
+  validatedLineage?: ValidatedSnapshotLineage | null,
 ): void {
-  servedStmts(db).leaseRetireAbsent(now, filePath, snapshotId);
+  servedStmts(db).leaseRetireAbsent(now, filePath, snapshotId, validatedLineage);
 }
 
 /** One validated outline fold range, or `undefined` when the stored row is not one. */
@@ -1007,7 +1223,7 @@ export function recordServedMirrorInTransaction(
   db: DatabaseSync,
   sessionKey: string,
   path: string,
-  rows: ReadonlyArray<{ position: number; hash: string | null }>,
+  write: ServedMirrorWrite,
   options?: {
     /** Truncated-serve mirror shape: clamp to `lineCount`, clear from `clearFrom`. */
     shape?: { lineCount: number; clearFrom?: number };
@@ -1019,8 +1235,9 @@ export function recordServedMirrorInTransaction(
   if (options?.retireAnchors && options.retireAnchors.length > 0) {
     addRetiredAnchors(store, sessionKey, path, options.retireAnchors);
   }
-  if (rows.length === 0) return;
-  writeServeMirrorInner(store, sessionKey, path, rows, options?.shape);
+  const count = write.rows !== undefined ? write.rows.length : write.denseHashes.length;
+  if (count === 0) return;
+  writeServeMirrorInner(store, sessionKey, path, write, options?.shape);
 }
 
 function getReportedInner(store: HashStore, sessionKey: string, path: string): Set<string> {
@@ -1127,8 +1344,18 @@ function displacedHashes(
   current: readonly (string | null)[],
   updated: readonly (string | null)[],
 ): Set<string> {
-  const remaining = new Set(updated.filter((h): h is string => h !== null));
-  return new Set(current.filter((h): h is string => h !== null && !remaining.has(h)));
+  const displaced = new Set<string>();
+  for (let i = 0; i < current.length; i++) {
+    const hash = current[i];
+    if (hash !== null && hash !== undefined) displaced.add(hash);
+  }
+  if (displaced.size === 0) return displaced;
+  for (let i = 0; i < updated.length; i++) {
+    const hash = updated[i];
+    if (hash !== null && hash !== undefined) displaced.delete(hash);
+    if (displaced.size === 0) break;
+  }
+  return displaced;
 }
 
 async function retireAnchorsInner(
@@ -1265,11 +1492,11 @@ export function createSessionHandle(
           ));
       withStore(() => {
         const current = readServedMirror(store, sessionKey, path);
-        const updated = [...current];
+        let updated = [...current];
         if (input.rows.length > 0) {
           if (input.lineCount !== undefined && updated.length > input.lineCount)
             updated.length = input.lineCount;
-          patchServed(updated, input.rows);
+          updated = patchServed(updated, input.rows);
         } else if (input.lineCount !== undefined) {
           if (updated.length > input.lineCount) updated.length = input.lineCount;
         }
@@ -1378,9 +1605,22 @@ export function loadLease(
   return servedStmts(store.db).leaseGet(sessionKey, path, anchor);
 }
 
-/** Every file this session served one anchor for, ordered for stable output. */
-export function loadAnchorHomes(store: HashStore, sessionKey: string, anchor: string): string[] {
-  return servedStmts(store.db).leaseHomes(sessionKey, anchor);
+/**
+ * Every anchor's home files for this session in one query, each anchor's paths DISTINCT and ascending
+ * like the former per-anchor lookup, so a turn-local lease source can cache the map and filter the edited
+ * path per call without a per-anchor query.
+ */
+export function loadAnchorHomesForSession(
+  store: HashStore,
+  sessionKey: string,
+): Map<string, string[]> {
+  const homes = new Map<string, string[]>();
+  for (const row of servedStmts(store.db).leaseHomesBySession(sessionKey)) {
+    const list = homes.get(row.anchor);
+    if (list === undefined) homes.set(row.anchor, [row.file_path]);
+    else list.push(row.file_path);
+  }
+  return homes;
 }
 
 export function getServed(store: HashStore, sessionKey: string, path: string): (string | null)[] {

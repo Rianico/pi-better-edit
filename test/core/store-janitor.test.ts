@@ -41,6 +41,7 @@ import { CANON_VERSION } from "../../src/hashline/hash-identity.js";
 import { snapshotHashFor, upsertSnapshot } from "../../src/snapshot-store";
 import { initHasher } from "../../src/hashline/hasher";
 import { getWritableTempRoot } from "../support/fixtures";
+import { fixtureLineageFromAnchors } from "../support/lineage-fixture";
 
 beforeAll(async () => {
   await initHasher();
@@ -75,16 +76,13 @@ function countRows(db: DatabaseSync, sql: string, ...params: (string | number)[]
 
 /** A snapshot row of ANOTHER generation: exactly what the GC exists to remove. */
 function plantForeignSnapshot(db: DatabaseSync, path: string): number {
-  const row = db
+  const result = db
     .prepare(
-      "INSERT INTO file_snapshots (path, snapshot_hash, line_count, created_at, committed, anchor_generation) " +
-        "VALUES (?,?,?,?,1,?) RETURNING snapshot_id",
+      "INSERT INTO file_snapshots (path, snapshot_hash, line_count, created_at, committed, anchor_generation, lineage) " +
+        "VALUES (?,?,?,?,1,?,?)",
     )
-    .get(path, `${CANON_VERSION}:999:foreign`, 3, NOW, 999) as { snapshot_id: number };
-  db.prepare(
-    "INSERT INTO line_lineage (snapshot_id, line_number, line_id, canon_hash, anchor) VALUES (?,?,?,?,?)",
-  ).run(row.snapshot_id, 0, 987_654, "deadbeefdeadbeef", "zzz1");
-  return row.snapshot_id;
+    .run(path, `${CANON_VERSION}:999:foreign`, 3, NOW, 999, fixtureLineageFromAnchors(["zzz1"]));
+  return Number(result.lastInsertRowid);
 }
 
 /** A current-generation snapshot, the shape a real read materializes. */
@@ -260,9 +258,6 @@ describe("the janitor's GC", () => {
           foreignId,
         ),
       ).toBe(0);
-      expect(
-        countRows(store.db, "SELECT count(*) n FROM line_lineage WHERE snapshot_id = ?", foreignId),
-      ).toBe(0);
       expect(countRows(store.db, "SELECT count(*) n FROM file_snapshots")).toBe(1);
       expect(
         countRows(
@@ -368,19 +363,28 @@ describe("the janitor's GC", () => {
     });
   });
 
-  it("removes a lineage row orphaned by an interrupted write", async () => {
+  it("keeps lineage embedded on the snapshot row, so pruning leaves no orphan lineage table", async () => {
     await withStoreDir("pi-janitor-orphan-", async () => {
       const db = (await loadHashStore()).db;
-      db.exec("PRAGMA foreign_keys = OFF");
-      db.prepare(
-        "INSERT INTO line_lineage (snapshot_id, line_number, line_id, canon_hash, anchor) VALUES (?,?,?,?,?)",
-      ).run(424_242, 0, 1, "beef", "zzzz");
-      db.exec("PRAGMA foreign_keys = ON");
+      expect(
+        countRows(
+          db,
+          "SELECT count(*) n FROM sqlite_master WHERE type = 'table' AND name = 'line_lineage'",
+        ),
+      ).toBe(0);
+      const foreignId = plantForeignSnapshot(db, "/orphan.ts");
+      expect(
+        countRows(
+          db,
+          "SELECT count(*) n FROM file_snapshots WHERE snapshot_id = ? AND length(lineage) > 0",
+          foreignId,
+        ),
+      ).toBe(1);
 
       const outcome = runJanitor({ db, now: NOW, settings: SETTINGS });
-      expect(outcome.deleted.lineage).toBe(1);
+      expect(outcome.deleted.snapshots).toBe(1);
       expect(
-        countRows(db, "SELECT count(*) n FROM line_lineage WHERE snapshot_id = ?", 424_242),
+        countRows(db, "SELECT count(*) n FROM file_snapshots WHERE snapshot_id = ?", foreignId),
       ).toBe(0);
     });
   });

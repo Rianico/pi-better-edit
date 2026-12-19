@@ -11,6 +11,7 @@ import {
   getText,
   extractHash,
 } from "../support/fixtures";
+import { updateSnapshotLineage } from "../support/lineage-fixture";
 
 const home = useTestHome();
 
@@ -413,11 +414,12 @@ describe("checksum miss aligns drifted content against the latest lineage", () =
     const secondA = prior[2]!;
 
     // Ref: docs/spec/content-addressed-line-identity-mvcc.md — NULL raw_hash (a pre-#344 row) is no evidence, never a match.
-    store.db
-      .prepare(
-        "UPDATE line_lineage SET raw_hash = NULL WHERE snapshot_id = (SELECT MAX(snapshot_id) FROM file_snapshots WHERE path = ?)",
-      )
-      .run(path);
+    const latestSnapshot = store.db
+      .prepare("SELECT MAX(snapshot_id) AS id FROM file_snapshots WHERE path = ?")
+      .get(path) as { id: number };
+    updateSnapshotLineage(store.db, latestSnapshot.id, (lines) =>
+      lines.map((line) => ({ ...line, rawHash: null })),
+    );
 
     const retired = new Set<string>();
     const drifted = await defaultHashIdentity.hashesFor("x\na\ny\n", {
