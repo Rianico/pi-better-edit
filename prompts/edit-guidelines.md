@@ -1,2 +1,3 @@
 - edit: copy only the 4-char hash before `│` into `anchor_from`/`anchor_to`, and omit `HASH│` prefixes from `text`.
 - edit: post-edit diffs serve fresh anchors; chain follow-up edits from them without re-reading.
+- edit: use `dry_run: true` to preview complex or high-value edits without writing; skip it for standard edits (extra turn). Dry-run diffs grant no new anchors.
