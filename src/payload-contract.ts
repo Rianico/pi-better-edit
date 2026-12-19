@@ -159,7 +159,6 @@ export const editItemSchema = Type.Object(
   {
     anchor_from: anchorFromSchema,
     anchor_to: anchorToSchema,
-    // Ref: docs/.archive_adrs/0036-optional-wire-fields-declared-nullable.md
     at: editAtSchema,
     text: Type.Optional(
       Type.Union([
@@ -168,7 +167,6 @@ export const editItemSchema = Type.Object(
       ]),
     ),
     text_ref: Type.Optional(Type.Union([textRefSchema, Type.Null()])),
-    // Ref: docs/.archive_adrs/0036-optional-wire-fields-declared-nullable.md
     range: Type.Optional(
       Type.Union(
         [
