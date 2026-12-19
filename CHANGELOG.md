@@ -4,6 +4,8 @@
 
 ### Bug Fixes
 
+* **edit:** bound the model-facing diff text for `edit`, `undo_last_edit` and batch results to 400 lines and 80 KiB with an exact truncation hint, while `details.diff`, served rows and persisted bytes stay raw. (#444)
+
 * **edit:** preserve recorded-history rendering for historical edit calls omitting `at`, so transcript entries from before `at` became required keep showing the file path and edit count. (#437)
 
 * **contracts:** harden `edit`, `read`, and `undo_last_edit` schemas and admission: mark `edit[].range` internal, trim the `edit.mode` enum prose, bound `undo_last_edit.path`, reject whitespace-only `text_ref.file` and malformed normalized `span.file`, and fail `read` `mode: null` with `E_BAD_PAYLOAD`. (#438)
