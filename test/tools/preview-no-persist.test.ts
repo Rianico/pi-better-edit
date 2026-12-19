@@ -28,7 +28,10 @@ describe("compPreview no-persist guarantee", () => {
       const cHash = hashes[2]!;
 
       const preview = await compPreview(
-        { file: "sample.txt", edits: [{ anchor_from: bHash, anchor_to: cHash, text: "B" }] },
+        {
+          file: "sample.txt",
+          edits: [{ at: "in-place", anchor_from: bHash, anchor_to: cHash, text: "B" }],
+        },
         cwd,
         ctx,
       );
@@ -55,7 +58,7 @@ describe("compPreview no-persist guarantee", () => {
       await compPreview(
         {
           file: "sample.txt",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[2]!, text: "X\nY" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[2]!, text: "X\nY" }],
         },
         cwd,
         ctx,
@@ -80,7 +83,7 @@ describe("compPreview no-persist guarantee", () => {
       const preview = await compPreview(
         {
           file: "sample.txt",
-          edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[2]!, text: "x" }],
+          edits: [{ at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[2]!, text: "x" }],
         },
         cwd,
         ctx,
@@ -115,7 +118,7 @@ describe("compPreview no-persist guarantee", () => {
       const preview = await compPreview(
         {
           file: "sample.txt",
-          edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[1]!, text: "X" }],
+          edits: [{ at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[1]!, text: "X" }],
         },
         cwd,
         ctx,
@@ -152,7 +155,10 @@ describe("compPreview no-persist guarantee", () => {
       await writeFile(path, "alpha\nBETA\ngamma\n", "utf-8");
 
       const preview = await compPreview(
-        { file: "sample.txt", edits: [{ anchor_from: alphaRef, anchor_to: gammaRef, text: "X" }] },
+        {
+          file: "sample.txt",
+          edits: [{ at: "in-place", anchor_from: alphaRef, anchor_to: gammaRef, text: "X" }],
+        },
         cwd,
         ctx,
       );
@@ -163,7 +169,7 @@ describe("compPreview no-persist guarantee", () => {
           "e1",
           {
             file: "sample.txt",
-            edits: [{ anchor_from: alphaRef, anchor_to: gammaRef, text: "X" }],
+            edits: [{ at: "in-place", anchor_from: alphaRef, anchor_to: gammaRef, text: "X" }],
           },
           undefined,
           undefined,
@@ -200,7 +206,7 @@ describe("compPreview no-persist guarantee", () => {
       const preview = await compPreview(
         {
           file: "sample.txt",
-          edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[3]!, text: "X" }],
+          edits: [{ at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[3]!, text: "X" }],
         },
         cwd,
         ctx,
@@ -212,7 +218,7 @@ describe("compPreview no-persist guarantee", () => {
           "e1",
           {
             file: "sample.txt",
-            edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[2]!, text: "X" }],
+            edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[2]!, text: "X" }],
           },
           undefined,
           undefined,

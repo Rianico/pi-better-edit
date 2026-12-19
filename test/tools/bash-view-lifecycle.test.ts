@@ -115,6 +115,7 @@ describe("bash view lifecycle", () => {
           file: "f.txt",
           edits: [
             {
+              at: "in-place",
               anchor_from: anchorFor(rows, "line2"),
               anchor_to: anchorFor(rows, "line2"),
               text: "LINE2",
@@ -160,7 +161,14 @@ describe("bash view lifecycle", () => {
           "e0",
           {
             file: "f.txt",
-            edits: [{ anchor_from: allHashes[4]!, anchor_to: allHashes[4]!, text: "LINE5" }],
+            edits: [
+              {
+                at: "in-place",
+                anchor_from: allHashes[4]!,
+                anchor_to: allHashes[4]!,
+                text: "LINE5",
+              },
+            ],
           },
           undefined,
           undefined,
@@ -174,6 +182,7 @@ describe("bash view lifecycle", () => {
           file: "f.txt",
           edits: [
             {
+              at: "in-place",
               anchor_from: anchorFor(rows, "line18"),
               anchor_to: anchorFor(rows, "line18"),
               text: "LINE18",
@@ -212,7 +221,14 @@ describe("bash view lifecycle", () => {
           "e0",
           {
             file: "sub/f.txt",
-            edits: [{ anchor_from: subHashes[0]!, anchor_to: subHashes[0]!, text: "LINE1" }],
+            edits: [
+              {
+                at: "in-place",
+                anchor_from: subHashes[0]!,
+                anchor_to: subHashes[0]!,
+                text: "LINE1",
+              },
+            ],
           },
           undefined,
           undefined,
@@ -323,7 +339,10 @@ describe("bash view lifecycle", () => {
       await expect(
         editTool.execute(
           "e1",
-          { file: "f.txt", edits: [{ anchor_from: anchor, anchor_to: anchor, text: "LINE3" }] },
+          {
+            file: "f.txt",
+            edits: [{ at: "in-place", anchor_from: anchor, anchor_to: anchor, text: "LINE3" }],
+          },
           undefined,
           undefined,
           ctxB,
@@ -351,6 +370,7 @@ describe("bash view lifecycle", () => {
           file: "f.txt",
           edits: [
             {
+              at: "in-place",
               anchor_from: anchorFor(rows, "line4"),
               anchor_to: anchorFor(rows, "line4"),
               text: "LINE4",
@@ -384,7 +404,14 @@ describe("bash view lifecycle", () => {
           "e1",
           {
             file: "f.txt",
-            edits: [{ anchor_from: allHashes[1]!, anchor_to: allHashes[1]!, text: "LINE2" }],
+            edits: [
+              {
+                at: "in-place",
+                anchor_from: allHashes[1]!,
+                anchor_to: allHashes[1]!,
+                text: "LINE2",
+              },
+            ],
           },
           undefined,
           undefined,
@@ -440,6 +467,7 @@ describe("bash view lifecycle", () => {
           file: "f.txt",
           edits: [
             {
+              at: "in-place",
               anchor_from: anchorFor(rows, "line2"),
               anchor_to: anchorFor(rows, "line2"),
               text: "LINE2",
@@ -477,6 +505,7 @@ describe("bash view lifecycle", () => {
           file: "f.txt",
           edits: [
             {
+              at: "in-place",
               anchor_from: anchorFor(rows, "line3"),
               anchor_to: anchorFor(rows, "line3"),
               text: "LINE3",
@@ -552,6 +581,7 @@ describe("bash view lifecycle", () => {
             file: "f.txt",
             edits: [
               {
+                at: "in-place",
                 anchor_from: decoyHashes[0]!,
                 anchor_to: decoyHashes[0]!,
                 text: "LINE1",
@@ -600,6 +630,7 @@ describe("bash search interception (I1a #73)", () => {
           file: "f.txt",
           edits: [
             {
+              at: "in-place",
               anchor_from: anchorFor(rows, "line3"),
               anchor_to: anchorFor(rows, "line3"),
               text: "LINE3",
@@ -642,7 +673,9 @@ describe("bash search interception (I1a #73)", () => {
           "e0",
           {
             file: "f.txt",
-            edits: [{ anchor_from: allHashes[2]!, anchor_to: allHashes[2]!, text: "L3" }],
+            edits: [
+              { at: "in-place", anchor_from: allHashes[2]!, anchor_to: allHashes[2]!, text: "L3" },
+            ],
           },
           undefined,
           undefined,
@@ -656,6 +689,7 @@ describe("bash search interception (I1a #73)", () => {
           file: "f.txt",
           edits: [
             {
+              at: "in-place",
               anchor_from: anchorFor(rows, "line4"),
               anchor_to: anchorFor(rows, "line4"),
               text: "LINE4",
@@ -707,7 +741,14 @@ describe("bash search interception (I1a #73)", () => {
           "e0",
           {
             file: "over.txt",
-            edits: [{ anchor_from: overHashes[0]!, anchor_to: overHashes[0]!, text: "L1" }],
+            edits: [
+              {
+                at: "in-place",
+                anchor_from: overHashes[0]!,
+                anchor_to: overHashes[0]!,
+                text: "L1",
+              },
+            ],
           },
           undefined,
           undefined,
@@ -748,7 +789,9 @@ describe("bash search interception (I1a #73)", () => {
           "e0",
           {
             file: "f.txt",
-            edits: [{ anchor_from: allHashes[2]!, anchor_to: allHashes[2]!, text: "L3" }],
+            edits: [
+              { at: "in-place", anchor_from: allHashes[2]!, anchor_to: allHashes[2]!, text: "L3" },
+            ],
           },
           undefined,
           undefined,
@@ -801,7 +844,14 @@ describe("bash search interception (I1a #73)", () => {
           "e0",
           {
             file: "f.txt",
-            edits: [{ anchor_from: staleHashes[2]!, anchor_to: staleHashes[2]!, text: "L3" }],
+            edits: [
+              {
+                at: "in-place",
+                anchor_from: staleHashes[2]!,
+                anchor_to: staleHashes[2]!,
+                text: "L3",
+              },
+            ],
           },
           undefined,
           undefined,
@@ -1040,7 +1090,14 @@ describe("bash multi-range sed lifecycle (Tier-2 item 7)", () => {
           "e0",
           {
             file: "f.txt",
-            edits: [{ anchor_from: allHashes[4]!, anchor_to: allHashes[4]!, text: "LINE5" }],
+            edits: [
+              {
+                at: "in-place",
+                anchor_from: allHashes[4]!,
+                anchor_to: allHashes[4]!,
+                text: "LINE5",
+              },
+            ],
           },
           undefined,
           undefined,
@@ -1054,6 +1111,7 @@ describe("bash multi-range sed lifecycle (Tier-2 item 7)", () => {
           file: "f.txt",
           edits: [
             {
+              at: "in-place",
               anchor_from: anchorFor(rows, "line18"),
               anchor_to: anchorFor(rows, "line18"),
               text: "LINE18",
@@ -1086,7 +1144,14 @@ describe("bash multi-range sed lifecycle (Tier-2 item 7)", () => {
           "e1",
           {
             file: "f.txt",
-            edits: [{ anchor_from: allHashes[0]!, anchor_to: allHashes[0]!, text: "LINE1" }],
+            edits: [
+              {
+                at: "in-place",
+                anchor_from: allHashes[0]!,
+                anchor_to: allHashes[0]!,
+                text: "LINE1",
+              },
+            ],
           },
           undefined,
           undefined,
@@ -1158,6 +1223,7 @@ describe("bash numbered view lifecycle (Tier-2 item 8)", () => {
             file: "f.txt",
             edits: [
               {
+                at: "in-place",
                 anchor_from: anchorFor(rows, target),
                 anchor_to: anchorFor(rows, target),
                 text: "X",
@@ -1202,6 +1268,7 @@ describe("bash numbered view lifecycle (Tier-2 item 8)", () => {
           file: "f.txt",
           edits: [
             {
+              at: "in-place",
               anchor_from: anchorFor(nlRows, "line6"),
               anchor_to: anchorFor(nlRows, "line6"),
               text: "X",
@@ -1270,7 +1337,9 @@ describe("bash filter-stage lifecycle (Tier-3 item 9)", () => {
           "e0",
           {
             file: "f.txt",
-            edits: [{ anchor_from: allHashes[1]!, anchor_to: allHashes[1]!, text: "X" }],
+            edits: [
+              { at: "in-place", anchor_from: allHashes[1]!, anchor_to: allHashes[1]!, text: "X" },
+            ],
           },
           undefined,
           undefined,
@@ -1283,6 +1352,7 @@ describe("bash filter-stage lifecycle (Tier-3 item 9)", () => {
           file: "f.txt",
           edits: [
             {
+              at: "in-place",
               anchor_from: anchorFor(rows, "keep2"),
               anchor_to: anchorFor(rows, "keep2"),
               text: "KEEP2",
@@ -1345,6 +1415,7 @@ describe("bash filter-stage lifecycle (Tier-3 item 9)", () => {
           file: "f.txt",
           edits: [
             {
+              at: "in-place",
               anchor_from: anchorFor(rows, "line2"),
               anchor_to: anchorFor(rows, "line2"),
               text: "LINE2",
@@ -1386,7 +1457,9 @@ describe("bash filter-stage lifecycle (Tier-3 item 9)", () => {
           "e0",
           {
             file: "f.txt",
-            edits: [{ anchor_from: allHashes[1]!, anchor_to: allHashes[1]!, text: "X" }],
+            edits: [
+              { at: "in-place", anchor_from: allHashes[1]!, anchor_to: allHashes[1]!, text: "X" },
+            ],
           },
           undefined,
           undefined,
@@ -1399,6 +1472,7 @@ describe("bash filter-stage lifecycle (Tier-3 item 9)", () => {
           file: "f.txt",
           edits: [
             {
+              at: "in-place",
               anchor_from: anchorFor(rows, "hit1"),
               anchor_to: anchorFor(rows, "hit1"),
               text: "HIT",
@@ -1439,7 +1513,9 @@ describe("bash filter-stage lifecycle (Tier-3 item 9)", () => {
           "e0",
           {
             file: "f.txt",
-            edits: [{ anchor_from: allHashes[0]!, anchor_to: allHashes[0]!, text: "X" }],
+            edits: [
+              { at: "in-place", anchor_from: allHashes[0]!, anchor_to: allHashes[0]!, text: "X" },
+            ],
           },
           undefined,
           undefined,
@@ -1466,7 +1542,9 @@ describe("bash filter-stage lifecycle (Tier-3 item 9)", () => {
           "e0",
           {
             file: "f.txt",
-            edits: [{ anchor_from: allHashes[0]!, anchor_to: allHashes[0]!, text: "X" }],
+            edits: [
+              { at: "in-place", anchor_from: allHashes[0]!, anchor_to: allHashes[0]!, text: "X" },
+            ],
           },
           undefined,
           undefined,
@@ -1513,6 +1591,7 @@ describe("bash multi-file and recursive lifecycle (Tier-3 item 10)", () => {
             file,
             edits: [
               {
+                at: "in-place",
                 anchor_from: anchorFor(rows, content),
                 anchor_to: anchorFor(rows, content),
                 text: "X",
@@ -1550,7 +1629,10 @@ describe("bash multi-file and recursive lifecycle (Tier-3 item 10)", () => {
       await expect(
         editTool.execute(
           "e0",
-          { file: "a.txt", edits: [{ anchor_from: hashes[2]!, anchor_to: hashes[2]!, text: "X" }] },
+          {
+            file: "a.txt",
+            edits: [{ at: "in-place", anchor_from: hashes[2]!, anchor_to: hashes[2]!, text: "X" }],
+          },
           undefined,
           undefined,
           ctx,
@@ -1591,7 +1673,10 @@ describe("bash multi-file and recursive lifecycle (Tier-3 item 10)", () => {
       await expect(
         editTool.execute(
           "e0",
-          { file: "a.txt", edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "X" }] },
+          {
+            file: "a.txt",
+            edits: [{ at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "X" }],
+          },
           undefined,
           undefined,
           ctx,
@@ -1641,7 +1726,9 @@ describe("bash multi-file and recursive lifecycle (Tier-3 item 10)", () => {
           "e0",
           {
             file: "sub/node_modules/dep/leak.txt",
-            edits: [{ anchor_from: leakHashes[1]!, anchor_to: leakHashes[1]!, text: "X" }],
+            edits: [
+              { at: "in-place", anchor_from: leakHashes[1]!, anchor_to: leakHashes[1]!, text: "X" },
+            ],
           },
           undefined,
           undefined,
@@ -1697,7 +1784,10 @@ describe("bash multi-file and recursive lifecycle (Tier-3 item 10)", () => {
       await expect(
         editTool.execute(
           "e0",
-          { file: "a.txt", edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "X" }] },
+          {
+            file: "a.txt",
+            edits: [{ at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "X" }],
+          },
           undefined,
           undefined,
           ctx,
@@ -1744,7 +1834,9 @@ describe("bash line-set consumer lifecycle (Tier-3 item 11)", () => {
           "e0",
           {
             file: "f.txt",
-            edits: [{ anchor_from: allHashes[2]!, anchor_to: allHashes[2]!, text: "X" }],
+            edits: [
+              { at: "in-place", anchor_from: allHashes[2]!, anchor_to: allHashes[2]!, text: "X" },
+            ],
           },
           undefined,
           undefined,
@@ -1757,6 +1849,7 @@ describe("bash line-set consumer lifecycle (Tier-3 item 11)", () => {
           file: "f.txt",
           edits: [
             {
+              at: "in-place",
               anchor_from: anchorFor(rows, "beta"),
               anchor_to: anchorFor(rows, "beta"),
               text: "BETA",
@@ -1799,7 +1892,9 @@ describe("bash line-set consumer lifecycle (Tier-3 item 11)", () => {
           "e0",
           {
             file: "f.txt",
-            edits: [{ anchor_from: allHashes[1]!, anchor_to: allHashes[1]!, text: "X" }],
+            edits: [
+              { at: "in-place", anchor_from: allHashes[1]!, anchor_to: allHashes[1]!, text: "X" },
+            ],
           },
           undefined,
           undefined,
@@ -1812,6 +1907,7 @@ describe("bash line-set consumer lifecycle (Tier-3 item 11)", () => {
           file: "f.txt",
           edits: [
             {
+              at: "in-place",
               anchor_from: anchorFor(rows, "y"),
               anchor_to: anchorFor(rows, "y"),
               text: "Y",
@@ -1857,7 +1953,9 @@ describe("bash line-set consumer lifecycle (Tier-3 item 11)", () => {
           "e0",
           {
             file: "f.txt",
-            edits: [{ anchor_from: allHashes[2]!, anchor_to: allHashes[2]!, text: "X" }],
+            edits: [
+              { at: "in-place", anchor_from: allHashes[2]!, anchor_to: allHashes[2]!, text: "X" },
+            ],
           },
           undefined,
           undefined,
@@ -1870,6 +1968,7 @@ describe("bash line-set consumer lifecycle (Tier-3 item 11)", () => {
           file: "f.txt",
           edits: [
             {
+              at: "in-place",
               anchor_from: anchorFor(rows, "line4"),
               anchor_to: anchorFor(rows, "line4"),
               text: "LINE4",
@@ -1913,7 +2012,9 @@ describe("bash line-set consumer lifecycle (Tier-3 item 11)", () => {
           "e0",
           {
             file: "f.txt",
-            edits: [{ anchor_from: allHashes[0]!, anchor_to: allHashes[0]!, text: "X" }],
+            edits: [
+              { at: "in-place", anchor_from: allHashes[0]!, anchor_to: allHashes[0]!, text: "X" },
+            ],
           },
           undefined,
           undefined,
@@ -1995,7 +2096,9 @@ describe("bash line-set consumer lifecycle (Tier-3 item 11)", () => {
           "e0",
           {
             file: "f.txt",
-            edits: [{ anchor_from: allHashes[0]!, anchor_to: allHashes[0]!, text: "X" }],
+            edits: [
+              { at: "in-place", anchor_from: allHashes[0]!, anchor_to: allHashes[0]!, text: "X" },
+            ],
           },
           undefined,
           undefined,
@@ -2023,7 +2126,9 @@ describe("bash line-set consumer lifecycle (Tier-3 item 11)", () => {
           "e0",
           {
             file: "f.txt",
-            edits: [{ anchor_from: allHashes[0]!, anchor_to: allHashes[0]!, text: "X" }],
+            edits: [
+              { at: "in-place", anchor_from: allHashes[0]!, anchor_to: allHashes[0]!, text: "X" },
+            ],
           },
           undefined,
           undefined,
@@ -2054,7 +2159,9 @@ describe("bash line-set consumer lifecycle (Tier-3 item 11)", () => {
           "e0",
           {
             file: "f.txt",
-            edits: [{ anchor_from: allHashes[0]!, anchor_to: allHashes[0]!, text: "X" }],
+            edits: [
+              { at: "in-place", anchor_from: allHashes[0]!, anchor_to: allHashes[0]!, text: "X" },
+            ],
           },
           undefined,
           undefined,
@@ -2397,7 +2504,9 @@ describe("bash search — pipelined head/tail slices (#135 W1)", () => {
           "e0",
           {
             file: "f.txt",
-            edits: [{ anchor_from: allHashes[4]!, anchor_to: allHashes[4]!, text: "L5" }],
+            edits: [
+              { at: "in-place", anchor_from: allHashes[4]!, anchor_to: allHashes[4]!, text: "L5" },
+            ],
           },
           undefined,
           undefined,
@@ -2410,6 +2519,7 @@ describe("bash search — pipelined head/tail slices (#135 W1)", () => {
           file: "f.txt",
           edits: [
             {
+              at: "in-place",
               anchor_from: anchorFor(rows, "line2"),
               anchor_to: anchorFor(rows, "line2"),
               text: "LINE2",
@@ -2446,7 +2556,9 @@ describe("bash search — pipelined head/tail slices (#135 W1)", () => {
           "e0",
           {
             file: "f.txt",
-            edits: [{ anchor_from: allHashes[0]!, anchor_to: allHashes[0]!, text: "L1" }],
+            edits: [
+              { at: "in-place", anchor_from: allHashes[0]!, anchor_to: allHashes[0]!, text: "L1" },
+            ],
           },
           undefined,
           undefined,
@@ -2459,6 +2571,7 @@ describe("bash search — pipelined head/tail slices (#135 W1)", () => {
           file: "f.txt",
           edits: [
             {
+              at: "in-place",
               anchor_from: anchorFor(rows, "line10"),
               anchor_to: anchorFor(rows, "line10"),
               text: "LINE10",
@@ -2558,7 +2671,9 @@ describe("bash compound envelope (#135 C4)", () => {
           "e0",
           {
             file: "f.txt",
-            edits: [{ anchor_from: allHashes[5]!, anchor_to: allHashes[5]!, text: "L6" }],
+            edits: [
+              { at: "in-place", anchor_from: allHashes[5]!, anchor_to: allHashes[5]!, text: "L6" },
+            ],
           },
           undefined,
           undefined,
@@ -2571,6 +2686,7 @@ describe("bash compound envelope (#135 C4)", () => {
           file: "f.txt",
           edits: [
             {
+              at: "in-place",
               anchor_from: anchorFor(rows, "line2"),
               anchor_to: anchorFor(rows, "line2"),
               text: "L2",
@@ -2609,7 +2725,9 @@ describe("bash compound envelope (#135 C4)", () => {
           "e0",
           {
             file: "f.txt",
-            edits: [{ anchor_from: allHashes[3]!, anchor_to: allHashes[3]!, text: "L4" }],
+            edits: [
+              { at: "in-place", anchor_from: allHashes[3]!, anchor_to: allHashes[3]!, text: "L4" },
+            ],
           },
           undefined,
           undefined,
@@ -2622,6 +2740,7 @@ describe("bash compound envelope (#135 C4)", () => {
           file: "f.txt",
           edits: [
             {
+              at: "in-place",
               anchor_from: anchorFor(rows, "line2"),
               anchor_to: anchorFor(rows, "line2"),
               text: "L2",
@@ -2659,7 +2778,9 @@ describe("bash compound envelope (#135 C4)", () => {
           "e0",
           {
             file: "f.txt",
-            edits: [{ anchor_from: allHashes[1]!, anchor_to: allHashes[1]!, text: "L2" }],
+            edits: [
+              { at: "in-place", anchor_from: allHashes[1]!, anchor_to: allHashes[1]!, text: "L2" },
+            ],
           },
           undefined,
           undefined,
@@ -2698,7 +2819,9 @@ describe("bash compound envelope (#135 C4)", () => {
           "e0",
           {
             file: "f.txt",
-            edits: [{ anchor_from: allHashes[4]!, anchor_to: allHashes[4]!, text: "LX" }],
+            edits: [
+              { at: "in-place", anchor_from: allHashes[4]!, anchor_to: allHashes[4]!, text: "LX" },
+            ],
           },
           undefined,
           undefined,
@@ -2711,6 +2834,7 @@ describe("bash compound envelope (#135 C4)", () => {
           file: "f.txt",
           edits: [
             {
+              at: "in-place",
               anchor_from: anchorFor(rows, "line2"),
               anchor_to: anchorFor(rows, "line2"),
               text: "L2",
@@ -2744,6 +2868,7 @@ describe("bash compound envelope (#135 C4)", () => {
           file: "f.txt",
           edits: [
             {
+              at: "in-place",
               anchor_from: anchorFor(rowsOf(text!), "line10"),
               anchor_to: anchorFor(rowsOf(text!), "line10"),
               text: "L10",
@@ -2796,7 +2921,9 @@ describe("bash compound envelope (#135 C4)", () => {
           "e0",
           {
             file: "f.txt",
-            edits: [{ anchor_from: allHashes[4]!, anchor_to: allHashes[4]!, text: "LX" }],
+            edits: [
+              { at: "in-place", anchor_from: allHashes[4]!, anchor_to: allHashes[4]!, text: "LX" },
+            ],
           },
           undefined,
           undefined,
@@ -2809,6 +2936,7 @@ describe("bash compound envelope (#135 C4)", () => {
           file: "f.txt",
           edits: [
             {
+              at: "in-place",
               anchor_from: anchorFor(rowsOf(text!), "line10"),
               anchor_to: anchorFor(rowsOf(text!), "line10"),
               text: "L10",
@@ -2853,7 +2981,12 @@ describe("bash serve attribution guards (#175)", () => {
       await expect(
         editTool.execute(
           "e0",
-          { file: "a", edits: [{ anchor_from: hashesA[0]!, anchor_to: hashesA[0]!, text: "X" }] },
+          {
+            file: "a",
+            edits: [
+              { at: "in-place", anchor_from: hashesA[0]!, anchor_to: hashesA[0]!, text: "X" },
+            ],
+          },
           undefined,
           undefined,
           ctx,
@@ -2877,7 +3010,12 @@ describe("bash serve attribution guards (#175)", () => {
       await expect(
         editTool.execute(
           "e0",
-          { file: "a", edits: [{ anchor_from: hashesA[0]!, anchor_to: hashesA[0]!, text: "X" }] },
+          {
+            file: "a",
+            edits: [
+              { at: "in-place", anchor_from: hashesA[0]!, anchor_to: hashesA[0]!, text: "X" },
+            ],
+          },
           undefined,
           undefined,
           ctx,
@@ -2904,6 +3042,7 @@ describe("bash serve attribution guards (#175)", () => {
           file: "a",
           edits: [
             {
+              at: "in-place",
               anchor_from: anchorFor(rows, "b.txt:3:x"),
               anchor_to: anchorFor(rows, "b.txt:3:x"),
               text: "X",
@@ -2939,7 +3078,10 @@ describe("bash serve attribution guards (#175)", () => {
       await expect(
         editTool.execute(
           "e0",
-          { file: "f.txt", edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "X" }] },
+          {
+            file: "f.txt",
+            edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "X" }],
+          },
           undefined,
           undefined,
           ctx,
@@ -2962,6 +3104,7 @@ describe("bash serve attribution guards (#175)", () => {
           file: "f.txt",
           edits: [
             {
+              at: "in-place",
               anchor_from: anchorFor(rows, "line2"),
               anchor_to: anchorFor(rows, "line2"),
               text: "L2",
@@ -2997,7 +3140,14 @@ describe("bash serve attribution guards (#175)", () => {
             "e0",
             {
               file: "f.txt",
-              edits: [{ anchor_from: allHashes[idx]!, anchor_to: allHashes[idx]!, text: "LX" }],
+              edits: [
+                {
+                  at: "in-place",
+                  anchor_from: allHashes[idx]!,
+                  anchor_to: allHashes[idx]!,
+                  text: "LX",
+                },
+              ],
             },
             undefined,
             undefined,
@@ -3011,7 +3161,12 @@ describe("bash serve attribution guards (#175)", () => {
         {
           file: "f.txt",
           edits: [
-            { anchor_from: anchorFor(rows, "s1"), anchor_to: anchorFor(rows, "s1"), text: "L1" },
+            {
+              at: "in-place",
+              anchor_from: anchorFor(rows, "s1"),
+              anchor_to: anchorFor(rows, "s1"),
+              text: "L1",
+            },
           ],
         },
         undefined,
@@ -3046,6 +3201,7 @@ describe("bash serve attribution guards (#175)", () => {
           file: "c.txt",
           edits: [
             {
+              at: "in-place",
               anchor_from: anchorFor(rowsOf(text!), "c2"),
               anchor_to: anchorFor(rowsOf(text!), "c2"),
               text: "C2",
@@ -3075,7 +3231,9 @@ describe("bash serve attribution guards (#175)", () => {
           "e0",
           {
             file: "b.txt",
-            edits: [{ anchor_from: hashesB[0]!, anchor_to: hashesB[0]!, text: "X" }],
+            edits: [
+              { at: "in-place", anchor_from: hashesB[0]!, anchor_to: hashesB[0]!, text: "X" },
+            ],
           },
           undefined,
           undefined,
@@ -3102,6 +3260,7 @@ describe("bash serve attribution guards (#175)", () => {
           file: "b.txt",
           edits: [
             {
+              at: "in-place",
               anchor_from: anchorFor(rowsOf(text!), "m1"),
               anchor_to: anchorFor(rowsOf(text!), "m1"),
               text: "B",
@@ -3144,7 +3303,12 @@ describe("bash serve attribution guards (#175)", () => {
         {
           file: "f.txt",
           edits: [
-            { anchor_from: rows[0]!.split("│")[0]!, anchor_to: rows[0]!.split("│")[0]!, text: "E" },
+            {
+              at: "in-place",
+              anchor_from: rows[0]!.split("│")[0]!,
+              anchor_to: rows[0]!.split("│")[0]!,
+              text: "E",
+            },
           ],
         },
         undefined,
@@ -3214,7 +3378,7 @@ describe("bash context search serving (#183)", () => {
           "e0",
           {
             file: "f.txt",
-            edits: [{ anchor_from: hashes[4]!, anchor_to: hashes[4]!, text: "L5" }],
+            edits: [{ at: "in-place", anchor_from: hashes[4]!, anchor_to: hashes[4]!, text: "L5" }],
           },
           undefined,
           undefined,
@@ -3227,7 +3391,12 @@ describe("bash context search serving (#183)", () => {
         {
           file: "f.txt",
           edits: [
-            { anchor_from: anchorFor(rows, "l2"), anchor_to: anchorFor(rows, "l2"), text: "L2" },
+            {
+              at: "in-place",
+              anchor_from: anchorFor(rows, "l2"),
+              anchor_to: anchorFor(rows, "l2"),
+              text: "L2",
+            },
           ],
         },
         undefined,
@@ -3280,7 +3449,7 @@ describe("bash context search serving (#183)", () => {
           "e0",
           {
             file: "f.txt",
-            edits: [{ anchor_from: hashes[6]!, anchor_to: hashes[6]!, text: "L7" }],
+            edits: [{ at: "in-place", anchor_from: hashes[6]!, anchor_to: hashes[6]!, text: "L7" }],
           },
           undefined,
           undefined,
@@ -3376,7 +3545,10 @@ describe("bash context search serving (#183)", () => {
       await expect(
         editTool.execute(
           "e0",
-          { file: "f.txt", edits: [{ anchor_from: hashes[2]!, anchor_to: hashes[2]!, text: "P" }] },
+          {
+            file: "f.txt",
+            edits: [{ at: "in-place", anchor_from: hashes[2]!, anchor_to: hashes[2]!, text: "P" }],
+          },
           undefined,
           undefined,
           ctx,
@@ -3403,7 +3575,7 @@ describe("bash context search serving (#183)", () => {
           "e0",
           {
             file: "f.txt",
-            edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "L2" }],
+            edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "L2" }],
           },
           undefined,
           undefined,

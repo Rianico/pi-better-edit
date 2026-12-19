@@ -381,7 +381,7 @@ describe("auto-read after write", () => {
           toolCallId: "edit-1",
           input: {
             file: "edit.txt",
-            edits: [{ anchor_from: "abc", anchor_to: "abc", text: "BETA" }],
+            edits: [{ at: "in-place", anchor_from: "abc", anchor_to: "abc", text: "BETA" }],
           },
           content: [
             {

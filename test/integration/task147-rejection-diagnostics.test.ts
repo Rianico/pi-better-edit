@@ -68,8 +68,13 @@ describe("task-147 rejection diagnostics", () => {
           {
             file: "sample.ts",
             edits: [
-              { anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ALPHA" },
-              { anchor_from: hashes[1]!, anchor_to: hashes[2]!, text: "BETA\ngamma" },
+              { at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ALPHA" },
+              {
+                at: "in-place",
+                anchor_from: hashes[1]!,
+                anchor_to: hashes[2]!,
+                text: "BETA\ngamma",
+              },
             ],
           },
           undefined,
@@ -132,7 +137,7 @@ describe("task-147 rejection diagnostics", () => {
       const hashes = await lineHashes("aaa\nbbb\nccc\n", `${cwd}/sample.ts`);
       const payload = {
         file: "sample.ts",
-        edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" }],
+        edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" }],
       };
       await editTool.execute("e1", payload, undefined, undefined, ctx);
       await editTool.execute("e2", payload, undefined, undefined, ctx);
@@ -154,7 +159,7 @@ describe("task-147 rejection diagnostics", () => {
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBBB" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBBB" }],
         },
         undefined,
         undefined,

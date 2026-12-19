@@ -118,7 +118,9 @@ describe("sparse lease grant (#395)", () => {
         "e1",
         {
           file: "sparse_edit.txt",
-          edits: [{ anchor_from: line10, anchor_to: line10, text: "line_10 edited" }],
+          edits: [
+            { at: "in-place", anchor_from: line10, anchor_to: line10, text: "line_10 edited" },
+          ],
         },
         undefined,
         undefined,
@@ -180,7 +182,7 @@ describe("sparse lease grant (#395)", () => {
         "e1",
         {
           file: "lease_survives.txt",
-          edits: [{ anchor_from: line9, anchor_to: line9, text: "row_9 edited" }],
+          edits: [{ at: "in-place", anchor_from: line9, anchor_to: line9, text: "row_9 edited" }],
         },
         undefined,
         undefined,
@@ -192,7 +194,9 @@ describe("sparse lease grant (#395)", () => {
         "e2",
         {
           file: "lease_survives.txt",
-          edits: [{ anchor_from: line11, anchor_to: line11, text: "row_11 edited" }],
+          edits: [
+            { at: "in-place", anchor_from: line11, anchor_to: line11, text: "row_11 edited" },
+          ],
         },
         undefined,
         undefined,
@@ -227,7 +231,7 @@ describe("sparse lease grant (#395)", () => {
         "e1",
         {
           file: "lease_survives_drift.txt",
-          edits: [{ anchor_from: line9, anchor_to: line9, text: "row_9 edited" }],
+          edits: [{ at: "in-place", anchor_from: line9, anchor_to: line9, text: "row_9 edited" }],
         },
         undefined,
         undefined,
@@ -242,7 +246,9 @@ describe("sparse lease grant (#395)", () => {
         "e2",
         {
           file: "lease_survives_drift.txt",
-          edits: [{ anchor_from: line11, anchor_to: line11, text: "row_11 edited" }],
+          edits: [
+            { at: "in-place", anchor_from: line11, anchor_to: line11, text: "row_11 edited" },
+          ],
         },
         undefined,
         undefined,

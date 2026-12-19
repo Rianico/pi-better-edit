@@ -13,6 +13,7 @@ describe("assertReq", () => {
   it("rejects flat named fields without the edits wrapper", () => {
     expect(() =>
       assertReq({
+        at: "in-place",
         file: "test.txt",
         anchor_from: "AAA",
         anchor_to: "BBB",
@@ -26,13 +27,16 @@ describe("assertReq", () => {
       assertReq(
         normReq({
           file: "test.txt",
-          edits: [{ anchor_from: "AAA", anchor_to: "BBB", text: "new" }],
+          edits: [{ at: "in-place", anchor_from: "AAA", anchor_to: "BBB", text: "new" }],
         }),
       ),
     ).not.toThrow();
     expect(() =>
       assertReq(
-        normReq({ file: null, edits: [{ anchor_from: "AAA", anchor_to: "BBB", text: "new" }] }),
+        normReq({
+          file: null,
+          edits: [{ at: "in-place", anchor_from: "AAA", anchor_to: "BBB", text: "new" }],
+        }),
       ),
     ).toThrow('"file" must be a non-empty string');
   });
@@ -43,14 +47,20 @@ describe("assertReq", () => {
     expect(() =>
       assertReq({
         file: "test.txt",
-        edits: [{ anchor_from: "AAA", anchor_to: "BBB", text: null }],
+        edits: [{ at: "in-place", anchor_from: "AAA", anchor_to: "BBB", text: null }],
       }),
     ).toThrow("E_BAD_PAYLOAD");
     expect(() =>
-      assertReq({ file: "", edits: [{ anchor_from: "AAA", anchor_to: "BBB", text: "new" }] }),
+      assertReq({
+        file: "",
+        edits: [{ at: "in-place", anchor_from: "AAA", anchor_to: "BBB", text: "new" }],
+      }),
     ).toThrow("E_BAD_PAYLOAD");
     expect(() =>
-      assertReq({ file: "test.txt", edits: [{ anchor_from: "AAA", anchor_to: 42, text: "new" }] }),
+      assertReq({
+        file: "test.txt",
+        edits: [{ at: "in-place", anchor_from: "AAA", anchor_to: 42, text: "new" }],
+      }),
     ).toThrow("E_BAD_PAYLOAD");
   });
 });
@@ -63,7 +73,7 @@ describe("anchor validation order", () => {
         "e1",
         {
           file: "does-not-exist.ts",
-          edits: [{ anchor_from: "abc", anchor_to: "abc", text: "x" }],
+          edits: [{ at: "in-place", anchor_from: "abc", anchor_to: "abc", text: "x" }],
         },
         undefined,
         undefined,
@@ -77,11 +87,13 @@ describe("prepareArguments normalization", () => {
     const tool = buildToolDef();
     const args = {
       file: "test.txt",
-      edits: [{ anchor_from: "AAA", anchor_to: "BBB", text: "line1\nline2" }],
+      edits: [{ at: "in-place", anchor_from: "AAA", anchor_to: "BBB", text: "line1\nline2" }],
     };
     expect(tool.prepareArguments!(args)).toEqual({
       file: "test.txt",
-      edits: [{ anchor_from: "AAA", anchor_to: "BBB", text: "line1\nline2", range: null }],
+      edits: [
+        { anchor_from: "AAA", anchor_to: "BBB", at: "in-place", text: "line1\nline2", range: null },
+      ],
     });
   });
 
@@ -90,16 +102,16 @@ describe("prepareArguments normalization", () => {
     expect(
       tool.prepareArguments!({
         file: "test.txt",
-        edits: [{ anchor_from: "AAA", anchor_to: "BBB", text: "x" }],
+        edits: [{ at: "in-place", anchor_from: "AAA", anchor_to: "BBB", text: "x" }],
       }),
     ).toEqual({
       file: "test.txt",
-      edits: [{ anchor_from: "AAA", anchor_to: "BBB", text: "x", range: null }],
+      edits: [{ anchor_from: "AAA", anchor_to: "BBB", at: "in-place", text: "x", range: null }],
     });
     expect(() =>
       tool.prepareArguments!({
         file: null,
-        edits: [{ anchor_from: "AAA", anchor_to: "BBB", text: "x" }],
+        edits: [{ at: "in-place", anchor_from: "AAA", anchor_to: "BBB", text: "x" }],
       }),
     ).toThrow(/\[E_BAD_PAYLOAD\]/);
   });
@@ -127,6 +139,7 @@ describe("prepareArguments normalization", () => {
     const tool = buildToolDef();
     expect(() =>
       tool.prepareArguments!({
+        at: "in-place",
         file: "test.txt",
         anchor_from: "AAA",
         anchor_to: "BBB",

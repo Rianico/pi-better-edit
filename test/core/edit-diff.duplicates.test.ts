@@ -353,7 +353,14 @@ describe("duplicate-line anchor pairing (#326)", () => {
         const first = await apply(
           req({
             file: fileName,
-            edits: [{ anchor_from: oldHashes[1]!, anchor_to: oldHashes[1]!, text: "changed" }],
+            edits: [
+              {
+                at: "in-place",
+                anchor_from: oldHashes[1]!,
+                anchor_to: oldHashes[1]!,
+                text: "changed",
+              },
+            ],
           }),
           home,
           { store, sessionKey: SESSION },
@@ -392,7 +399,14 @@ describe("duplicate-line anchor pairing (#326)", () => {
         const second = await apply(
           req({
             file: fileName,
-            edits: [{ anchor_from: servedDup!.hash, anchor_to: servedDup!.hash, text: "DUP" }],
+            edits: [
+              {
+                at: "in-place",
+                anchor_from: servedDup!.hash,
+                anchor_to: servedDup!.hash,
+                text: "DUP",
+              },
+            ],
           }),
           home,
           { store, sessionKey: SESSION },

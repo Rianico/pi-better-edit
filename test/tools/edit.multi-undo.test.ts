@@ -20,8 +20,8 @@ describe("edit multi-item undo", () => {
         {
           file: "a.txt",
           edits: [
-            { anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ALPHA" },
-            { anchor_from: hashes[2]!, anchor_to: hashes[2]!, text: "GAMMA" },
+            { at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ALPHA" },
+            { at: "in-place", anchor_from: hashes[2]!, anchor_to: hashes[2]!, text: "GAMMA" },
           ],
         },
         undefined,

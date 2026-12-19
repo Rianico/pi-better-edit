@@ -27,7 +27,10 @@ describe("hash heal TDD — MVCC rebase / fail-closed semantics", () => {
       await writeFile(path, `a\n${collidingInsert}\nb\nc`, "utf-8");
       const result = await editTool.execute(
         "e1",
-        { file: "sample.ts", edits: [{ anchor_from: bHash, anchor_to: cHash, text: "B\nC2" }] },
+        {
+          file: "sample.ts",
+          edits: [{ at: "in-place", anchor_from: bHash, anchor_to: cHash, text: "B\nC2" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -58,7 +61,9 @@ describe("hash heal TDD — MVCC rebase / fail-closed semantics", () => {
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: tHash, anchor_to: tHash, text: "const t = healed;" }],
+          edits: [
+            { at: "in-place", anchor_from: tHash, anchor_to: tHash, text: "const t = healed;" },
+          ],
         },
         undefined,
         undefined,

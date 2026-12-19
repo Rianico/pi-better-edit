@@ -474,14 +474,15 @@ describe("retired wire spellings stay banned and corrected facts stay present (t
 
   it("presence: the delete spelling is taught as text", () => {
     const readme = readFileSync("README.md", "utf-8");
-    expect(readme).toContain('`""` deletes the range when placed in-place');
+    expect(readme).toContain('`""` deletes the range when `at` is `"in-place"`');
     expect(readme).toContain("[W_NOOP_INSERT]` as a no-op");
     expect(readme).toContain("does NOT delete");
   });
 
-  it("presence: at defaults to in-place and the underscore spelling is refused", () => {
+  it("presence: at is required and the underscore spelling is refused", () => {
     const readme = readFileSync("README.md", "utf-8");
-    expect(readme).toContain('Omitted means `"in-place"`');
+    expect(readme).toContain("`at` (required)");
+    expect(readme).toContain("omitted or null is refused");
     expect(readme).toContain('"in_place"` is refused');
     expect(readme).toContain('the canonical spelling is `"in-place"`');
   });

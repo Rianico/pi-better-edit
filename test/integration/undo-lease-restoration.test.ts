@@ -57,7 +57,14 @@ describe("undo_last_edit adopts the pinned canonical snapshot", () => {
         "e1",
         {
           file: "undo_lease.txt",
-          edits: [{ anchor_from: line2Hash, anchor_to: line2Hash, text: "second line edited" }],
+          edits: [
+            {
+              at: "in-place",
+              anchor_from: line2Hash,
+              anchor_to: line2Hash,
+              text: "second line edited",
+            },
+          ],
         },
         undefined,
         undefined,

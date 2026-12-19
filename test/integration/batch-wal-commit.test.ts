@@ -92,8 +92,8 @@ describe("multi-edit batch WAL commit", () => {
         {
           file: "nest.txt",
           edits: [
-            { anchor_from: h2, anchor_to: h2, text: "B" },
-            { anchor_from: h1, anchor_to: h3, text: "X" },
+            { at: "in-place", anchor_from: h2, anchor_to: h2, text: "B" },
+            { at: "in-place", anchor_from: h1, anchor_to: h3, text: "X" },
           ],
         },
         undefined,
@@ -135,8 +135,8 @@ describe("multi-edit batch WAL commit", () => {
         {
           file: "overlap.txt",
           edits: [
-            { anchor_from: h2, anchor_to: h4, text: "X" },
-            { anchor_from: h4, anchor_to: h5, text: "Y" },
+            { at: "in-place", anchor_from: h2, anchor_to: h4, text: "X" },
+            { at: "in-place", anchor_from: h4, anchor_to: h5, text: "Y" },
           ],
         },
         undefined,
@@ -182,8 +182,8 @@ describe("multi-edit batch WAL commit", () => {
         {
           file: "shift-overlap.txt",
           edits: [
-            { anchor_from: dupRef, anchor_to: dupRef, text: "X" },
-            { anchor_from: alphaRef, anchor_to: betaRef, text: "YZ" },
+            { at: "in-place", anchor_from: dupRef, anchor_to: dupRef, text: "X" },
+            { at: "in-place", anchor_from: alphaRef, anchor_to: betaRef, text: "YZ" },
           ],
         },
         undefined,
@@ -229,8 +229,8 @@ describe("multi-edit batch WAL commit", () => {
         {
           file: "duplicate-canon.txt",
           edits: [
-            { anchor_from: dupRef, anchor_to: dupRef, text: "X" },
-            { anchor_from: alphaRef, anchor_to: betaRef, text: "YZ" },
+            { at: "in-place", anchor_from: dupRef, anchor_to: dupRef, text: "X" },
+            { at: "in-place", anchor_from: alphaRef, anchor_to: betaRef, text: "YZ" },
           ],
         },
         undefined,
@@ -251,7 +251,7 @@ describe("multi-edit batch WAL commit", () => {
         "e2",
         {
           file: "duplicate-canon.txt",
-          edits: [{ anchor_from: dupRef, anchor_to: dupRef, text: "X" }],
+          edits: [{ at: "in-place", anchor_from: dupRef, anchor_to: dupRef, text: "X" }],
         },
         undefined,
         undefined,
@@ -282,7 +282,10 @@ describe("multi-edit batch WAL commit", () => {
 
       await editTool.execute(
         "e1",
-        { file: "survive.txt", edits: [{ anchor_from: h3, anchor_to: h3, text: "l3-modified" }] },
+        {
+          file: "survive.txt",
+          edits: [{ at: "in-place", anchor_from: h3, anchor_to: h3, text: "l3-modified" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -308,7 +311,10 @@ describe("multi-edit batch WAL commit", () => {
 
       await editTool.execute(
         "e1",
-        { file: "cycle.txt", edits: [{ anchor_from: bravo, anchor_to: bravo, text: "BRAVO" }] },
+        {
+          file: "cycle.txt",
+          edits: [{ at: "in-place", anchor_from: bravo, anchor_to: bravo, text: "BRAVO" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -324,7 +330,9 @@ describe("multi-edit batch WAL commit", () => {
         "e2",
         {
           file: "cycle.txt",
-          edits: [{ anchor_from: bravoUpper, anchor_to: bravoUpper, text: "bravo" }],
+          edits: [
+            { at: "in-place", anchor_from: bravoUpper, anchor_to: bravoUpper, text: "bravo" },
+          ],
         },
         undefined,
         undefined,
@@ -349,7 +357,10 @@ describe("multi-edit batch WAL commit", () => {
 
       await editTool.execute(
         "e1",
-        { file: "retire.txt", edits: [{ anchor_from: row2, anchor_to: row2, text: "row2-new" }] },
+        {
+          file: "retire.txt",
+          edits: [{ at: "in-place", anchor_from: row2, anchor_to: row2, text: "row2-new" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -390,8 +401,8 @@ describe("multi-edit batch WAL commit", () => {
           {
             file: "parse-abort.txt",
             edits: [
-              { anchor_from: aaa, anchor_to: aaa, text: "AAA" },
-              { anchor_from: `${aaa}│aaa`, anchor_to: aaa, text: "BBB" },
+              { at: "in-place", anchor_from: aaa, anchor_to: aaa, text: "AAA" },
+              { at: "in-place", anchor_from: `${aaa}│aaa`, anchor_to: aaa, text: "BBB" },
             ],
           },
           undefined,
@@ -433,8 +444,8 @@ describe("multi-edit batch WAL commit", () => {
           {
             file: "reject-abort.txt",
             edits: [
-              { anchor_from: alpha, anchor_to: alpha, text: "ALPHA" },
-              { anchor_from: beta, anchor_to: gamma, text: "BETA\ngamma" },
+              { at: "in-place", anchor_from: alpha, anchor_to: alpha, text: "ALPHA" },
+              { at: "in-place", anchor_from: beta, anchor_to: gamma, text: "BETA\ngamma" },
             ],
           },
           undefined,
@@ -475,8 +486,8 @@ describe("multi-edit batch WAL commit", () => {
           {
             file: "chain.txt",
             edits: [
-              { anchor_from: alpha, anchor_to: alpha, text: "dup" },
-              { anchor_from: dupSecond, anchor_to: dupSecond, text: "X" },
+              { at: "in-place", anchor_from: alpha, anchor_to: alpha, text: "dup" },
+              { at: "in-place", anchor_from: dupSecond, anchor_to: dupSecond, text: "X" },
             ],
           },
           undefined,

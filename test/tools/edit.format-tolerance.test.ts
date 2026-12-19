@@ -44,7 +44,9 @@ describe("format-tolerance across edits (edge-whitespace reformat succeeds, inte
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: lastHash, anchor_to: lastHash, text: MESSY_REPLACEMENT }],
+          edits: [
+            { at: "in-place", anchor_from: lastHash, anchor_to: lastHash, text: MESSY_REPLACEMENT },
+          ],
         },
         undefined,
         undefined,
@@ -72,7 +74,7 @@ describe("format-tolerance across edits (edge-whitespace reformat succeeds, inte
         "e2",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: anchor, anchor_to: anchor, text: "REPLACED" }],
+          edits: [{ at: "in-place", anchor_from: anchor, anchor_to: anchor, text: "REPLACED" }],
         },
         undefined,
         undefined,
@@ -97,7 +99,9 @@ describe("format-tolerance across edits (edge-whitespace reformat succeeds, inte
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: lastHash, anchor_to: lastHash, text: MESSY_REPLACEMENT }],
+          edits: [
+            { at: "in-place", anchor_from: lastHash, anchor_to: lastHash, text: MESSY_REPLACEMENT },
+          ],
         },
         undefined,
         undefined,
@@ -127,7 +131,7 @@ describe("format-tolerance across edits (edge-whitespace reformat succeeds, inte
           "e2",
           {
             file: "sample.ts",
-            edits: [{ anchor_from: anchor, anchor_to: anchor, text: "REPLACED" }],
+            edits: [{ at: "in-place", anchor_from: anchor, anchor_to: anchor, text: "REPLACED" }],
           },
           undefined,
           undefined,

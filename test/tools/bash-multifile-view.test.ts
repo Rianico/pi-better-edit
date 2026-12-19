@@ -146,7 +146,12 @@ describe("bash multi-file view fixtures (#183, ADR-0049 M7)", () => {
         {
           file: "a.txt",
           edits: [
-            { anchor_from: anchorFor(rows, "a2"), anchor_to: anchorFor(rows, "a2"), text: "A2" },
+            {
+              at: "in-place",
+              anchor_from: anchorFor(rows, "a2"),
+              anchor_to: anchorFor(rows, "a2"),
+              text: "A2",
+            },
           ],
         },
         undefined,
@@ -159,7 +164,12 @@ describe("bash multi-file view fixtures (#183, ADR-0049 M7)", () => {
         {
           file: "b.txt",
           edits: [
-            { anchor_from: anchorFor(rows, "b1"), anchor_to: anchorFor(rows, "b1"), text: "B1" },
+            {
+              at: "in-place",
+              anchor_from: anchorFor(rows, "b1"),
+              anchor_to: anchorFor(rows, "b1"),
+              text: "B1",
+            },
           ],
         },
         undefined,
@@ -191,7 +201,10 @@ describe("bash multi-file view fixtures (#183, ADR-0049 M7)", () => {
       await expect(
         editTool.execute(
           "e0",
-          { file: "empty.txt", edits: [{ anchor_from: "zzzz", anchor_to: "zzzz", text: "x" }] },
+          {
+            file: "empty.txt",
+            edits: [{ at: "in-place", anchor_from: "zzzz", anchor_to: "zzzz", text: "x" }],
+          },
           undefined,
           undefined,
           ctx,
@@ -235,7 +248,12 @@ describe("bash multi-file view fixtures (#183, ADR-0049 M7)", () => {
         {
           file: "b.txt",
           edits: [
-            { anchor_from: anchorFor(rows, "b2"), anchor_to: anchorFor(rows, "b2"), text: "B2" },
+            {
+              at: "in-place",
+              anchor_from: anchorFor(rows, "b2"),
+              anchor_to: anchorFor(rows, "b2"),
+              text: "B2",
+            },
           ],
         },
         undefined,
@@ -279,7 +297,12 @@ describe("bash multi-file view fixtures (#183, ADR-0049 M7)", () => {
         {
           file: "b.txt",
           edits: [
-            { anchor_from: anchorFor(rows, "b1"), anchor_to: anchorFor(rows, "b1"), text: "B1" },
+            {
+              at: "in-place",
+              anchor_from: anchorFor(rows, "b1"),
+              anchor_to: anchorFor(rows, "b1"),
+              text: "B1",
+            },
           ],
         },
         undefined,
@@ -314,7 +337,9 @@ describe("bash multi-file view fixtures (#183, ADR-0049 M7)", () => {
           "e0",
           {
             file: "a.txt",
-            edits: [{ anchor_from: aHashes[0]!, anchor_to: aHashes[0]!, text: "A1" }],
+            edits: [
+              { at: "in-place", anchor_from: aHashes[0]!, anchor_to: aHashes[0]!, text: "A1" },
+            ],
           },
           undefined,
           undefined,
@@ -326,7 +351,12 @@ describe("bash multi-file view fixtures (#183, ADR-0049 M7)", () => {
         {
           file: "a.txt",
           edits: [
-            { anchor_from: anchorFor(rows, "a2"), anchor_to: anchorFor(rows, "a2"), text: "A2" },
+            {
+              at: "in-place",
+              anchor_from: anchorFor(rows, "a2"),
+              anchor_to: anchorFor(rows, "a2"),
+              text: "A2",
+            },
           ],
         },
         undefined,
@@ -389,7 +419,7 @@ describe("bash multi-file view fixtures (#183, ADR-0049 M7)", () => {
           "e0",
           {
             file: "a.txt",
-            edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "A1" }],
+            edits: [{ at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "A1" }],
           },
           undefined,
           undefined,
@@ -539,7 +569,7 @@ describe("bash multi-file view fixtures (#183, ADR-0049 M7)", () => {
           "e0",
           {
             file: "a.txt",
-            edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "A1" }],
+            edits: [{ at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "A1" }],
           },
           undefined,
           undefined,

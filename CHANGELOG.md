@@ -4,6 +4,9 @@
 
 ### Features
 
+* **edit:** require an explicit `at` placement on every edit item — `"in-place"` rewrites the span, `"before"`/`"after"` insert at its boundary — refusing omitted or `null` `at` at schema and admission; the prompt description, README, GLOSSARY and ADR-0003 stop teaching a default.
+* **edit:** add applied model warnings `[W_INSERT_PLACEMENT_HINT]` (in-place replacement repeats the anchor line) and `[W_TEXT_REF_HINT]` (literal text repeats another served file's span), naming the exact `at` placement or `text_ref` payload to use without refusing the edit.
+
 * **read:** replace the page, section, and selection-range header text with one compact grammar (`L1-5 of 40`, `L52 of 40`, `(La-b)`), mark outline pages in the page header, drive outline rows from each symbol with `export`, `type` and `re-export` labels, spans, fold-gap markers and no silenced one-line or repeated-chain rows, and exclude anonymous object-type members. Old transcripts keep rendering unchanged; chrome messages, anchors, leases and the fold gate are untouched. (#425)
 
 ### Performance Improvements

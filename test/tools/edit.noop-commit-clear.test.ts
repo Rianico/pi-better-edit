@@ -19,7 +19,7 @@ describe("edit noop-loop counter commit boundary", () => {
       await doRead(ctx, readTool);
       const noop = {
         file: "sample.ts",
-        edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" }],
+        edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" }],
       };
 
       const first = await editTool.execute("e1", noop, undefined, undefined, ctx);
@@ -33,8 +33,13 @@ describe("edit noop-loop counter commit boundary", () => {
           {
             file: "sample.ts",
             edits: [
-              { anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "AAA" },
-              { anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: `${hashes[1]!}│bbb` },
+              { at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "AAA" },
+              {
+                at: "in-place",
+                anchor_from: hashes[1]!,
+                anchor_to: hashes[1]!,
+                text: `${hashes[1]!}│bbb`,
+              },
             ],
           },
           undefined,
@@ -61,7 +66,7 @@ describe("edit noop-loop counter commit boundary", () => {
       await doRead(ctx, readTool);
       const noop = {
         file: "sample.ts",
-        edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" }],
+        edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" }],
       };
 
       await editTool.execute("e1", noop, undefined, undefined, ctx);
@@ -76,7 +81,9 @@ describe("edit noop-loop counter commit boundary", () => {
             "e3",
             {
               file: "sample.ts",
-              edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "AAA" }],
+              edits: [
+                { at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "AAA" },
+              ],
             },
             undefined,
             undefined,
@@ -103,7 +110,7 @@ describe("edit noop-loop counter commit boundary", () => {
       await doRead(ctx, readTool);
       const noop = {
         file: "sample.ts",
-        edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" }],
+        edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" }],
       };
 
       await editTool.execute("e1", noop, undefined, undefined, ctx);
@@ -113,7 +120,7 @@ describe("edit noop-loop counter commit boundary", () => {
         "e3",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[3]!, anchor_to: hashes[3]!, text: "DDD" }],
+          edits: [{ at: "in-place", anchor_from: hashes[3]!, anchor_to: hashes[3]!, text: "DDD" }],
         },
         undefined,
         undefined,
@@ -128,7 +135,7 @@ describe("edit noop-loop counter commit boundary", () => {
         "e4",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: fresh[1]!, anchor_to: fresh[1]!, text: "bbb" }],
+          edits: [{ at: "in-place", anchor_from: fresh[1]!, anchor_to: fresh[1]!, text: "bbb" }],
         },
         undefined,
         undefined,

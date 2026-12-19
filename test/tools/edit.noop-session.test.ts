@@ -21,7 +21,7 @@ describe("edit noop-loop tracker session scope", () => {
       const hashes = await lineHashes("aaa\nbbb\nccc\n", `${cwd}/sample.ts`);
       const payload = {
         file: "sample.ts",
-        edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" }],
+        edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" }],
       };
 
       const a1 = await editTool.execute("a1", payload, undefined, undefined, ctxA);
@@ -55,7 +55,7 @@ describe("edit noop-loop tracker session scope", () => {
       const hashes = await lineHashes("aaa\nbbb\nccc\n", `${cwd}/sample.ts`);
       const noopPayload = {
         file: "sample.ts",
-        edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" }],
+        edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" }],
       };
 
       await editTool.execute("a1", noopPayload, undefined, undefined, ctxA);
@@ -65,7 +65,7 @@ describe("edit noop-loop tracker session scope", () => {
         "a2",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "AAA" }],
+          edits: [{ at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "AAA" }],
         },
         undefined,
         undefined,

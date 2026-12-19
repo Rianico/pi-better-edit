@@ -187,7 +187,7 @@ The principle that the payload's `mode` field, not the tool name, selects the mo
 _Avoid_: —
 
 **payload contract**:
-The model-facing JSON shape used to state one or more file edits in a single `edit` call: `{ "file": …, "edits": [{ "anchor_from": …, "anchor_to": …, "text" | "text_ref" [, "at"] }, …] }`. Items are flat with no discriminator: exactly one payload per item — `text` (by value) XOR `text_ref` (a `served span` taken by reference, `mode: "copy" | "cut"` required) — and the optional `at` is placement only, defaulting to `"in-place"` when omitted. The file is hoisted to the payload root (see file), and the `edits` array expresses arity — length 1 is a single edit, longer is a batched edit applied atomically to one file. There is no separate batch tool.
+The model-facing JSON shape used to state one or more file edits in a single `edit` call: `{ "file": …, "edits": [{ "anchor_from": …, "anchor_to": …, "at": "in-place" | "before" | "after", "text" | "text_ref" }, …] }`. Items are flat with no discriminator: exactly one payload per item — `text` (by value) XOR `text_ref` (a `served span` taken by reference, `mode: "copy" | "cut"` required) — and the required `at` is placement only: `"in-place"` rewrites the span, `"before"`/`"after"` insert at its boundary, omitted or null is refused. The file is hoisted to the payload root (see file), and the `edits` array expresses arity — length 1 is a single edit, longer is a batched edit applied atomically to one file. There is no separate batch tool.
 _Avoid_: patch language, command language, operation tag (the payload's presence states the intent; no tag field exists)
 
 **edits**:
@@ -210,7 +210,7 @@ The top-level payload field naming the text file to edit — a non-empty string,
 _Avoid_: path, optional path
 
 **edit item**:
-A named, flat object `{ "anchor_from": …, "anchor_to": …, "text" | "text_ref" [, "at"] }` — one entry inside the payload's `edits` array, the model-facing unit of mutation. Named fields (not positional tuples) so every provider schema accepts them; exactly one payload per item (`text` XOR `text_ref`, both or neither refused). `at` is placement relative to the resolved range — `"in-place"` (default when omitted), `"before"`, `"after"` — and placement is decoupled from payload semantics: the payload's *presence* carries the meaning, so no tag field is needed. The file is not part of the item; it is hoisted to the payload root.
+A named, flat object `{ "anchor_from": …, "anchor_to": …, "at": "in-place" | "before" | "after", "text" | "text_ref" }` — one entry inside the payload's `edits` array, the model-facing unit of mutation. Named fields (not positional tuples) so every provider schema accepts them; exactly one payload per item (`text` XOR `text_ref`, both or neither refused). `at` is required placement relative to the resolved range — `"in-place"` rewrites the span, `"before"`/`"after"` insert at its boundary — and placement is decoupled from payload semantics: the payload's *presence* carries the meaning, so no tag field is needed. The file is not part of the item; it is hoisted to the payload root.
 _Avoid_: patch language, tuple, move (retired fused verb for retiring a referenced span — the current word is `cut`)
 
 **DesiredContent** (internal):

@@ -287,13 +287,7 @@ describe("write then edit — same-session drift-free (#70)", () => {
       const file = await execEdits(
         req({
           file: "w.txt",
-          edits: [
-            {
-              anchor_from: served[0]!,
-              anchor_to: served[0]!,
-              text: "A\n",
-            },
-          ],
+          edits: [{ at: "in-place", anchor_from: served[0]!, anchor_to: served[0]!, text: "A\n" }],
         }),
         home,
         { store, sessionKey: "s1" },
@@ -367,11 +361,7 @@ describe("rejected edits — pre-load failures write zero serves (#69)", () => {
           req({
             file: "nope.txt",
             edits: [
-              {
-                anchor_from: "findActivatingFile,",
-                anchor_to: "x",
-                text: "y",
-              },
+              { at: "in-place", anchor_from: "findActivatingFile,", anchor_to: "x", text: "y" },
             ],
           }) as unknown as NormalizedEditRequest,
           home,
@@ -424,6 +414,7 @@ describe("sequential edits — an unevidenced rotation is reported, never suppre
           file: "dup.ts",
           edits: [
             {
+              at: "in-place",
               anchor_from: seed.fileHashes[0]!,
               anchor_to: seed.fileHashes[0]!,
               text: `${startLines[0]}\n${Array(10).fill(dup).join("\n")}`,
@@ -440,11 +431,7 @@ describe("sequential edits — an unevidenced rotation is reported, never suppre
           req({
             file: "dup.ts",
             edits: [
-              {
-                anchor_from: "findActivatingFile,",
-                anchor_to: "x",
-                text: "y",
-              },
+              { at: "in-place", anchor_from: "findActivatingFile,", anchor_to: "x", text: "y" },
             ],
           }),
           home,
@@ -491,6 +478,7 @@ describe("sequential edits — an unevidenced rotation is reported, never suppre
           file: "dup.ts",
           edits: [
             {
+              at: "in-place",
               anchor_from: afterFirst[targetPos]!,
               anchor_to: afterFirst[targetPos]!,
               text: "const d = 40;",
@@ -808,7 +796,9 @@ describe("serve hooks grant served_leases (issue #81)", () => {
       const first = await apply(
         req({
           file: "cyclic-pipeline.txt",
-          edits: [{ anchor_from: hashesA[1]!, anchor_to: hashesA[1]!, text: "BRAVO" }],
+          edits: [
+            { at: "in-place", anchor_from: hashesA[1]!, anchor_to: hashesA[1]!, text: "BRAVO" },
+          ],
         }),
         home,
         { store, sessionKey: SESSION },
@@ -820,7 +810,9 @@ describe("serve hooks grant served_leases (issue #81)", () => {
       const second = await apply(
         req({
           file: "cyclic-pipeline.txt",
-          edits: [{ anchor_from: hashesB[1]!, anchor_to: hashesB[1]!, text: "bravo" }],
+          edits: [
+            { at: "in-place", anchor_from: hashesB[1]!, anchor_to: hashesB[1]!, text: "bravo" },
+          ],
         }),
         home,
         { store, sessionKey: SESSION },
@@ -876,6 +868,7 @@ describe("served mirror cache — external corruption fails closed", () => {
             file: "cached.ts",
             edits: [
               {
+                at: "in-place",
                 anchor_from: seed.fileHashes[0]!,
                 anchor_to: seed.fileHashes[0]!,
                 text: "ALPHA",
@@ -929,8 +922,8 @@ describe("write-nothing paths never retire active leases (issue #81 §3.2.4)", (
         req({
           file: "nothing.txt",
           edits: [
-            { anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ALPHA" },
-            { anchor_from: "zzzz", anchor_to: "zzzz", text: "zzzz" },
+            { at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ALPHA" },
+            { at: "in-place", anchor_from: "zzzz", anchor_to: "zzzz", text: "zzzz" },
           ],
         }),
         home,
@@ -951,7 +944,9 @@ describe("write-nothing paths never retire active leases (issue #81 §3.2.4)", (
       const retried = await apply(
         req({
           file: "nothing.txt",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BRAVO" }],
+          edits: [
+            { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BRAVO" },
+          ],
         }),
         home,
         { store, sessionKey: SESSION },
@@ -973,7 +968,9 @@ describe("write-nothing paths never retire active leases (issue #81 §3.2.4)", (
           apply(
             req({
               file: "nothing.txt",
-              edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ALPHA" }],
+              edits: [
+                { at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ALPHA" },
+              ],
             }),
             home,
             { store, sessionKey: SESSION },
@@ -998,7 +995,9 @@ describe("write-nothing paths never retire active leases (issue #81 §3.2.4)", (
       const previewed = await execEdits(
         req({
           file: "nothing.txt",
-          edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ALPHA" }],
+          edits: [
+            { at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ALPHA" },
+          ],
         }),
         home,
         { store, sessionKey: SESSION, noPersist: true },

@@ -20,7 +20,10 @@ describe("chained edit anchors", () => {
 
       const editResult = await editTool.execute(
         "e1",
-        { file: "sample.ts", edits: [{ anchor_from: betaRef, anchor_to: betaRef, text: "BETA" }] },
+        {
+          file: "sample.ts",
+          edits: [{ at: "in-place", anchor_from: betaRef, anchor_to: betaRef, text: "BETA" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -44,7 +47,9 @@ describe("chained edit anchors", () => {
         "e2",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: freshRef, anchor_to: freshRef, text: "BETA-CHAINED" }],
+          edits: [
+            { at: "in-place", anchor_from: freshRef, anchor_to: freshRef, text: "BETA-CHAINED" },
+          ],
         },
         undefined,
         undefined,
@@ -76,7 +81,14 @@ describe("chained edit anchors", () => {
         "e1",
         {
           file: "big.ts",
-          edits: [{ anchor_from: line1Ref, anchor_to: line15Ref, text: newLines.join("\n") }],
+          edits: [
+            {
+              at: "in-place",
+              anchor_from: line1Ref,
+              anchor_to: line15Ref,
+              text: newLines.join("\n"),
+            },
+          ],
         },
         undefined,
         undefined,
@@ -107,7 +119,14 @@ describe("chained edit anchors", () => {
         "e1",
         {
           file: "expand.ts",
-          edits: [{ anchor_from: targetRef, anchor_to: targetRef, text: newLines.join("\n") }],
+          edits: [
+            {
+              at: "in-place",
+              anchor_from: targetRef,
+              anchor_to: targetRef,
+              text: newLines.join("\n"),
+            },
+          ],
         },
         undefined,
         undefined,
@@ -140,7 +159,10 @@ describe("chained edit anchors", () => {
 
       await editTool.execute(
         "e1",
-        { file: "stale.ts", edits: [{ anchor_from: betaRef, anchor_to: betaRef, text: "BETA" }] },
+        {
+          file: "stale.ts",
+          edits: [{ at: "in-place", anchor_from: betaRef, anchor_to: betaRef, text: "BETA" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -150,7 +172,9 @@ describe("chained edit anchors", () => {
           "e2-stale",
           {
             file: "stale.ts",
-            edits: [{ anchor_from: betaRef, anchor_to: betaRef, text: "BETA-AGAIN" }],
+            edits: [
+              { at: "in-place", anchor_from: betaRef, anchor_to: betaRef, text: "BETA-AGAIN" },
+            ],
           },
           undefined,
           undefined,
@@ -162,7 +186,7 @@ describe("chained edit anchors", () => {
         "e3",
         {
           file: "stale.ts",
-          edits: [{ anchor_from: alphaRef, anchor_to: alphaRef, text: "ALPHA" }],
+          edits: [{ at: "in-place", anchor_from: alphaRef, anchor_to: alphaRef, text: "ALPHA" }],
         },
         undefined,
         undefined,
@@ -198,7 +222,10 @@ describe("chained edit anchors", () => {
 
       const editResult = await editTool.execute(
         "e1",
-        { file: "stable.ts", edits: [{ anchor_from: gammaRef, anchor_to: betaRef, text: "X" }] },
+        {
+          file: "stable.ts",
+          edits: [{ at: "in-place", anchor_from: gammaRef, anchor_to: betaRef, text: "X" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -210,7 +237,7 @@ describe("chained edit anchors", () => {
         "e2",
         {
           file: "stable.ts",
-          edits: [{ anchor_from: alphaRef, anchor_to: alphaRef, text: "ALPHA" }],
+          edits: [{ at: "in-place", anchor_from: alphaRef, anchor_to: alphaRef, text: "ALPHA" }],
         },
         undefined,
         undefined,

@@ -227,10 +227,13 @@ export async function materializeForeignReferences(
   items: (NormalizedEditItem | null)[];
   cuts: ForeignCutRecord[];
   failures: { error: Error; index: number }[];
+  materializedReferenceIndices: Set<number>;
 }> {
   const refFiles = await Promise.all(items.map((item) => foreignRefFileOf(item, input)));
   const cuts: ForeignCutRecord[] = [];
-  if (!refFiles.some((refFile) => refFile !== undefined)) return { items, cuts, failures: [] };
+  const materializedReferenceIndices = new Set<number>();
+  if (!refFiles.some((refFile) => refFile !== undefined))
+    return { items, cuts, failures: [], materializedReferenceIndices };
   const views = new Map<string, Promise<ForeignServedView>>();
   const out: (NormalizedEditItem | null)[] = [];
   const failures: { error: Error; index: number }[] = [];
@@ -241,6 +244,7 @@ export async function materializeForeignReferences(
       out.push(item);
       continue;
     }
+    materializedReferenceIndices.add(index);
     const key = await resolveTarget(toCwd(refFile, input.cwd));
     let view = views.get(key);
     if (view === undefined) {
@@ -261,5 +265,5 @@ export async function materializeForeignReferences(
       continue;
     }
   }
-  return { items: out, cuts, failures };
+  return { items: out, cuts, failures, materializedReferenceIndices };
 }

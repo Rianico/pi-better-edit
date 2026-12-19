@@ -71,6 +71,7 @@ async function serveAndEdit(
     admit({
       file: "sample.txt",
       edits: edits.map((edit) => ({
+        at: "in-place",
         anchor_from: anchors[edit.index]!,
         anchor_to: anchors[edit.index]!,
         text: edit.text,
@@ -191,7 +192,7 @@ describe("edit write — the report describes the pre-image, once per call", () 
       const result = await preview(
         admit({
           file: "sample.txt",
-          edits: [{ anchor_from: anchors[1]!, anchor_to: anchors[1]!, text: "B" }],
+          edits: [{ at: "in-place", anchor_from: anchors[1]!, anchor_to: anchors[1]!, text: "B" }],
         }),
         cwd,
         { sessionKey: TEST_SESSION_ID },
@@ -222,6 +223,7 @@ describe("edit write — a cut transaction discloses each member's EOL rewrite",
           file: "target.txt",
           edits: [
             {
+              at: "in-place",
               anchor_from: ht[0]!,
               anchor_to: ht[0]!,
               text_ref: {

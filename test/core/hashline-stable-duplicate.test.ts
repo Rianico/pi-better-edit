@@ -114,7 +114,7 @@ describe("stable hashing with duplicate content lines", () => {
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: line1Hash, anchor_to: firstBraceHash, text: "" }],
+          edits: [{ at: "in-place", anchor_from: line1Hash, anchor_to: firstBraceHash, text: "" }],
         },
         undefined,
         undefined,
@@ -149,7 +149,10 @@ describe("stable hashing with duplicate content lines", () => {
 
       await editTool.execute(
         "e1",
-        { file: "sample.ts", edits: [{ anchor_from: aHash, anchor_to: cHash, text: "" }] },
+        {
+          file: "sample.ts",
+          edits: [{ at: "in-place", anchor_from: aHash, anchor_to: cHash, text: "" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -186,7 +189,10 @@ describe("stable hashing with duplicate content lines", () => {
 
       await editTool.execute(
         "e1",
-        { file: "sample.ts", edits: [{ anchor_from: aHash, anchor_to: cHash, text: "" }] },
+        {
+          file: "sample.ts",
+          edits: [{ at: "in-place", anchor_from: aHash, anchor_to: cHash, text: "" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -194,7 +200,10 @@ describe("stable hashing with duplicate content lines", () => {
 
       await editTool.execute(
         "e2",
-        { file: "sample.ts", edits: [{ anchor_from: dHash, anchor_to: eHash, text: "" }] },
+        {
+          file: "sample.ts",
+          edits: [{ at: "in-place", anchor_from: dHash, anchor_to: eHash, text: "" }],
+        },
         undefined,
         undefined,
         ctx,

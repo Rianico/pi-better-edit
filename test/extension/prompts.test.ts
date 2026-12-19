@@ -54,7 +54,7 @@ describe("prompts/edit-snippet.md (single source)", () => {
 
   it("snippet and description come from payload-contract constants", () => {
     const canonicalDesc =
-      '{ "file": file, "edits": [{ "anchor_from": a, "anchor_to": b, "text": text }, ...] }';
+      '{ "file": file, "edits": [{ "anchor_from": a, "anchor_to": b, "at": placement, "text": text }, ...] }';
     expect(editPrompt).toContain(canonicalDesc);
     expect(editSnippet).toContain("HASH│content");
     const tool = buildToolDef();

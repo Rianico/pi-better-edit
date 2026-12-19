@@ -33,7 +33,10 @@ describe("served-state range verification for edit", () => {
       await expect(
         editTool.execute(
           "e1",
-          { file: "sample.ts", edits: [{ anchor_from: alphaRef, anchor_to: gammaRef, text: "X" }] },
+          {
+            file: "sample.ts",
+            edits: [{ at: "in-place", anchor_from: alphaRef, anchor_to: gammaRef, text: "X" }],
+          },
           undefined,
           undefined,
           ctx,
@@ -65,7 +68,10 @@ describe("served-state range verification for edit", () => {
       try {
         await editTool.execute(
           "e1",
-          { file: "sample.ts", edits: [{ anchor_from: alphaRef, anchor_to: gammaRef, text: "X" }] },
+          {
+            file: "sample.ts",
+            edits: [{ at: "in-place", anchor_from: alphaRef, anchor_to: gammaRef, text: "X" }],
+          },
           undefined,
           undefined,
           ctx,
@@ -90,7 +96,7 @@ describe("served-state range verification for edit", () => {
         "e2",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: retryFrom, anchor_to: retryTo, text: "X\nY" }],
+          edits: [{ at: "in-place", anchor_from: retryFrom, anchor_to: retryTo, text: "X\nY" }],
         },
         undefined,
         undefined,
@@ -103,7 +109,10 @@ describe("served-state range verification for edit", () => {
       await expect(
         editTool.execute(
           "e3",
-          { file: "sample.ts", edits: [{ anchor_from: retryFrom, anchor_to: retryTo, text: "Z" }] },
+          {
+            file: "sample.ts",
+            edits: [{ at: "in-place", anchor_from: retryFrom, anchor_to: retryTo, text: "Z" }],
+          },
           undefined,
           undefined,
           ctx,
@@ -124,7 +133,7 @@ describe("served-state range verification for edit", () => {
         "e4",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: freshAlpha, anchor_to: freshGamma, text: "Z" }],
+          edits: [{ at: "in-place", anchor_from: freshAlpha, anchor_to: freshGamma, text: "Z" }],
         },
         undefined,
         undefined,
@@ -154,7 +163,10 @@ describe("served-state range verification for edit", () => {
 
       const result = await editTool.execute(
         "e1",
-        { file: "sample.ts", edits: [{ anchor_from: alphaRef, anchor_to: betaRef, text: "A\nB" }] },
+        {
+          file: "sample.ts",
+          edits: [{ at: "in-place", anchor_from: alphaRef, anchor_to: betaRef, text: "A\nB" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -183,7 +195,10 @@ describe("served-state range verification for edit", () => {
 
       const result = await editTool.execute(
         "e1",
-        { file: "sample.ts", edits: [{ anchor_from: betaRef, anchor_to: gammaRef, text: "B\nG" }] },
+        {
+          file: "sample.ts",
+          edits: [{ at: "in-place", anchor_from: betaRef, anchor_to: gammaRef, text: "B\nG" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -215,7 +230,7 @@ describe("served-state range verification for edit", () => {
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: alphaRef, anchor_to: gammaRef, text: "X\nY" }],
+          edits: [{ at: "in-place", anchor_from: alphaRef, anchor_to: gammaRef, text: "X\nY" }],
         },
         undefined,
         undefined,
@@ -242,7 +257,10 @@ describe("served-state range verification for edit", () => {
 
       const result = await editTool.execute(
         "e1",
-        { file: "sample.ts", edits: [{ anchor_from: betaRef, anchor_to: betaRef, text: "BETA" }] },
+        {
+          file: "sample.ts",
+          edits: [{ at: "in-place", anchor_from: betaRef, anchor_to: betaRef, text: "BETA" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -274,7 +292,10 @@ describe("served-state range verification for edit", () => {
       try {
         await editTool.execute(
           "e1",
-          { file: "sample.ts", edits: [{ anchor_from: alphaRef, anchor_to: betaRef, text: "X" }] },
+          {
+            file: "sample.ts",
+            edits: [{ at: "in-place", anchor_from: alphaRef, anchor_to: betaRef, text: "X" }],
+          },
           undefined,
           undefined,
           ctx,
@@ -297,7 +318,14 @@ describe("served-state range verification for edit", () => {
         "e2",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: betaRefFromRange, anchor_to: betaRefFromRange, text: "BETA2" }],
+          edits: [
+            {
+              at: "in-place",
+              anchor_from: betaRefFromRange,
+              anchor_to: betaRefFromRange,
+              text: "BETA2",
+            },
+          ],
         },
         undefined,
         undefined,
@@ -318,7 +346,7 @@ describe("served-state range verification for edit", () => {
           "e1",
           {
             file: "sample.ts",
-            edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[2]!, text: "X" }],
+            edits: [{ at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[2]!, text: "X" }],
           },
           undefined,
           undefined,

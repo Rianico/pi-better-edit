@@ -24,7 +24,7 @@ describe("regEdit", () => {
           "e1",
           {
             file: "sample.ts",
-            edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: null }],
+            edits: [{ at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: null }],
           },
           undefined,
           undefined,
@@ -44,7 +44,7 @@ describe("regEdit", () => {
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "a\nb" }],
+          edits: [{ at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "a\nb" }],
         },
         undefined,
         undefined,
@@ -67,7 +67,7 @@ describe("regEdit", () => {
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
         },
         undefined,
         undefined,
@@ -92,7 +92,14 @@ describe("regEdit", () => {
           "e1",
           {
             file: "sample.ts",
-            edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: `${hashes[1]!}│bbb` }],
+            edits: [
+              {
+                at: "in-place",
+                anchor_from: hashes[1]!,
+                anchor_to: hashes[1]!,
+                text: `${hashes[1]!}│bbb`,
+              },
+            ],
           },
           undefined,
           undefined,
@@ -115,7 +122,9 @@ describe("regEdit", () => {
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "Zz99│BBB" }],
+          edits: [
+            { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "Zz99│BBB" },
+          ],
         },
         undefined,
         undefined,
@@ -170,7 +179,7 @@ describe("regEdit", () => {
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: marker }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: marker }],
         },
         undefined,
         undefined,
@@ -192,7 +201,7 @@ describe("regEdit", () => {
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[2]!, anchor_to: hashes[1]!, text: "X" }],
+          edits: [{ at: "in-place", anchor_from: hashes[2]!, anchor_to: hashes[1]!, text: "X" }],
         },
         undefined,
         undefined,
@@ -218,7 +227,12 @@ describe("regEdit", () => {
           {
             file: "sample.ts",
             edits: [
-              { anchor_from: `${hashes[1]!}│bbb`, anchor_to: `${hashes[1]!}│bbb`, text: "BBB" },
+              {
+                at: "in-place",
+                anchor_from: `${hashes[1]!}│bbb`,
+                anchor_to: `${hashes[1]!}│bbb`,
+                text: "BBB",
+              },
             ],
           },
           undefined,
@@ -243,7 +257,9 @@ describe("regEdit — robustness", () => {
           "e1",
           {
             file: "sample.ts",
-            edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
+            edits: [
+              { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" },
+            ],
           },
           undefined,
           undefined,
@@ -271,7 +287,9 @@ describe("regEdit — robustness", () => {
           "e1",
           {
             file: "sample.ts",
-            edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" }],
+            edits: [
+              { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" },
+            ],
           },
           undefined,
           undefined,
@@ -299,7 +317,9 @@ describe("regEdit — robustness", () => {
           "e1",
           {
             file: "sample.ts",
-            edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
+            edits: [
+              { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" },
+            ],
           },
           undefined,
           undefined,
@@ -328,7 +348,9 @@ describe("regEdit — robustness", () => {
           "e1",
           {
             file: "sample.ts",
-            edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
+            edits: [
+              { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" },
+            ],
           },
           undefined,
           undefined,
@@ -361,7 +383,9 @@ describe("regEdit — robustness", () => {
             "e1",
             {
               file: "sample.ts",
-              edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
+              edits: [
+                { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" },
+              ],
             },
             undefined,
             undefined,
@@ -393,7 +417,7 @@ describe("I4 — model-visible anchored diff", () => {
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
         },
         undefined,
         undefined,
@@ -423,7 +447,7 @@ describe("I4 — model-visible anchored diff", () => {
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "MID" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "MID" }],
         },
         undefined,
         undefined,
@@ -439,7 +463,9 @@ describe("I4 — model-visible anchored diff", () => {
         "e2",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: modifiedRef, anchor_to: modifiedRef, text: "DONE" }],
+          edits: [
+            { at: "in-place", anchor_from: modifiedRef, anchor_to: modifiedRef, text: "DONE" },
+          ],
         },
         undefined,
         undefined,
@@ -461,7 +487,9 @@ describe("I4 — model-visible anchored diff", () => {
         "e1",
         {
           file: "big.ts",
-          edits: [{ anchor_from: hashes[2]!, anchor_to: hashes[201]!, text: "REPLACED" }],
+          edits: [
+            { at: "in-place", anchor_from: hashes[2]!, anchor_to: hashes[201]!, text: "REPLACED" },
+          ],
         },
         undefined,
         undefined,

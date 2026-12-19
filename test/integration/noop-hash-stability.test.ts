@@ -20,7 +20,7 @@ describe("noop edit hash stability", () => {
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashBefore, anchor_to: hashBefore, text: "bbb" }],
+          edits: [{ at: "in-place", anchor_from: hashBefore, anchor_to: hashBefore, text: "bbb" }],
         },
         undefined,
         undefined,
@@ -49,7 +49,9 @@ describe("noop edit hash stability", () => {
           `e${i}`,
           {
             file: "sample.ts",
-            edits: [{ anchor_from: hashBefore, anchor_to: hashBefore, text: "bbb" }],
+            edits: [
+              { at: "in-place", anchor_from: hashBefore, anchor_to: hashBefore, text: "bbb" },
+            ],
           },
           undefined,
           undefined,
@@ -76,7 +78,10 @@ describe("noop edit hash stability", () => {
 
       const noop = await editTool.execute(
         "e1",
-        { file: "sample.ts", edits: [{ anchor_from: bbbHash, anchor_to: bbbHash, text: "bbb" }] },
+        {
+          file: "sample.ts",
+          edits: [{ at: "in-place", anchor_from: bbbHash, anchor_to: bbbHash, text: "bbb" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -85,7 +90,10 @@ describe("noop edit hash stability", () => {
 
       const result = await editTool.execute(
         "e2",
-        { file: "sample.ts", edits: [{ anchor_from: dddHash, anchor_to: dddHash, text: "DDD" }] },
+        {
+          file: "sample.ts",
+          edits: [{ at: "in-place", anchor_from: dddHash, anchor_to: dddHash, text: "DDD" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -113,7 +121,7 @@ describe("noop edit hash stability", () => {
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashBefore, anchor_to: hashBefore, text: "bbb" }],
+          edits: [{ at: "in-place", anchor_from: hashBefore, anchor_to: hashBefore, text: "bbb" }],
         },
         undefined,
         undefined,
@@ -125,7 +133,7 @@ describe("noop edit hash stability", () => {
         "e2",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashBefore, anchor_to: hashBefore, text: "BBB" }],
+          edits: [{ at: "in-place", anchor_from: hashBefore, anchor_to: hashBefore, text: "BBB" }],
         },
         undefined,
         undefined,

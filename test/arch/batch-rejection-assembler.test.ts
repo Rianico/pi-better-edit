@@ -209,7 +209,7 @@ describe("noop-loop notification pins (#334-rework-2)", () => {
       await readTool.execute("r1", { file: "sample.ts" }, undefined, undefined, ctx);
       const payload = {
         file: "sample.ts",
-        edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" }],
+        edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" }],
       };
       clearServedSpanObserversForTests();
       notifications.length = 0;
@@ -250,8 +250,8 @@ describe("noop-loop notification pins (#334-rework-2)", () => {
       const payload = {
         file: "sample.ts",
         edits: [
-          { anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "aaa" },
-          { anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" },
+          { at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "aaa" },
+          { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" },
         ],
       };
       clearServedSpanObserversForTests();
@@ -295,7 +295,10 @@ describe("noop-loop notification pins (#334-rework-2)", () => {
         const rejection = await editTool
           .execute(
             "e1",
-            { file: "q.txt", edits: [{ anchor_from: "ZZZZ", anchor_to: "ZZZZ", text: "NEW" }] },
+            {
+              file: "q.txt",
+              edits: [{ at: "in-place", anchor_from: "ZZZZ", anchor_to: "ZZZZ", text: "NEW" }],
+            },
             undefined,
             undefined,
             ctx,

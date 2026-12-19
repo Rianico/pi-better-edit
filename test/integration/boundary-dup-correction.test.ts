@@ -17,6 +17,7 @@ describe("boundary duplication — pure edit (no auto-fix)", () => {
           file: "sample.ts",
           edits: [
             {
+              at: "in-place",
               anchor_from: line2Hash,
               anchor_to: line3Hash,
               text: `  const y = 2;\n  return y;\n}`,
@@ -46,6 +47,7 @@ describe("boundary duplication — pure edit (no auto-fix)", () => {
           file: "logic.ts",
           edits: [
             {
+              at: "in-place",
               anchor_from: line2Hash,
               anchor_to: line3Hash,
               text: `before();\nif (ok) {\n  runSafe();`,
@@ -70,7 +72,10 @@ describe("boundary duplication — pure edit (no auto-fix)", () => {
       const aHash = extractHash(lines1.find((l) => l.includes("│a"))!);
       await editTool.execute(
         "e1",
-        { file: "mini.txt", edits: [{ anchor_from: aHash, anchor_to: aHash, text: "a\nb" }] },
+        {
+          file: "mini.txt",
+          edits: [{ at: "in-place", anchor_from: aHash, anchor_to: aHash, text: "a\nb" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -91,7 +96,14 @@ describe("boundary duplication — pure edit (no auto-fix)", () => {
         "e1",
         {
           file: "nested.ts",
-          edits: [{ anchor_from: bodyHash, anchor_to: bodyHash, text: "  const x = 2;\n}\n}" }],
+          edits: [
+            {
+              at: "in-place",
+              anchor_from: bodyHash,
+              anchor_to: bodyHash,
+              text: "  const x = 2;\n}\n}",
+            },
+          ],
         },
         undefined,
         undefined,

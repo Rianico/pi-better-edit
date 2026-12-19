@@ -264,7 +264,9 @@ describe("store lifecycle through the entry point", () => {
         "e1",
         {
           file: "reload.ts",
-          edits: [{ anchor_from: secondLine, anchor_to: secondLine, text: "two edited" }],
+          edits: [
+            { at: "in-place", anchor_from: secondLine, anchor_to: secondLine, text: "two edited" },
+          ],
         },
         undefined,
         undefined,
@@ -323,7 +325,7 @@ describe("store lifecycle through the entry point", () => {
       renderCall(
         {
           file: "sample.ts",
-          edits: [{ anchor_from: anchor, anchor_to: anchor, text: "alpha edited" }],
+          edits: [{ at: "in-place", anchor_from: anchor, anchor_to: anchor, text: "alpha edited" }],
         },
         { fg: (_color: string, text: string) => text, bold: (text: string) => text },
         {
@@ -372,7 +374,9 @@ describe("store lifecycle through the entry point", () => {
         renderCall(
           {
             file: "sample.ts",
-            edits: [{ anchor_from: anchor, anchor_to: anchor, text: "alpha edited" }],
+            edits: [
+              { at: "in-place", anchor_from: anchor, anchor_to: anchor, text: "alpha edited" },
+            ],
           },
           { fg: (_color: string, text: string) => text, bold: (text: string) => text },
           {

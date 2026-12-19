@@ -24,7 +24,10 @@ describe("stale-position compound edits", () => {
 
       const result = await editTool.execute(
         "e1",
-        { file: "sample.ts", edits: [{ anchor_from: line5Hash, anchor_to: line5Hash, text: "E" }] },
+        {
+          file: "sample.ts",
+          edits: [{ at: "in-place", anchor_from: line5Hash, anchor_to: line5Hash, text: "E" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -35,7 +38,9 @@ describe("stale-position compound edits", () => {
           "e2",
           {
             file: "sample.ts",
-            edits: [{ anchor_from: line5Hash, anchor_to: line5Hash, text: "E-STALE" }],
+            edits: [
+              { at: "in-place", anchor_from: line5Hash, anchor_to: line5Hash, text: "E-STALE" },
+            ],
           },
           undefined,
           undefined,
@@ -52,7 +57,9 @@ describe("stale-position compound edits", () => {
         "e3",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: freshHash, anchor_to: freshHash, text: "E-AGAIN" }],
+          edits: [
+            { at: "in-place", anchor_from: freshHash, anchor_to: freshHash, text: "E-AGAIN" },
+          ],
         },
         undefined,
         undefined,
@@ -83,7 +90,7 @@ describe("stale-position compound edits", () => {
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: line2Hash, anchor_to: line4Hash, text: "B\nC_D" }],
+          edits: [{ at: "in-place", anchor_from: line2Hash, anchor_to: line4Hash, text: "B\nC_D" }],
         },
         undefined,
         undefined,
@@ -114,7 +121,7 @@ describe("stale-position compound edits", () => {
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: line2Hash, anchor_to: line4Hash, text: "B\nC_D" }],
+          edits: [{ at: "in-place", anchor_from: line2Hash, anchor_to: line4Hash, text: "B\nC_D" }],
         },
         undefined,
         undefined,

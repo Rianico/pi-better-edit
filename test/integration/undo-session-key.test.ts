@@ -46,7 +46,14 @@ describe("file_undo.session_id (#364 prefactor)", () => {
         "e1",
         {
           file: "undo_session.txt",
-          edits: [{ anchor_from: line2Hash, anchor_to: line2Hash, text: "second line edited" }],
+          edits: [
+            {
+              at: "in-place",
+              anchor_from: line2Hash,
+              anchor_to: line2Hash,
+              text: "second line edited",
+            },
+          ],
         },
         undefined,
         undefined,

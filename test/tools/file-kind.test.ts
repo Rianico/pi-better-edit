@@ -35,7 +35,10 @@ describe("file kind guards in tools", () => {
       await expect(
         editTool.execute(
           "e1",
-          { file: "bad-utf.ts", edits: [{ anchor_from: intRef, anchor_to: intRef, text: "long" }] },
+          {
+            file: "bad-utf.ts",
+            edits: [{ at: "in-place", anchor_from: intRef, anchor_to: intRef, text: "long" }],
+          },
           undefined,
           undefined,
           ctx,
@@ -80,7 +83,10 @@ describe("file kind guards in tools", () => {
       await expect(
         editTool.execute(
           "e1",
-          { file: "image.png", edits: [{ anchor_from: "AAAA", anchor_to: "BBBB", text: "x" }] },
+          {
+            file: "image.png",
+            edits: [{ at: "in-place", anchor_from: "AAAA", anchor_to: "BBBB", text: "x" }],
+          },
           undefined,
           undefined,
           ctx,
@@ -97,7 +103,10 @@ describe("file kind guards in tools", () => {
       await expect(
         editTool.execute(
           "e1",
-          { file: "utf16.txt", edits: [{ anchor_from: "AAAA", anchor_to: "BBBB", text: "x" }] },
+          {
+            file: "utf16.txt",
+            edits: [{ at: "in-place", anchor_from: "AAAA", anchor_to: "BBBB", text: "x" }],
+          },
           undefined,
           undefined,
           ctx,
@@ -114,7 +123,10 @@ describe("file kind guards in tools", () => {
       await expect(
         editTool.execute(
           "e1",
-          { file: "mydir", edits: [{ anchor_from: "AAAA", anchor_to: "BBBB", text: "x" }] },
+          {
+            file: "mydir",
+            edits: [{ at: "in-place", anchor_from: "AAAA", anchor_to: "BBBB", text: "x" }],
+          },
           undefined,
           undefined,
           ctx,
@@ -134,7 +146,7 @@ describe("file kind guards in tools", () => {
           "e1",
           {
             file: "empty.txt",
-            edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "" }],
+            edits: [{ at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "" }],
           },
           undefined,
           undefined,

@@ -35,8 +35,13 @@ describe("batch legacy blocked-hashes atomicity (#117)", () => {
           {
             file: "legacy-fail.txt",
             edits: [
-              { anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ALPHA" },
-              { anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: `${hashes[1]}│beta` },
+              { at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ALPHA" },
+              {
+                at: "in-place",
+                anchor_from: hashes[1]!,
+                anchor_to: hashes[1]!,
+                text: `${hashes[1]}│beta`,
+              },
             ],
           },
           undefined,
@@ -56,7 +61,9 @@ describe("batch legacy blocked-hashes atomicity (#117)", () => {
         "e2",
         {
           file: "legacy-fail.txt",
-          edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ALPHA" }],
+          edits: [
+            { at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ALPHA" },
+          ],
         },
         undefined,
         undefined,
@@ -80,8 +87,8 @@ describe("batch legacy blocked-hashes atomicity (#117)", () => {
         {
           file: "legacy-ok.txt",
           edits: [
-            { anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ALPHA" },
-            { anchor_from: hashes[2]!, anchor_to: hashes[2]!, text: "GAMMA" },
+            { at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ALPHA" },
+            { at: "in-place", anchor_from: hashes[2]!, anchor_to: hashes[2]!, text: "GAMMA" },
           ],
         },
         undefined,
@@ -116,8 +123,8 @@ describe("batch legacy blocked-hashes atomicity (#117)", () => {
         {
           file: "legacy-dup.txt",
           edits: [
-            { anchor_from: removedDup!, anchor_to: removedDup!, text: "" },
-            { anchor_from: removedMid!, anchor_to: removedMid!, text: "MID" },
+            { at: "in-place", anchor_from: removedDup!, anchor_to: removedDup!, text: "" },
+            { at: "in-place", anchor_from: removedMid!, anchor_to: removedMid!, text: "MID" },
           ],
         },
         undefined,
@@ -152,7 +159,9 @@ describe("batch legacy blocked-hashes atomicity (#117)", () => {
           "e2",
           {
             file: "legacy-dup.txt",
-            edits: [{ anchor_from: removedDup!, anchor_to: removedDup!, text: "REVIVED" }],
+            edits: [
+              { at: "in-place", anchor_from: removedDup!, anchor_to: removedDup!, text: "REVIVED" },
+            ],
           },
           undefined,
           undefined,

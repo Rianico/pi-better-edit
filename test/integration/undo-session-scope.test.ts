@@ -54,7 +54,7 @@ async function editLine(
 ): Promise<void> {
   await editTool.execute(
     "edit",
-    { file, edits: [{ anchor_from: anchor, anchor_to: anchor, text }] },
+    { file, edits: [{ at: "in-place", anchor_from: anchor, anchor_to: anchor, text }] },
     undefined,
     undefined,
     ctx,

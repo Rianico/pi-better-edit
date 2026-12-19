@@ -183,9 +183,14 @@ describe("batch rejection grammar (spec #329 §4, issue #323)", () => {
           {
             file: "parse-total.txt",
             edits: [
-              { anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "AAA" },
-              { anchor_from: `${hashes[1]}│bbb`, anchor_to: hashes[1]!, text: "BBB" },
-              { anchor_from: hashes[2]!, anchor_to: hashes[2]!, text: "CCC" },
+              { at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "AAA" },
+              {
+                at: "in-place",
+                anchor_from: `${hashes[1]}│bbb`,
+                anchor_to: hashes[1]!,
+                text: "BBB",
+              },
+              { at: "in-place", anchor_from: hashes[2]!, anchor_to: hashes[2]!, text: "CCC" },
             ],
           },
           undefined,
@@ -210,9 +215,14 @@ describe("batch rejection grammar (spec #329 §4, issue #323)", () => {
           {
             file: "apply-total.txt",
             edits: [
-              { anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "AAA" },
-              { anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: `${hashes[1]}│bbb` },
-              { anchor_from: hashes[2]!, anchor_to: hashes[2]!, text: "CCC" },
+              { at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "AAA" },
+              {
+                at: "in-place",
+                anchor_from: hashes[1]!,
+                anchor_to: hashes[1]!,
+                text: `${hashes[1]}│bbb`,
+              },
+              { at: "in-place", anchor_from: hashes[2]!, anchor_to: hashes[2]!, text: "CCC" },
             ],
           },
           undefined,
@@ -239,8 +249,8 @@ describe("batch rejection grammar (spec #329 §4, issue #323)", () => {
             file: "validation-noop.txt",
             edits: [
               { anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "", at: "after" },
-              { anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "AAA" },
-              { anchor_from: "ZZZZ", anchor_to: "ZZZZ", text: "CCC" },
+              { at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "AAA" },
+              { at: "in-place", anchor_from: "ZZZZ", anchor_to: "ZZZZ", text: "CCC" },
             ],
           },
           undefined,
@@ -266,8 +276,8 @@ describe("batch rejection grammar (spec #329 §4, issue #323)", () => {
           {
             file: "fold.txt",
             edits: [
-              { anchor_from: hashes[0]!, anchor_to: hashes[1]!, text: "X" },
-              { anchor_from: hashes[1]!, anchor_to: hashes[2]!, text: "Y" },
+              { at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[1]!, text: "X" },
+              { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[2]!, text: "Y" },
             ],
           },
           undefined,
@@ -306,8 +316,8 @@ describe("batch rejection grammar (spec #329 §4, issue #323)", () => {
             file: "overlap-noop.txt",
             edits: [
               { anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "", at: "after" },
-              { anchor_from: hashes[0]!, anchor_to: hashes[1]!, text: "X" },
-              { anchor_from: hashes[1]!, anchor_to: hashes[2]!, text: "Y" },
+              { at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[1]!, text: "X" },
+              { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[2]!, text: "Y" },
             ],
           },
           undefined,
@@ -336,8 +346,8 @@ describe("batch rejection grammar (spec #329 §4, issue #323)", () => {
           {
             file: "rows-once.txt",
             edits: [
-              { anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "L1" },
-              { anchor_from: hashes[1]!, anchor_to: hashes[2]!, text: "X" },
+              { at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "L1" },
+              { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[2]!, text: "X" },
             ],
           },
           undefined,
@@ -365,7 +375,7 @@ describe("batch rejection grammar (spec #329 §4, issue #323)", () => {
           "e1",
           {
             file: "bare.txt",
-            edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "x" }],
+            edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "x" }],
           },
           undefined,
           undefined,

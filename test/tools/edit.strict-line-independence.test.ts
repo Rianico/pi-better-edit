@@ -76,7 +76,7 @@ async function readBoundaries(cwd: string): Promise<void> {
 function blindSpanRequest(hashes: string[]): NormalizedEditRequest {
   return admit({
     file: "sample.txt",
-    edits: [{ anchor_from: hashes[2]!, anchor_to: hashes[49]!, text: "blind" }],
+    edits: [{ at: "in-place", anchor_from: hashes[2]!, anchor_to: hashes[49]!, text: "blind" }],
   });
 }
 
@@ -97,7 +97,14 @@ describe("line independence under strict span mode", () => {
         const first = await execute(
           admit({
             file: "chained.txt",
-            edits: [{ anchor_from: h[1]!, anchor_to: h[1]!, text: "line 2 unique\ninserted" }],
+            edits: [
+              {
+                at: "in-place",
+                anchor_from: h[1]!,
+                anchor_to: h[1]!,
+                text: "line 2 unique\ninserted",
+              },
+            ],
           }),
           cwd,
           { sessionKey: TEST_SESSION_ID },
@@ -110,7 +117,9 @@ describe("line independence under strict span mode", () => {
         const second = await execute(
           admit({
             file: "chained.txt",
-            edits: [{ anchor_from: h[19]!, anchor_to: h[24]!, text: "replacement" }],
+            edits: [
+              { at: "in-place", anchor_from: h[19]!, anchor_to: h[24]!, text: "replacement" },
+            ],
           }),
           cwd,
           { sessionKey: TEST_SESSION_ID },
