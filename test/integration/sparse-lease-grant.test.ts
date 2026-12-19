@@ -7,6 +7,7 @@ import {
   extractHash,
   anchorRows,
   materializedLineHashes,
+  readDiagnostics,
 } from "../support/fixtures";
 import { snapshotLineageRowsByPathHash } from "../support/lineage-fixture";
 import { loadHashStore } from "../../src/hash-store";
@@ -567,6 +568,29 @@ describe("sparse lease grant (#395)", () => {
       const after = loadLeases(store, sessionKey, path);
       expect(after.find((lease) => lease.anchor === hashesB[0])?.retired_at).toBeNull();
       expect(after.every((lease) => lease.updated_at > 1)).toBe(true);
+    });
+  });
+
+  it("logs a skipped non-empty lease grant when no live row can be leased", async () => {
+    const content = "a\nb\n";
+    await withTempFile("lease-none-log.txt", content, async ({ path }) => {
+      const store = await loadHashStore();
+      const hash = snapshotHashFor(content);
+      const hashes = await materializedLineHashes(content, path);
+      const before = readDiagnostics().length;
+      await upsertSnapshotFor(
+        { path, snapshotHash: hash, lineCount: 2, hashes, content },
+        { leases: { sessionKey: "log-none", rows: [{ position: 0, hash: null }] } },
+      );
+      const records = readDiagnostics().slice(before);
+      const logged = records.filter(
+        (record) =>
+          record.scope === "snapshot-store" && record.message.includes("lease grant skipped"),
+      );
+      expect(logged).toHaveLength(1);
+      expect(logged[0]?.message).toContain(`path=${path}`);
+      const leases = loadLeases(store, "log-none", path);
+      expect(leases).toEqual([]);
     });
   });
 });

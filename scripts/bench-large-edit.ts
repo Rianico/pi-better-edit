@@ -260,6 +260,16 @@ type ScenarioReport = {
   samples: SampleRecord[];
 };
 
+function redactTempPaths(message: string, fixtureRoot: string): string {
+  return message
+    .split(fixtureRoot)
+    .join("<fixture>")
+    .split(sandboxDir)
+    .join("<store>")
+    .split(tmpdir())
+    .join("<tmp>");
+}
+
 async function runEditSample(
   spec: ScenarioSpec,
   run: number,
@@ -281,11 +291,11 @@ async function runEditSample(
     verified: boolean,
     setupError?: string,
   ): SampleRecord => {
-    if (setupError !== undefined) errorMessages.push(setupError);
+    if (setupError !== undefined) errorMessages.push(redactTempPaths(setupError, fixtureRoot));
     if (outcome.error !== undefined) {
-      errorMessages.push(
-        outcome.error instanceof Error ? outcome.error.message : String(outcome.error),
-      );
+      const outcomeMessage =
+        outcome.error instanceof Error ? outcome.error.message : String(outcome.error);
+      errorMessages.push(redactTempPaths(outcomeMessage, fixtureRoot));
     }
     const ok = setupError === undefined && outcome.error === undefined && verified;
     return {
@@ -366,7 +376,7 @@ async function runEditSample(
         }
       } catch (error) {
         errorMessages.push(
-          `post-edit verification read failed: ${error instanceof Error ? error.message : String(error)}`,
+          `post-edit verification read failed: ${redactTempPaths(error instanceof Error ? error.message : String(error), fixtureRoot)}`,
         );
       }
     }
@@ -381,7 +391,7 @@ async function runEditSample(
       cycles: null,
       ok: false,
       verified: false,
-      error: `setup failed: ${message}`,
+      error: `setup failed: ${redactTempPaths(message, fixtureRoot)}`,
     };
   } finally {
     await unlink(absPath).catch(() => {});
@@ -447,7 +457,7 @@ async function runReadSample(
       cycles: outcome.cycles,
       ok,
       verified,
-      ...(message !== undefined ? { error: message } : {}),
+      ...(message !== undefined ? { error: redactTempPaths(message, fixtureRoot) } : {}),
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -459,7 +469,7 @@ async function runReadSample(
       cycles: null,
       ok: false,
       verified: false,
-      error: `setup failed: ${message}`,
+      error: `setup failed: ${redactTempPaths(message, fixtureRoot)}`,
     };
   } finally {
     await unlink(absPath).catch(() => {});

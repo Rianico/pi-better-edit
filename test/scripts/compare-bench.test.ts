@@ -68,7 +68,7 @@ function report(
 function hasControlChar(line: string): boolean {
   for (const char of line) {
     const code = char.charCodeAt(0);
-    if (code <= 0x1f || code === 0x7f) return true;
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return true;
   }
   return false;
 }
@@ -91,6 +91,8 @@ describe("compareRatio ratio flags", () => {
     expect(compareRatio(1000, 0).flag).toBe("unavailable");
     expect(compareRatio(-1, 1000).flag).toBe("unavailable");
     expect(compareRatio(1000, 0).ratio).toBeNull();
+    expect(compareRatio(0, 1000).ratio).toBe(0);
+    expect(compareRatio(0, 1000).flag).toBe("improvement");
   });
 });
 
@@ -180,6 +182,10 @@ describe("compareBenchmarks reports", () => {
     expect(text).toContain("no scenarios array");
     expect(text).toContain("no counterBackend metadata");
     expect(comparisonHasUnavailable(noMeta)).toBe(true);
+    const reverse = compareBenchmarks(candidate, baseline);
+    expect(reverse.messages.some((line) => line.includes("counter backend differs"))).toBe(true);
+    expect(reverse.scenarios[0]?.instructions.flag).toBe("unavailable");
+    expect(comparisonHasUnavailable(reverse)).toBe(true);
   });
 
   it("fails closed with no ratio or flag when either backend is unavailable", () => {
@@ -261,6 +267,51 @@ describe("compareBenchmarks reports", () => {
     }
   });
 
+  it("fails closed on duplicate slugs, mismatched medians, runs=0, and unnamed backends", () => {
+    const baseline = report([scenario("a", 1000, 2000)]);
+    const duplicateBaseline = report([scenario("a", 1000, 2000), scenario("a", 1100, 2100)]);
+    const duplicateCandidate = report([scenario("a", 1000, 2000), scenario("a", 1100, 2100)]);
+    for (const [base, candidate] of [
+      [duplicateBaseline, report([scenario("a", 1000, 2000)])],
+      [baseline, duplicateCandidate],
+    ] as const) {
+      const comparison = compareBenchmarks(base, candidate);
+      expect(comparison.messages.some((line) => line.includes("duplicate scenario slug"))).toBe(
+        true,
+      );
+      expect(comparison.scenarios[0]?.instructions.flag).toBe("unavailable");
+      expect(comparisonHasUnavailable(comparison)).toBe(true);
+    }
+
+    const unscopedMedian = scenario("a", 1000, 2000);
+    unscopedMedian.instructions.median = 1200;
+    const mismatched = compareBenchmarks(baseline, report([unscopedMedian]));
+    expect(mismatched.scenarios[0]?.instructions.flag).toBe("unavailable");
+    expect(
+      mismatched.messages.some((line) => line.includes("median does not match sample values")),
+    ).toBe(true);
+    expect(comparisonHasUnavailable(mismatched)).toBe(true);
+
+    const zeroRuns = scenario("a", 1000, 2000, {
+      runs: 0,
+      instructionValues: [],
+      cycleValues: [],
+    });
+    const runsZero = compareBenchmarks(baseline, report([zeroRuns]));
+    expect(runsZero.scenarios[0]?.instructions.flag).toBe("unavailable");
+    expect(runsZero.messages.some((line) => line.includes("runs must be a positive integer"))).toBe(
+      true,
+    );
+
+    const unnamed = report([scenario("a", 1000, 2000)], { available: true, detail: "no name" });
+    const unnamedComparison = compareBenchmarks(unnamed, report([scenario("a", 1000, 2000)]));
+    expect(unnamedComparison.scenarios[0]?.instructions.flag).toBe("unavailable");
+    expect(
+      unnamedComparison.messages.some((line) => line.includes("counterBackend metadata")),
+    ).toBe(true);
+    expect(comparisonHasUnavailable(unnamedComparison)).toBe(true);
+  });
+
   it("yields ratio 1.0000 neutral for both metrics on an identical complete report", () => {
     const baseline = report([
       scenario("clean-30k", 1000, 2000, {
@@ -295,7 +346,7 @@ describe("compareBenchmarks reports", () => {
   });
 
   it("escapes control characters from untrusted labels and report metadata", () => {
-    const evil = "\x1b[31mred\ninjected\x00\x7f";
+    const evil = "\x1b[31mred\ninjected\x00\x7f\x85";
     const baseline = report([{ ...scenario(`slug${evil}`, 1000, 2000), name: `name${evil}` }], {
       name: `backend${evil}`,
       available: true,
@@ -311,6 +362,7 @@ describe("compareBenchmarks reports", () => {
     const text = lines.join("\n");
     expect(text).toContain("\\x1b");
     expect(text).toContain("\\x0a");
+    expect(text).toContain("\\x85");
   });
 });
 
@@ -365,6 +417,38 @@ describe("compare-bench CLI", () => {
       );
       expect(missing.status).not.toBe(0);
       expect(missing.stderr).toContain("cannot read baseline");
+      const interruptedOut = join(dir, "interrupted.json");
+      const interrupted = spawnSync(
+        process.execPath,
+        [
+          "scripts/compare-bench.mjs",
+          "--baseline",
+          join(dir, "absent.json"),
+          "--candidate",
+          candidatePath,
+          "--json",
+          interruptedOut,
+        ],
+        { cwd: process.cwd(), encoding: "utf-8" },
+      );
+      expect(interrupted.status).toBe(1);
+      await expect(readFile(interruptedOut, "utf-8")).rejects.toThrow();
+
+      const evilPath = join(dir, "bad-\x1b-\x85.json");
+      const sanitizedError = spawnSync(
+        process.execPath,
+        ["scripts/compare-bench.mjs", "--baseline", evilPath, "--candidate", candidatePath],
+        { cwd: process.cwd(), encoding: "utf-8" },
+      );
+      expect(sanitizedError.status).toBe(1);
+      expect(
+        sanitizedError.stderr
+          .trimEnd()
+          .split("\n")
+          .every((line) => !hasControlChar(line)),
+      ).toBe(true);
+      expect(sanitizedError.stderr).toContain("\\x1b");
+      expect(sanitizedError.stderr).toContain("\\x85");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

@@ -815,10 +815,23 @@ function grantMaterializedLeases(
   validatedLineage?: ValidatedSnapshotLineage | null,
 ): void {
   if (!leases) return;
-  grantLeasesInTransaction(db, leases.sessionKey, path, leases.rows, snapshotHash, {
-    ...(leases.refreshRemaining === true ? { refreshRemaining: true } : {}),
-    ...(validatedLineage !== undefined ? { validatedLineage } : {}),
-  });
+  const strategy = grantLeasesInTransaction(
+    db,
+    leases.sessionKey,
+    path,
+    leases.rows,
+    snapshotHash,
+    {
+      ...(leases.refreshRemaining === true ? { refreshRemaining: true } : {}),
+      ...(validatedLineage !== undefined ? { validatedLineage } : {}),
+    },
+  );
+  if (strategy === "none" && leases.rows.length > 0) {
+    reportDiagnostic(
+      "snapshot-store",
+      `[snapshot-store] lease grant skipped (no matching snapshot or lineage): path=${path} rows=${leases.rows.length}`,
+    );
+  }
 }
 
 // Ref: docs/.archive_adrs/0017-lru-vacuum-supersedes-epoch-concurrency.md

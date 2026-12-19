@@ -175,7 +175,10 @@ export class LineTable {
   /**
    * A new table with the same content and cached views and the supplied identity arrays. The blocked
    * seed always carries over; the used-anchor bits/watermark carry over only when the anchors are
-   * unchanged, since changed anchors must be re-marked before the next allocation.
+   * unchanged. Constraint: when anchors change, `usedBits` and `usedMaxIndex` are intentionally
+   * dropped — the new anchors are unmarked, so callers must re-mark/re-derive them before any
+   * allocation or exhaustion check that depends on used-anchor accounting; carrying stale bits
+   * would silently skip fresh allocations or report a false full hash space.
    */
   withIdentity(anchors: readonly string[], lineIds: readonly (number | null)[]): LineTable {
     const anchorsUnchanged =

@@ -159,11 +159,7 @@ describe("shared lease span source", () => {
       plantHome(fixture, "/other/a.ts", base);
 
       const bulk = sessionModule.loadAnchorHomesForSession(fixture.store, fixture.sessionKey);
-      for (const anchor of [base.anchor, fixture.anchors[1]!, "ZZZZ"]) {
-        expect(bulk.get(anchor) ?? []).toEqual(
-          sessionModule.loadAnchorHomes(fixture.store, fixture.sessionKey, anchor),
-        );
-      }
+      expect(bulk.get("ZZZZ") ?? []).toEqual([]);
       const homes = bulk.get(base.anchor)!;
       expect(homes).toContain(fixture.absolutePath);
       expect(homes.filter((home) => home.startsWith("/other/"))).toEqual([

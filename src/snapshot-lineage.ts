@@ -484,7 +484,7 @@ function quarantineSnapshots(db: DatabaseSync, targets: readonly SnapshotTarget[
 function selectPackedRepairRows(db: DatabaseSync): PackedRepairRow[] {
   const rows = db
     .prepare(
-      "SELECT snapshot_id, path, snapshot_hash, line_count, 1 AS is_null " +
+      "SELECT snapshot_id, path, snapshot_hash, line_count " +
         "FROM file_snapshots WHERE lineage IS NULL",
     )
     .all();

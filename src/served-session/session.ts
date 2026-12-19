@@ -1605,14 +1605,9 @@ export function loadLease(
   return servedStmts(store.db).leaseGet(sessionKey, path, anchor);
 }
 
-/** Every file this session served one anchor for, ordered for stable output. */
-export function loadAnchorHomes(store: HashStore, sessionKey: string, anchor: string): string[] {
-  return servedStmts(store.db).leaseHomes(sessionKey, anchor);
-}
-
 /**
  * Every anchor's home files for this session in one query, each anchor's paths DISTINCT and ascending
- * exactly like `loadAnchorHomes`, so a turn-local lease source can cache the map and filter the edited
+ * like the former per-anchor lookup, so a turn-local lease source can cache the map and filter the edited
  * path per call without a per-anchor query.
  */
 export function loadAnchorHomesForSession(

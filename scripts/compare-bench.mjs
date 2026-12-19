@@ -2,12 +2,13 @@
 /**
  * Compares two large-edit benchmark JSON reports by deterministic retired-instruction and cycle
  * counters (ticket #426). Ratios are computed only when both reports prove complete, available
- * and matching counters; missing, partial or unavailable counters fail closed as `unavailable`
- * with a clear message. Wall/CPU/loadavg fields are diagnostic only and never gate.
+ * and matching counters; missing, partial, duplicate or unavailable counters fail closed as
+ * `unavailable` with a clear message. Wall/CPU/loadavg fields are diagnostic only and never gate.
  *
  * Exit status is fail-closed: 0 when every backend and scenario comparison is available
  * (regression/improvement are conveyed by flags, not exit status); 1 on unreadable input or any
- * unavailable/incomplete backend or scenario counter. `--json` is still written.
+ * unavailable/incomplete backend or scenario counter. For readable inputs, `--json` is still
+ * written on unavailable comparisons; an unreadable input aborts before writing JSON.
  * Usage: node scripts/compare-bench.mjs --baseline <b.json> --candidate <c.json> [--json <out>] [--help]
  */
 import { readFile, writeFile } from "node:fs/promises";
@@ -17,23 +18,27 @@ const REGRESSION_RATIO = 1.05;
 const IMPROVEMENT_RATIO = 0.95;
 const USAGE = `Usage:
   node scripts/compare-bench.mjs --baseline <baseline.json> --candidate <candidate.json> [--json <out>]
-
-A comparison is available only when both reports expose an available counter backend with the
-same name, every scenario exists on both sides with a positive integer runs, errors === 0,
-verifiedCount === runs, countersAvailable !== false, both instructions and cycles stats carry a
-finite median (baseline > 0, candidate >= 0) and exactly runs finite sample values. Otherwise both
-metrics report unavailable with a message instead of a ratio. Ratio > 1.05 is regression, < 0.95
-improvement, otherwise neutral; wall/CPU/loadavg are diagnostic only.
+A comparison is available only when both reports expose an available, named counter backend with
+matching names, every scenario exists on both sides without duplicate slugs, with a positive
+integer runs, errors === 0, verifiedCount === runs, countersAvailable !== false, both
+instructions and cycles stats carry a finite median matching the median of exactly runs finite
+sample values (baseline > 0, candidate >= 0). Otherwise both metrics report unavailable with a
+message instead of a ratio. Ratio > 1.05 is regression, < 0.95 improvement, otherwise neutral;
+wall/CPU/loadavg are diagnostic only.
 
 Exit status is fail-closed: 0 only when both reports expose a complete, available, matching
 counter backend and every scenario comparison is available; 1 on unreadable input or any
-unavailable/incomplete backend or scenario counter. --json is still written when present.`;
+unavailable/incomplete backend or scenario counter. For readable inputs, --json is still written
+when present; unreadable input exits 1 without writing JSON.`;
 
 function sanitizeText(value) {
   let sanitized = "";
   for (const char of String(value)) {
     const code = char.charCodeAt(0);
-    sanitized += code <= 0x1f || code === 0x7f ? `\\x${code.toString(16).padStart(2, "0")}` : char;
+    sanitized +=
+      code <= 0x1f || (code >= 0x7f && code <= 0x9f)
+        ? `\\x${code.toString(16).padStart(2, "0")}`
+        : char;
   }
   return sanitized;
 }
@@ -76,13 +81,20 @@ export function compareRatio(candidate, baseline) {
 }
 
 function scenarioMap(report) {
-  if (!isRecord(report) || !Array.isArray(report.scenarios)) return null;
+  if (!isRecord(report) || !Array.isArray(report.scenarios)) {
+    return { map: null, duplicates: [] };
+  }
   const map = new Map();
+  const duplicates = new Set();
   for (const scenario of report.scenarios) {
     if (!isRecord(scenario) || typeof scenario.slug !== "string") continue;
+    if (map.has(scenario.slug)) {
+      duplicates.add(scenario.slug);
+      continue;
+    }
     map.set(scenario.slug, scenario);
   }
-  return map;
+  return { map, duplicates: [...duplicates] };
 }
 
 function metricMedian(scenario, metric) {
@@ -109,6 +121,13 @@ function statsIssue(stats, runs, baseline) {
   if (median === null) return "median missing or non-finite";
   if (baseline ? median <= 0 : median < 0) {
     return baseline ? "baseline median must be positive" : "candidate median must be non-negative";
+  }
+  const sorted = [...stats.values].sort((left, right) => left - right);
+  const middle = Math.floor(sorted.length / 2);
+  const computedMedian =
+    sorted.length % 2 === 0 ? (sorted[middle - 1] + sorted[middle]) / 2 : sorted[middle];
+  if (Math.abs(computedMedian - median) > 1e-9 * Math.max(1, Math.abs(median))) {
+    return "median does not match sample values";
   }
   return null;
 }
@@ -154,8 +173,9 @@ function unavailableMetric() {
 function backendDescriptor(report) {
   if (!isRecord(report) || !isRecord(report.counterBackend)) return null;
   const { name, available, detail } = report.counterBackend;
+  if (typeof name !== "string" || name.length === 0) return null;
   return {
-    name: typeof name === "string" ? name : "unknown",
+    name,
     available: available === true,
     detail: typeof detail === "string" ? detail : "",
   };
@@ -183,16 +203,34 @@ function describeBackend(backend) {
 function backendMessage(label, backend) {
   if (backend === null) return `${label} report has no counterBackend metadata`;
   if (backend.available) return null;
-  const detail = backend.detail.length > 0 ? ` - ${backend.detail}` : "";
-  return `${label} counter backend unavailable: ${backend.name}${detail}`;
+  const detail = backend.detail.length > 0 ? ` - ${sanitizeText(backend.detail)}` : "";
+  return `${label} counter backend unavailable: ${sanitizeText(backend.name)}${detail}`;
+}
+
+function duplicateScenarioIssue(slug, baselineInfo, candidateInfo) {
+  if (baselineInfo.duplicates.includes(slug)) return "duplicate scenario slug in baseline report";
+  if (candidateInfo.duplicates.includes(slug)) return "duplicate scenario slug in candidate report";
+  return null;
 }
 
 export function compareBenchmarks(baselineReport, candidateReport) {
-  const baselineMap = scenarioMap(baselineReport);
-  const candidateMap = scenarioMap(candidateReport);
+  const baselineInfo = scenarioMap(baselineReport);
+  const candidateInfo = scenarioMap(candidateReport);
+  const baselineMap = baselineInfo.map;
+  const candidateMap = candidateInfo.map;
   const messages = [];
   if (baselineMap === null) messages.push("baseline report has no scenarios array");
   if (candidateMap === null) messages.push("candidate report has no scenarios array");
+  if (baselineInfo.duplicates.length > 0) {
+    messages.push(
+      `baseline report has duplicate scenario slugs: ${baselineInfo.duplicates.join(", ")}`,
+    );
+  }
+  if (candidateInfo.duplicates.length > 0) {
+    messages.push(
+      `candidate report has duplicate scenario slugs: ${candidateInfo.duplicates.join(", ")}`,
+    );
+  }
 
   const baselineBackend = backendDescriptor(baselineReport);
   const candidateBackend = backendDescriptor(candidateReport);
@@ -236,7 +274,10 @@ export function compareBenchmarks(baselineReport, candidateReport) {
       note = "missing from candidate report";
       messages.push(`scenario ${slug}: ${note}`);
     }
-    const issue = backendIssue ?? scenarioCompletenessIssue(baselineScenario, candidateScenario);
+    const issue =
+      backendIssue ??
+      duplicateScenarioIssue(slug, baselineInfo, candidateInfo) ??
+      scenarioCompletenessIssue(baselineScenario, candidateScenario);
     let instructions;
     let cycles;
     if (issue !== null) {
@@ -342,8 +383,9 @@ async function readReport(kind, path) {
     if (!isRecord(parsed)) throw new Error("expected a JSON object");
     return parsed;
   } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
     throw new Error(
-      `cannot read ${kind} ${path}: ${error instanceof Error ? error.message : String(error)}`,
+      `cannot read ${sanitizeText(kind)} ${sanitizeText(path)}: ${sanitizeText(detail)}`,
     );
   }
 }
@@ -366,12 +408,12 @@ async function main() {
   }
   if (options.json !== undefined) {
     const payload = {
-      baseline: options.baseline,
-      candidate: options.candidate,
+      baseline: sanitizeText(options.baseline),
+      candidate: sanitizeText(options.candidate),
       ...comparison,
     };
     await writeFile(options.json, `${JSON.stringify(payload, null, 2)}\n`, "utf-8");
-    console.log(`json written: ${options.json}`);
+    console.log(`json written: ${sanitizeText(options.json)}`);
   }
   return comparisonHasUnavailable(comparison) ? 1 : 0;
 }
@@ -382,7 +424,9 @@ if (invokedDirectly) {
   try {
     process.exitCode = await main();
   } catch (error) {
-    console.error(`compare-bench: ${error instanceof Error ? error.message : String(error)}`);
+    console.error(
+      `compare-bench: ${sanitizeText(error instanceof Error ? error.message : String(error))}`,
+    );
     process.exitCode = 1;
   }
 }

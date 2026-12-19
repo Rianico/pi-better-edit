@@ -209,6 +209,10 @@ describe("packed snapshot lineage blob validation", () => {
     expect(validatedSnapshotLineageMatches(forged, 7, "epoch:abcd")).toBe(false);
     expect(snapshotLineageLineIdsPresentIn(forged, new Set([11]))).toEqual(new Set());
     expect(decodeSnapshotLineageLinesIn(forged, [1])).toEqual([]);
+    const cloned = Object.freeze({ ...lineage }) as unknown as ValidatedSnapshotLineage;
+    expect(validatedSnapshotLineageMatches(cloned, 7, "epoch:abcd")).toBe(false);
+    expect(snapshotLineageLineIdsPresentIn(cloned, new Set([11]))).toEqual(new Set());
+    expect(decodeSnapshotLineageLinesIn(cloned, [1])).toEqual([]);
     expect(prepareSnapshotLineage(blob, 3, { snapshotId: -1, snapshotHash: "x" })).toBeNull();
     expect(prepareSnapshotLineage(blob, 3, { snapshotId: 1, snapshotHash: "" })).toBeNull();
   });
