@@ -1,12 +1,14 @@
 /**
- * Dev-only large-file benchmark worker (tickets #405 / #410), run through the registered `read`
- * and `edit` tools against a sandboxed store. Bundled and spawned per scenario by
+ * Dev-only large-file benchmark worker (tickets #405 / #410 / #426), run through the registered
+ * `read` and `edit` tools against a sandboxed store. Bundled and spawned per scenario by
  * `scripts/bench-large-edit.mjs`.
  *
  * Every timed sample uses a fresh fixture path AND a fresh session key, so leases, served rows
- * and snapshot lineage cannot leak across runs. Each timed call records wall time plus
+ * and snapshot lineage cannot leak across runs. Each timed call records retired instructions and
+ * cycles (null when no process counter backend is available) plus diagnostic wall time and
  * `process.cpuUsage()` delta; edit scenarios verify the exact post-edit bytes on disk, and read
- * scenarios verify served rows and the target line.
+ * scenarios verify served rows and the target line. Wall/CPU/loadavg never gate pass/fail.
+ * Compare runs with `scripts/compare-bench.mjs` or `--baseline` via the runner.
  */
 import { mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { availableParallelism, loadavg, tmpdir } from "node:os";
@@ -14,6 +16,7 @@ import { join } from "node:path";
 import register from "../index";
 import { initHasher } from "../src/hashline/hash-identity.js";
 import { shutdownHashStore } from "../src/hash-store";
+import { createProcessCounters, type ProcessCounters } from "./lib/process-counters";
 import { sandboxEnv } from "./lib/sandbox-env.mjs";
 
 type Tool = {
@@ -157,21 +160,41 @@ type TimedOutcome<T> = {
   value?: T;
   wallMs: number;
   cpuMs: number;
+  instructions: number | null;
+  cycles: number | null;
   error?: unknown;
 };
 
-async function timedCall<T>(fn: () => Promise<T>): Promise<TimedOutcome<T>> {
+async function timedCall<T>(
+  fn: () => Promise<T>,
+  counters: ProcessCounters,
+): Promise<TimedOutcome<T>> {
+  const counterStart = counters.snapshot();
   const cpuStart = process.cpuUsage();
   const wallStart = performance.now();
   try {
     const value = await fn();
     const wallMs = performance.now() - wallStart;
     const cpu = process.cpuUsage(cpuStart);
-    return { value, wallMs, cpuMs: (cpu.user + cpu.system) / 1000 };
+    const counterDelta = counters.diff(counterStart, counters.snapshot());
+    return {
+      value,
+      wallMs,
+      cpuMs: (cpu.user + cpu.system) / 1000,
+      instructions: counterDelta.instructions,
+      cycles: counterDelta.cycles,
+    };
   } catch (error) {
     const wallMs = performance.now() - wallStart;
     const cpu = process.cpuUsage(cpuStart);
-    return { wallMs, cpuMs: (cpu.user + cpu.system) / 1000, error };
+    const counterDelta = counters.diff(counterStart, counters.snapshot());
+    return {
+      wallMs,
+      cpuMs: (cpu.user + cpu.system) / 1000,
+      instructions: counterDelta.instructions,
+      cycles: counterDelta.cycles,
+      error,
+    };
   }
 }
 
@@ -191,6 +214,8 @@ type SampleRecord = {
   run: number;
   wallMs: number;
   cpuMs: number;
+  instructions: number | null;
+  cycles: number | null;
   ok: boolean;
   verified: boolean;
   error?: string;
@@ -223,6 +248,9 @@ type ScenarioReport = {
   runs: number;
   errors: number;
   verifiedCount: number;
+  instructions: Stats;
+  cycles: Stats;
+  countersAvailable: boolean;
   wallMs: Stats;
   cpuMs: Stats;
   cpuWallRatio: Stats;
@@ -238,6 +266,7 @@ async function runEditSample(
   fixtureRoot: string,
   readTool: Tool,
   editTool: Tool,
+  counters: ProcessCounters,
 ): Promise<SampleRecord> {
   const relPath = `${spec.slug}-run-${run}.txt`;
   const absPath = join(fixtureRoot, relPath);
@@ -263,6 +292,8 @@ async function runEditSample(
       run,
       wallMs: outcome.wallMs,
       cpuMs: outcome.cpuMs,
+      instructions: outcome.instructions,
+      cycles: outcome.cycles,
       ok,
       verified,
       ...(errorMessages.length > 0 ? { error: errorMessages.join(" | ") } : {}),
@@ -309,7 +340,10 @@ async function runEditSample(
       expected = `${headerLines.join("\n")}\n${expected}`;
     }
 
-    const outcome = await timedCall(() => invokeTool(editTool, { file: relPath, edits }, ctx));
+    const outcome = await timedCall(
+      () => invokeTool(editTool, { file: relPath, edits }, ctx),
+      counters,
+    );
     let verified = false;
     if (outcome.error === undefined) {
       try {
@@ -343,6 +377,8 @@ async function runEditSample(
       run,
       wallMs: Number.NaN,
       cpuMs: Number.NaN,
+      instructions: null,
+      cycles: null,
       ok: false,
       verified: false,
       error: `setup failed: ${message}`,
@@ -357,6 +393,7 @@ async function runReadSample(
   run: number,
   fixtureRoot: string,
   readTool: Tool,
+  counters: ProcessCounters,
 ): Promise<SampleRecord> {
   const relPath = `${spec.slug}-run-${run}.txt`;
   const absPath = join(fixtureRoot, relPath);
@@ -378,7 +415,7 @@ async function runReadSample(
         throw new Error(`warmup read verification failed for ${spec.lines} lines`);
       }
     }
-    const outcome = await timedCall(() => invokeTool(readTool, readParams, ctx));
+    const outcome = await timedCall(() => invokeTool(readTool, readParams, ctx), counters);
     let verified = false;
     let failure = outcome.error;
     if (outcome.error === undefined && outcome.value !== undefined) {
@@ -406,6 +443,8 @@ async function runReadSample(
       run,
       wallMs: outcome.wallMs,
       cpuMs: outcome.cpuMs,
+      instructions: outcome.instructions,
+      cycles: outcome.cycles,
       ok,
       verified,
       ...(message !== undefined ? { error: message } : {}),
@@ -416,6 +455,8 @@ async function runReadSample(
       run,
       wallMs: Number.NaN,
       cpuMs: Number.NaN,
+      instructions: null,
+      cycles: null,
       ok: false,
       verified: false,
       error: `setup failed: ${message}`,
@@ -474,6 +515,7 @@ function parseOnlyArg(argv: readonly string[]): OnlySelection {
   return { ok: true, only: new Set(tokens) };
 }
 
+const WARMUP_RUNS = 3;
 const SCENARIOS: ScenarioSpec[] = [
   {
     slug: "clean-30k",
@@ -563,6 +605,14 @@ const hostInfo = {
   arch: process.arch,
   cpus: availableParallelism(),
 };
+const counters = createProcessCounters();
+const diagnostics = {
+  note: "wallMs, cpuMs, cpuWallRatio and loadavg are diagnostic only; no gate depends on elapsed time",
+  wallMs: "diagnostic/no gate",
+  cpuMs: "diagnostic/no gate",
+  cpuWallRatio: "diagnostic/no gate",
+  loadavg: "diagnostic/no gate",
+};
 
 let totalErrors = 0;
 const reports: ScenarioReport[] = [];
@@ -577,19 +627,33 @@ try {
     );
     console.log(`loadavg start: ${loadStart.map((v) => v.toFixed(2)).join(" ")}`);
     console.log(
+      `counter backend: ${counters.backend.name} (${counters.backend.available ? "available" : "unavailable"}) - ${counters.backend.detail}`,
+    );
+    console.log(
+      "diagnostics: wall/CPU/loadavg are diagnostic only; no pass/fail gate uses milliseconds",
+    );
+    console.log(
       "isolation: fresh fixture path + fresh session key per run; sandboxed store from runner",
     );
   }
 
   for (const spec of SCENARIOS) {
     if (only !== undefined && !only.has(spec.slug)) continue;
+    // Ref: https://github.com/Rianico/pi-better-edit/issues/426 — unrecorded warm-up samples stabilize V8 JIT tiering and one-time loading before counters are sampled.
+    for (let warmupRun = 1; warmupRun <= WARMUP_RUNS; warmupRun++) {
+      if (spec.kind === "coldRead" || spec.kind === "warmRead") {
+        await runReadSample(spec, -warmupRun, fixtureRoot, readTool, counters);
+      } else {
+        await runEditSample(spec, -warmupRun, fixtureRoot, readTool, editTool, counters);
+      }
+    }
     const scenarioLoadStart = loadavg();
     const samples: SampleRecord[] = [];
     for (let run = 1; run <= spec.runs; run++) {
       const sample =
         spec.kind === "coldRead" || spec.kind === "warmRead"
-          ? await runReadSample(spec, run, fixtureRoot, readTool)
-          : await runEditSample(spec, run, fixtureRoot, readTool, editTool);
+          ? await runReadSample(spec, run, fixtureRoot, readTool, counters)
+          : await runEditSample(spec, run, fixtureRoot, readTool, editTool, counters);
       samples.push(sample);
     }
     const scenarioLoadEnd = loadavg();
@@ -599,6 +663,15 @@ try {
     const cpu = summarize(measured.map((sample) => sample.cpuMs));
     const ratios = measured.map((sample) => sample.cpuMs / sample.wallMs);
     const ratio = summarize(ratios);
+    const instructionValues = samples
+      .map((sample) => sample.instructions)
+      .filter((value): value is number => value !== null && Number.isFinite(value));
+    const cycleValues = samples
+      .map((sample) => sample.cycles)
+      .filter((value): value is number => value !== null && Number.isFinite(value));
+    const instructions = summarize(instructionValues);
+    const cycles = summarize(cycleValues);
+    const countersAvailable = counters.available && instructionValues.length > 0;
     const errors = samples.filter((sample) => !sample.ok).length;
     const verifiedCount = samples.filter((sample) => sample.verified).length;
     const errorMessages = samples
@@ -614,6 +687,9 @@ try {
       runs: spec.runs,
       errors,
       verifiedCount,
+      instructions,
+      cycles,
+      countersAvailable,
       wallMs: wall,
       cpuMs: cpu,
       cpuWallRatio: ratio,
@@ -625,15 +701,30 @@ try {
     reports.push(report);
 
     const fmt = (value: number): string => (Number.isFinite(value) ? value.toFixed(1) : "n/a");
+    const fmtCount = (value: number): string =>
+      Number.isFinite(value)
+        ? Math.round(value).toLocaleString("en-US", { maximumFractionDigits: 0 })
+        : "n/a";
     console.log("");
     console.log(`[${spec.name}] (${spec.lines.toLocaleString()} lines, N=${spec.runs})`);
     console.log(
-      `  wall ms: median=${fmt(wall.median)} min=${fmt(wall.min)} max=${fmt(wall.max)} samples=[${wall.values.map(fmt).join(", ")}]`,
+      `  instructions: median=${fmtCount(instructions.median)} min=${fmtCount(instructions.min)} max=${fmtCount(instructions.max)} samples=[${instructions.values.map(fmtCount).join(", ")}]`,
     );
     console.log(
-      `  cpu  ms: median=${fmt(cpu.median)} min=${fmt(cpu.min)} max=${fmt(cpu.max)} samples=[${cpu.values.map(fmt).join(", ")}]`,
+      `  cycles:       median=${fmtCount(cycles.median)} min=${fmtCount(cycles.min)} max=${fmtCount(cycles.max)} samples=[${cycles.values.map(fmtCount).join(", ")}]`,
     );
-    console.log(`  cpu/wall median=${ratio.median.toFixed(2)}  limiter=${report.limiter}`);
+    console.log(
+      `  counter backend: ${counters.backend.name} (${counters.backend.available ? "available" : "unavailable"}) - ${counters.backend.detail}`,
+    );
+    console.log(
+      `  diagnostic wall ms (no gate): median=${fmt(wall.median)} min=${fmt(wall.min)} max=${fmt(wall.max)} samples=[${wall.values.map(fmt).join(", ")}]`,
+    );
+    console.log(
+      `  diagnostic cpu  ms (no gate): median=${fmt(cpu.median)} min=${fmt(cpu.min)} max=${fmt(cpu.max)} samples=[${cpu.values.map(fmt).join(", ")}]`,
+    );
+    console.log(
+      `  diagnostic cpu/wall median=${ratio.median.toFixed(2)}  limiter=${report.limiter}`,
+    );
     console.log(
       `  errors=${report.errors} verified=${report.verifiedCount}/${spec.runs}`,
       `  loadavg: start=${scenarioLoadStart.map((v) => v.toFixed(2)).join(" ")} end=${scenarioLoadEnd.map((v) => v.toFixed(2)).join(" ")}`,
@@ -667,6 +758,8 @@ try {
   if (jsonPath !== undefined) {
     const payload = {
       host: hostInfo,
+      counterBackend: counters.backend,
+      diagnostics,
       loadavg: { start: loadStart, end: loadEnd },
       runsPerScenario: 5,
       isolation: "fresh fixture path + fresh session key per run; sandboxed store from runner",
