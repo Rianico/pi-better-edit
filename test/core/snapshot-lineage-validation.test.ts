@@ -23,6 +23,7 @@ import {
   decodeSnapshotLineage,
   decodeSnapshotLineageAnchors,
   decodeSnapshotLineageIds,
+  decodeSnapshotLineageLines,
   decodeSnapshotLineageRange,
   encodeSnapshotLineageColumns,
   snapshotLineageLineIdsPresent,
@@ -141,6 +142,31 @@ describe("packed snapshot lineage blob validation", () => {
       new Set(),
     );
   });
+
+  it("still rejects a tampered anchor after every requested id was matched", () => {
+    const blob = encodeSnapshotLineageColumns(
+      ["AAAA", "BBBB", "CCCC", "DDDD"],
+      [11, 22, 33, 44],
+      [1, 2, 3, 4],
+      [5, 6, 7, 8],
+    );
+    expect(snapshotLineageLineIdsPresent(blob, 4, new Set([11, 22]))).toEqual(new Set([11, 22]));
+    const tampered = forgedBlob(blob, (bytes) => {
+      bytes[3 * 16 + 12 + 1] = 0x21;
+    });
+    expect(snapshotLineageLineIdsPresent(tampered, 4, new Set([11, 22]))).toEqual(new Set());
+  });
+
+  it("decodes requested line numbers in ascending unique order and rejects partial records", () => {
+    const blob = seedBlob();
+    expect(decodeSnapshotLineageLines(blob, [3, 1, 2, 2, 0, -1, 4, 1.5, Number.NaN])).toEqual(
+      decodeSnapshotLineageRange(blob, 1, 3),
+    );
+    expect(decodeSnapshotLineageLines(blob, [])).toEqual([]);
+    expect(() => decodeSnapshotLineageLines(new Uint8Array(17), [1])).toThrow(
+      /not a multiple of 16/,
+    );
+  });
 });
 
 function seedBlob(): Uint8Array {
@@ -235,6 +261,36 @@ describe("packed snapshot lineage read validation", () => {
       expect(loadLeases(store, sessionKey, seeded.path).map((lease) => lease.anchor)).toEqual(
         ANCHORS,
       );
+    });
+  });
+
+  it("retires absent ids across sessions while preserving every present id", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const seeded = seedSnapshot(store, "/validation/retire-sessions.ts");
+      const sessionA = "session-retire-a";
+      const sessionB = "session-retire-b";
+      const rows = ANCHORS.map((hash, position) => ({ position, hash }));
+      await createSessionHandle(sessionA, seeded.path, store).recordLeases(
+        rows,
+        snapshotHashFor(CONTENT),
+      );
+      const insertLease = store.db.prepare(
+        "INSERT INTO served_leases (session_id, file_path, anchor, line_id, canon_hash, " +
+          "served_snapshot_hash, served_line_number, updated_at, retired_at) " +
+          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+      );
+      insertLease.run(sessionB, seeded.path, "Zz11", 11, "0", snapshotHashFor(CONTENT), 1, 1);
+      insertLease.run(sessionB, seeded.path, "Zz99", 99, "0", snapshotHashFor(CONTENT), 2, 1);
+
+      retireAbsentLeases(store.db, seeded.path, seeded.snapshotId, 1_234);
+
+      expect(
+        loadLeases(store, sessionA, seeded.path).every((lease) => lease.retired_at === null),
+      ).toBe(true);
+      const other = loadLeases(store, sessionB, seeded.path);
+      expect(other.find((lease) => lease.line_id === 11)?.retired_at).toBeNull();
+      expect(other.find((lease) => lease.line_id === 99)?.retired_at).toBe(1_234);
     });
   });
 

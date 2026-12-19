@@ -14,7 +14,9 @@ import {
   decodeSnapshotLineageIds,
   decodeSnapshotLineageRange,
   encodeSnapshotLineageColumns,
+  prepareSnapshotLineage,
   validateSnapshotLineageBlob,
+  type ValidatedSnapshotLineage,
 } from "../snapshot-lineage.js";
 import type { LineTable } from "../hashline/line-table.js";
 import type { HashSnapshotUpsertOptions } from "./snapshot-io.js";
@@ -64,13 +66,19 @@ interface SnapshotRef {
 }
 
 /** The row a stat-identity adoption names: the committed snapshot for one file version (docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md). */
-interface StatSnapshotRef extends SnapshotRef {
+interface StatSnapshotRef {
+  snapshot_id: number;
   snapshot_hash: string;
+  line_count: number;
+  anchor_generation: number;
 }
 
 interface SnapshotStmts {
   findSnapshot: (path: string, snapshotHash: string) => SnapshotRef | undefined;
   findSnapshotByStat: (path: string, statKey: string) => StatSnapshotRef | undefined;
+  lineageRow: (
+    snapshotId: number,
+  ) => { lineage: Uint8Array | null; line_count: number } | undefined;
   lineageAnchors: (snapshotId: number) => { anchor: string }[];
   /** The lineage rows of a half-open 1-based line-number range, in line order (docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md page read). */
   lineageRange: (
@@ -127,7 +135,7 @@ function buildStmts(db: DatabaseSync): SnapshotStmts {
   );
   // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md
   const findStatStmt = db.prepare(
-    "SELECT snapshot_id, snapshot_hash, line_count, anchor_generation, lineage FROM file_snapshots " +
+    "SELECT snapshot_id, snapshot_hash, line_count, anchor_generation FROM file_snapshots " +
       "WHERE path = ? AND stat_key = ? AND committed = 1 " +
       "ORDER BY created_at DESC, snapshot_id DESC LIMIT 1",
   );
@@ -139,11 +147,15 @@ function buildStmts(db: DatabaseSync): SnapshotStmts {
   const lineageBySnapshotStmt = db.prepare(
     "SELECT lineage, line_count FROM file_snapshots WHERE snapshot_id = ?",
   );
-  const lineageOf = (snapshotId: number): Uint8Array | null => {
-    const row = lineageBySnapshotStmt.get(snapshotId) as
-      | { lineage?: Uint8Array | null; line_count?: number }
+  const lineageRowOf = (
+    snapshotId: number,
+  ): { lineage: Uint8Array | null; line_count: number } | undefined =>
+    lineageBySnapshotStmt.get(snapshotId) as
+      | { lineage: Uint8Array | null; line_count: number }
       | undefined;
-    if (row?.line_count === undefined) return null;
+  const lineageOf = (snapshotId: number): Uint8Array | null => {
+    const row = lineageRowOf(snapshotId);
+    if (row === undefined) return null;
     return validateSnapshotLineageBlob(row.lineage, row.line_count);
   };
   const allPathsStmt = db.prepare(
@@ -185,6 +197,7 @@ function buildStmts(db: DatabaseSync): SnapshotStmts {
     },
     // SAFETY: `node:sqlite` returns untyped rows; the SELECT above lists exactly these columns.
     findSnapshotByStat: (...params) => findStatStmt.get(...params) as StatSnapshotRef | undefined,
+    lineageRow: lineageRowOf,
     lineageRange: (snapshotId, fromLine, toLine) => {
       const lineage = lineageOf(snapshotId);
       return lineage === null
@@ -583,12 +596,16 @@ export async function findStatSnapshotFor(
     if (checksum === undefined) {
       return undefined;
     }
+    const lineageRow = stmts.lineageRow(row.snapshot_id);
+    if (lineageRow === undefined) {
+      return undefined;
+    }
     return {
       snapshotHash: row.snapshot_hash,
       checksum,
       lineCount: row.line_count,
       anchorsInRange: (start, end) => {
-        const lineage = validateSnapshotLineageBlob(row.lineage, row.line_count);
+        const lineage = validateSnapshotLineageBlob(lineageRow.lineage, lineageRow.line_count);
         if (lineage === null) {
           throw new Error(
             `stat-identity snapshot ${row.snapshot_id} has an invalid packed lineage blob.`,
@@ -651,12 +668,23 @@ export async function adoptStatSnapshotFor(
         store.db.exec("ROLLBACK");
         return false;
       }
+      const lineageRow = snapshotStmts(store.db).lineageRow(row.snapshot_id);
+      const validatedLineage = prepareSnapshotLineage(
+        lineageRow?.lineage ?? null,
+        lineageRow?.line_count ?? 0,
+      );
       const now = Date.now();
       // Ref: docs/.archive_adrs/0042-retention-runs-only-on-fresh-snapshot-commits.md
       if (plan.retireLeases) {
-        retireAbsentLeases(store.db, adoption.path, row.snapshot_id, now);
+        retireAbsentLeases(store.db, adoption.path, row.snapshot_id, now, validatedLineage);
       }
-      grantMaterializedLeases(store.db, plan.leases, adoption.path, adoption.snapshotHash);
+      grantMaterializedLeases(
+        store.db,
+        plan.leases,
+        adoption.path,
+        adoption.snapshotHash,
+        validatedLineage,
+      );
       recordMaterializedMirror(store.db, plan.servedMirror, adoption.path);
       store.db.exec("COMMIT");
       return true;
@@ -775,16 +803,13 @@ function grantMaterializedLeases(
   leases: LeaseGrant | undefined,
   path: string,
   snapshotHash: string,
+  validatedLineage?: ValidatedSnapshotLineage | null,
 ): void {
   if (!leases) return;
-  grantLeasesInTransaction(
-    db,
-    leases.sessionKey,
-    path,
-    leases.rows,
-    snapshotHash,
-    leases.refreshRemaining === true ? { refreshRemaining: true } : undefined,
-  );
+  grantLeasesInTransaction(db, leases.sessionKey, path, leases.rows, snapshotHash, {
+    ...(leases.refreshRemaining === true ? { refreshRemaining: true } : {}),
+    ...(validatedLineage !== undefined ? { validatedLineage } : {}),
+  });
 }
 
 // Ref: docs/.archive_adrs/0017-lru-vacuum-supersedes-epoch-concurrency.md

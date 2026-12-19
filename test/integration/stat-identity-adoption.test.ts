@@ -8,6 +8,7 @@ import { lineHashes } from "../../src/hashline/hash-identity.js";
 import { contentChecksum } from "../../src/hashline/hasher.js";
 import { fileSnap, prepareFile, statKeyOf } from "../../src/file-content/index.js";
 import { findStatSnapshotFor, snapshotHashFor } from "../../src/snapshot-store";
+import { loadLeases, sessionKeyFor } from "../../src/served-session/session";
 
 const CONTENT_A = "alpha\nbravo\ncharlie\ndelta\n";
 const CONTENT_B = "alphA\nbravO\ncharliE\ndeltA\n";
@@ -120,6 +121,101 @@ describe("stat-identity snapshot adoption (ADR-0043)", () => {
       expect(prepared.fileHashes).toEqual(
         (await expectedAnchors(path, lines.join("\n") + "\n")).slice(9, 29),
       );
+    });
+  });
+
+  it("re-adopts a served page by refreshing leases without changing line identities", async () => {
+    await withTempFile("stat-regrant.txt", CONTENT_A, async ({ cwd, path }) => {
+      const { ctx, readTool } = setupIntegrationTest(cwd);
+      const canonicalPath = await canonical(path);
+      const sessionKey = sessionKeyFor(ctx);
+      const first = await readTool.execute(
+        "r0",
+        { file: "stat-regrant.txt" },
+        undefined,
+        undefined,
+        ctx,
+      );
+      const store = await loadHashStore();
+      const before = loadLeases(store, sessionKey, canonicalPath);
+      expect(before).toHaveLength(4);
+      store.db
+        .prepare("UPDATE served_leases SET updated_at = 1 WHERE session_id = ? AND file_path = ?")
+        .run(sessionKey, canonicalPath);
+      store.db
+        .prepare(
+          "UPDATE served_leases SET retired_at = 99 WHERE session_id = ? AND file_path = ? AND anchor = ?",
+        )
+        .run(sessionKey, canonicalPath, before[0]!.anchor);
+
+      const second = await readTool.execute(
+        "r1",
+        { file: "stat-regrant.txt" },
+        undefined,
+        undefined,
+        ctx,
+      );
+      expect(getText(second)).toBe(getText(first));
+
+      const after = loadLeases(store, sessionKey, canonicalPath);
+      expect(
+        after.map(({ anchor, line_id, canon_hash, served_snapshot_hash, served_line_number }) => ({
+          anchor,
+          line_id,
+          canon_hash,
+          served_snapshot_hash,
+          served_line_number,
+        })),
+      ).toEqual(
+        before.map(({ anchor, line_id, canon_hash, served_snapshot_hash, served_line_number }) => ({
+          anchor,
+          line_id,
+          canon_hash,
+          served_snapshot_hash,
+          served_line_number,
+        })),
+      );
+      expect(after.every((lease) => lease.retired_at === null)).toBe(true);
+      expect(after.every((lease) => lease.updated_at > 1)).toBe(true);
+    });
+  });
+
+  it("prepares a stat-adopted page with noPersist without writing the store", async () => {
+    await withTempFile("stat-preview.txt", CONTENT_A, async ({ cwd, path }) => {
+      const { ctx, readTool } = setupIntegrationTest(cwd);
+      await readTool.execute("r0", { file: "stat-preview.txt" }, undefined, undefined, ctx);
+      const store = await loadHashStore();
+      const snapshotsBefore = await rows(
+        "SELECT snapshot_id, snapshot_hash, stat_key FROM file_snapshots ORDER BY snapshot_id",
+      );
+      const leasesBefore = await rows(
+        "SELECT * FROM served_leases ORDER BY session_id, file_path, anchor",
+      );
+      const metaBefore = await rows(
+        "SELECT * FROM served_session_meta ORDER BY session_id, file_path",
+      );
+
+      const prepared = await prepareFile(path, cwd, {
+        store,
+        noPersist: true,
+        render: "served",
+        offset: 1,
+        limit: 2,
+      });
+
+      expect(prepared.statAdoption?.snapshotHash).toBe(snapshotHashFor(CONTENT_A));
+      expect(prepared.fileHashes).toHaveLength(2);
+      expect(
+        await rows(
+          "SELECT snapshot_id, snapshot_hash, stat_key FROM file_snapshots ORDER BY snapshot_id",
+        ),
+      ).toEqual(snapshotsBefore);
+      expect(
+        await rows("SELECT * FROM served_leases ORDER BY session_id, file_path, anchor"),
+      ).toEqual(leasesBefore);
+      expect(
+        await rows("SELECT * FROM served_session_meta ORDER BY session_id, file_path"),
+      ).toEqual(metaBefore);
     });
   });
 

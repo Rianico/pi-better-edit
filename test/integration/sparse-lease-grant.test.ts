@@ -253,4 +253,156 @@ describe("sparse lease grant (#395)", () => {
       expect(lines[13]).toBe("row_12");
     });
   });
+
+  it("unit: re-granting an unchanged in-transaction lease set refreshes only its timestamps", async () => {
+    const content = "l1\nl2\nl3\n";
+    await withTempFile("regrant_fast.txt", content, async ({ path }) => {
+      const store = await loadHashStore();
+      const hashes = await materializedLineHashes(content, path);
+      const hash = snapshotHashFor(content);
+      await upsertSnapshotFor({
+        path,
+        snapshotHash: hash,
+        lineCount: 3,
+        hashes,
+        content,
+      });
+      const sessionKey = "regrant-fast";
+      const rows = [
+        { position: 0, hash: hashes[0]! },
+        { position: 2, hash: hashes[2]! },
+      ];
+      grantLeasesInTransaction(store.db, sessionKey, path, rows, hash);
+      const before = loadLeases(store, sessionKey, path);
+      expect(before).toHaveLength(2);
+      store.db
+        .prepare(
+          "UPDATE served_leases SET updated_at = 1 WHERE session_id = ? AND file_path = ? AND anchor = ?",
+        )
+        .run(sessionKey, path, hashes[0]!);
+      grantLeasesInTransaction(
+        store.db,
+        "regrant-other",
+        path,
+        [{ position: 1, hash: hashes[1]! }],
+        hash,
+      );
+      store.db
+        .prepare("UPDATE served_leases SET updated_at = 1 WHERE session_id = ? AND file_path = ?")
+        .run("regrant-other", path);
+
+      store.db.exec("BEGIN IMMEDIATE");
+      try {
+        grantLeasesInTransaction(store.db, sessionKey, path, rows, hash);
+        store.db.exec("COMMIT");
+      } catch (error) {
+        store.db.exec("ROLLBACK");
+        throw error;
+      }
+
+      const after = loadLeases(store, sessionKey, path);
+      expect(
+        after.map(({ anchor, line_id, canon_hash, served_snapshot_hash, served_line_number }) => ({
+          anchor,
+          line_id,
+          canon_hash,
+          served_snapshot_hash,
+          served_line_number,
+        })),
+      ).toEqual(
+        before.map(({ anchor, line_id, canon_hash, served_snapshot_hash, served_line_number }) => ({
+          anchor,
+          line_id,
+          canon_hash,
+          served_snapshot_hash,
+          served_line_number,
+        })),
+      );
+      expect(after.every((lease) => lease.updated_at > 1)).toBe(true);
+      expect(after.every((lease) => lease.retired_at === null)).toBe(true);
+      expect(loadLeases(store, "regrant-other", path).map((lease) => lease.updated_at)).toEqual([
+        1,
+      ]);
+    });
+  });
+
+  it("unit: falls back to the full upsert when the lease set or an identity differs", async () => {
+    const content = "l1\nl2\nl3\n";
+    await withTempFile("regrant_fallback.txt", content, async ({ path }) => {
+      const store = await loadHashStore();
+      const hashes = await materializedLineHashes(content, path);
+      const hash = snapshotHashFor(content);
+      await upsertSnapshotFor({
+        path,
+        snapshotHash: hash,
+        lineCount: 3,
+        hashes,
+        content,
+      });
+      const sessionKey = "regrant-fallback";
+      grantLeasesInTransaction(
+        store.db,
+        sessionKey,
+        path,
+        [
+          { position: 0, hash: hashes[0]! },
+          { position: 2, hash: hashes[2]! },
+        ],
+        hash,
+      );
+      const expectedCanon = loadLeases(store, sessionKey, path)[0]!.canon_hash;
+      store.db
+        .prepare(
+          "UPDATE served_leases SET updated_at = 1, canon_hash = 'stale' " +
+            "WHERE session_id = ? AND file_path = ? AND anchor = ?",
+        )
+        .run(sessionKey, path, hashes[0]!);
+      store.db
+        .prepare("UPDATE served_leases SET updated_at = 1 WHERE session_id = ? AND file_path = ?")
+        .run(sessionKey, path);
+
+      store.db.exec("BEGIN IMMEDIATE");
+      try {
+        grantLeasesInTransaction(
+          store.db,
+          sessionKey,
+          path,
+          [
+            { position: 0, hash: hashes[0]! },
+            { position: 2, hash: hashes[2]! },
+          ],
+          hash,
+        );
+        store.db.exec("COMMIT");
+      } catch (error) {
+        store.db.exec("ROLLBACK");
+        throw error;
+      }
+
+      const repaired = loadLeases(store, sessionKey, path);
+      expect(repaired.find((lease) => lease.anchor === hashes[0])?.canon_hash).toBe(expectedCanon);
+      expect(repaired.every((lease) => lease.updated_at > 1)).toBe(true);
+
+      store.db
+        .prepare("UPDATE served_leases SET updated_at = 1 WHERE session_id = ? AND file_path = ?")
+        .run(sessionKey, path);
+      store.db.exec("BEGIN IMMEDIATE");
+      try {
+        grantLeasesInTransaction(
+          store.db,
+          sessionKey,
+          path,
+          [{ position: 0, hash: hashes[0]! }],
+          hash,
+        );
+        store.db.exec("COMMIT");
+      } catch (error) {
+        store.db.exec("ROLLBACK");
+        throw error;
+      }
+      const partial = loadLeases(store, sessionKey, path);
+      expect(partial.find((lease) => lease.anchor === hashes[0])?.updated_at).toBeGreaterThan(1);
+      expect(partial.find((lease) => lease.anchor === hashes[2])?.updated_at).toBe(1);
+    });
+  });
 });
