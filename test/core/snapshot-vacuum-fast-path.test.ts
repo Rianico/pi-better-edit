@@ -160,6 +160,31 @@ describe("vacuum committed-byte counter and fast path (#396)", () => {
     });
   });
 
+  it("enforces tighter per-path retention from newest lineage bytes for a protected insert", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      const lineageBytes = 3_670_016;
+      const lineCount = lineageBytes / 16;
+      for (let index = 0; index < 3; index++) {
+        seedRow(db, "/big-path.ts", `big-${index}`, lineCount, 1000 + index, lineageBytes);
+      }
+      const newestId = seedRow(db, "/big-path.ts", "big-3", lineCount, 1003, lineageBytes);
+
+      const result = vacuumSnapshots(db, { protectSnapshotIds: [newestId] });
+
+      expect(result.evicted).toBe(2);
+      expect(result.totalBytes).toBe(2 * lineageBytes);
+      expect(counterBytes(db)).toBe(2 * lineageBytes);
+      const remaining = (
+        db
+          .prepare("SELECT snapshot_hash FROM file_snapshots WHERE path = ? ORDER BY created_at")
+          .all("/big-path.ts") as { snapshot_hash: string }[]
+      ).map((row) => row.snapshot_hash);
+      expect(remaining).toEqual(["big-2", "big-3"]);
+    });
+  });
+
   it("keeps protected snapshots during per-path eviction", async () => {
     await withTempHome(async () => {
       const store = await loadHashStore();
@@ -212,10 +237,23 @@ describe("vacuum committed-byte counter and fast path (#396)", () => {
         raw.prepare("UPDATE file_snapshots SET committed = 0 WHERE snapshot_id = ?").run(idA);
         expect(fastTotalBytes(store.db, idB)).toBe(64);
 
+        raw
+          .prepare(
+            "UPDATE file_snapshots SET committed = 0, lineage = zeroblob(256) WHERE snapshot_id = ?",
+          )
+          .run(idB);
+        expect(counterBytes(store.db)).toBe(0);
+        raw
+          .prepare(
+            "UPDATE file_snapshots SET committed = 1, lineage = zeroblob(96) WHERE snapshot_id = ?",
+          )
+          .run(idB);
+        expect(fastTotalBytes(store.db, idB)).toBe(96);
+
         raw.exec("BEGIN IMMEDIATE");
         insert.run("/raw-c.ts", "raw-c", 1, 1002, 1, ANCHOR_GENERATION, 512);
         raw.exec("ROLLBACK");
-        expect(fastTotalBytes(store.db, idB)).toBe(64);
+        expect(fastTotalBytes(store.db, idB)).toBe(96);
 
         raw.prepare("DELETE FROM file_snapshots WHERE snapshot_id = ?").run(idB);
         expect(counterBytes(store.db)).toBe(0);
@@ -263,6 +301,62 @@ describe("vacuum committed-byte counter and fast path (#396)", () => {
 
       seedRow(reopened.db, "/legacy-d.ts", "legacy-d", 1, 1003, 16);
       expect(fastTotalBytes(reopened.db, idC)).toBe(128);
+    });
+  });
+
+  it("heals missing or stale-body triggers and stale-low bytes on reopen", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      seedRow(db, "/heal-a.ts", "heal-a", 1, 1000, 32);
+      seedRow(db, "/heal-b.ts", "heal-b", 1, 1001, 80);
+      db.exec("DROP TRIGGER trg_snapshot_committed_bytes_delete");
+      db.exec("DROP TRIGGER trg_snapshot_committed_bytes_insert");
+      db.exec(
+        "CREATE TRIGGER trg_snapshot_committed_bytes_insert AFTER INSERT ON file_snapshots BEGIN SELECT 1; END",
+      );
+      db.exec("UPDATE snapshot_committed_bytes SET bytes = 1 WHERE id = 1");
+      shutdownHashStore();
+
+      const reopened = await loadHashStore();
+      expect(counterBytes(reopened.db)).toBe(112);
+      const triggers = (
+        reopened.db
+          .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'trg_snapshot_committed_bytes_%' ORDER BY name",
+          )
+          .all() as { name: string }[]
+      ).map((row) => row.name);
+      expect(triggers).toEqual([
+        "trg_snapshot_committed_bytes_delete",
+        "trg_snapshot_committed_bytes_insert",
+        "trg_snapshot_committed_bytes_update",
+      ]);
+      seedRow(reopened.db, "/heal-c.ts", "heal-c", 1, 1002, 16);
+      expect(counterBytes(reopened.db)).toBe(128);
+      reopened.db.prepare("DELETE FROM file_snapshots WHERE snapshot_hash = 'heal-b'").run();
+      expect(counterBytes(reopened.db)).toBe(48);
+    });
+  });
+
+  it("reconciles a stale-low counter from the full-sweep total", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      seedRow(db, "/reconcile-a.ts", "reconcile-a", 1, 1000, 32);
+      seedRow(db, "/reconcile-b.ts", "reconcile-b", 1, 1001, 80);
+      db.exec("UPDATE snapshot_committed_bytes SET bytes = 1 WHERE id = 1");
+
+      const result = vacuumSnapshots(db);
+
+      expect(result.totalBytes).toBe(112);
+      expect(counterBytes(db)).toBe(112);
+      const idB = (
+        db
+          .prepare("SELECT snapshot_id FROM file_snapshots WHERE snapshot_hash = 'reconcile-b'")
+          .get() as { snapshot_id: number }
+      ).snapshot_id;
+      expect(fastTotalBytes(db, idB)).toBe(112);
     });
   });
 

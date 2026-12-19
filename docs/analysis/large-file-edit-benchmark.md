@@ -455,7 +455,7 @@ Attributable overhead on (b2) is 109,116,152 / 178,743,517 = **61.0%** of the sn
 
 ### Option A implementation and post-change verification
 
-`src/hash-store.ts` provisions `snapshot_committed_bytes` (`id=1`, `bytes`) with insert/delete/update triggers on `file_snapshots` pricing `COALESCE(length(lineage), 0)` for committed rows. Table, triggers and backfill from existing rows are created together in one transaction inside the open sweep transaction on a fresh/upgrading store (or its own transaction when the stamp already matches), so raw SQL from any connection keeps the total ACID; `HASH_STORE_VERSION` was bumped 15 -> 16. `src/snapshot-store/vacuum.ts` takes the fast path only when `protectSnapshotIds` is non-empty: read the counter, return immediately if over the global budget, otherwise probe path count/newest lineage only for the protected ids' paths. Over-budget or over-retention falls through to the full sweep; the full sweep computes totals/path counts first and defers `listPinned` until eviction is possible. `onStoreOpen` still runs the full snapshot listing.
+`src/hash-store.ts` provisions `snapshot_committed_bytes` (`id=1`, `bytes`) with insert/delete/update triggers on `file_snapshots` pricing `COALESCE(length(lineage), 0)` for committed rows. Table, triggers and backfill from existing rows are created together in one transaction inside the open sweep transaction on a fresh/upgrading store (or its own transaction when the stamp already matches), so raw SQL from any connection keeps the total ACID; `HASH_STORE_VERSION` was bumped 15 -> 16. Each open validates that the counter row is a non-negative safe integer and that all three stored trigger definitions match, recreating triggers and recomputing bytes from `SUM(...)` in one provisioning transaction on any mismatch; a full sweep also reconciles the counter against its scanned total. `src/snapshot-store/vacuum.ts` takes the fast path only when `protectSnapshotIds` is non-empty: read the counter, return immediately if over the global budget, otherwise probe path count/newest lineage only for the protected ids' paths. Over-budget or over-retention falls through to the full sweep; the full sweep computes totals/path counts first and defers `listPinned` until eviction is possible. `onStoreOpen` still runs the full snapshot listing.
 
 ```bash
 BENCH_MODE=vacuum BENCH_JSON=tmp/vacuum-mode-candidate.json node tmp/run-bench-vacuum.mjs
@@ -467,39 +467,39 @@ Post-change full sweep (`vacuumSnapshots(db)` without protected ids, the `onStor
 
 | State | Instructions median | Cycles median | Executed SQL (rows) |
 |---|---:|---:|---|
-| (a) small | 777,119 | 334,830 | `listSnapshots.all` rows=4; no pin probe |
-| (b1) near-budget | 2,158,830 | 1,110,158 | `listSnapshots.all` rows=100; no pin probe |
-| (b2) adversarial | 71,831,047 | 24,507,150 | `listSnapshots.all` rows=4,000; no pin probe |
+| (a) small | 835,118 | 391,910 | `listSnapshots.all` rows=4; counter `get` rows=1; no pin probe |
+| (b1) near-budget | 2,226,136 | 1,203,004 | `listSnapshots.all` rows=100; counter `get` rows=1; no pin probe |
+| (b2) adversarial | 71,843,883 | 23,903,260 | `listSnapshots.all` rows=4,000; counter `get` rows=1; no pin probe |
 
 Post-change insert fast path (`vacuumSnapshots(db, { protectSnapshotIds: [insertedId] })`; N=5, errors=0, verified=5/5):
 
 | State | Instructions median | Cycles median | Executed SQL |
 |---|---:|---:|---|
-| (a) small | 760,318 | 342,520 | 3 `get` statements, rows=1 each: counter row, snapshot path, path count |
-| (b1) near-budget | 816,096 | 587,286 | 4 `get` statements, rows=1 each: counter, snapshot path, path count, newest path lineage bytes |
-| (b2) adversarial | 831,190 | 712,926 | 4 `get` statements, rows=1 each (same 4) |
+| (a) small | 766,297 | 336,774 | 3 `get` statements, rows=1 each: counter row, snapshot path, path count |
+| (b1) near-budget | 821,890 | 603,507 | 4 `get` statements, rows=1 each: counter, snapshot path, path count, newest path lineage bytes |
+| (b2) adversarial | 827,123 | 584,022 | 4 `get` statements, rows=1 each (same 4) |
 
-The fast path executes no `listSnapshots` and no `listPinned` query. On (b2) it cuts the vacuum decision from 109,116,152 to 831,190 instructions (-99.2%, ~131x fewer), and the registered-tool `edit-3k` median drops from 178,743,517 to 72,613,643 instructions (ratio 0.406; cycles 25,878,394; one 281M GC outlier sample in the raw N=5 array, median reported). Small (a) and near-budget (b1) sweep results are the first two rows of each table above.
+The fast path executes no `listSnapshots` and no `listPinned` query. On (b2) it cuts the vacuum decision from 109,116,152 to 827,123 instructions (-99.2%, ~132x fewer), and the registered-tool `edit-3k` median drops from 178,743,517 to 68,544,159 instructions (ratio 0.383; cycles 24,361,288; one 336M GC outlier sample in the raw N=5 array, median reported). Small (a) and near-budget (b1) sweep results are the first two rows of each table above.
 
-Structural regression tests in `test/core/snapshot-vacuum-fast-path.test.ts` pin: no full listing / no pin probe on an under-budget inserted snapshot (executed-SQL tracer), per-path retention and protected-id behavior under an under-budget store, counter ACID across a second raw-SQL connection including rollback, atomic backfill/trigger provisioning on reopen, and the deferred pin probe in an under-budget full sweep. Existing vacuum, soft-overflow, lease-expiry, claim-pin and open-stamp tests remain green.
+Structural regression tests in `test/core/snapshot-vacuum-fast-path.test.ts` pin: no full listing / no pin probe on an under-budget inserted snapshot (executed-SQL tracer), per-path retention for both the 10-snapshot cap and the tighter newest-lineage window plus protected-id behavior under an under-budget store, counter ACID across a second raw-SQL connection including combined committed+lineage updates and rollback, atomic backfill/trigger provisioning and healing of missing/stale-body triggers and stale-low bytes on reopen, full-sweep counter reconciliation, and the deferred pin probe in an under-budget full sweep. Existing vacuum, soft-overflow, lease-expiry, claim-pin and open-stamp tests remain green.
 
 ### Standard seven-scenario counter comparison vs `12f9989`
 
 ```bash
 node scripts/bench-large-edit.mjs --json tmp/baseline-12f9989.json
-node scripts/bench-large-edit.mjs --json tmp/candidate-12f9989-final3.json --baseline tmp/baseline-12f9989.json
+node scripts/bench-large-edit.mjs --json tmp/candidate-12f9989-remediation4.json --baseline tmp/baseline-12f9989.json
 ```
 
-Both runs: backend `darwin-proc_pid_rusage-v4-node-ffi`, N=5 per scenario, `errors=0`, `verified=5/5`; candidate comparison exit 0 with no unavailable or regression flag (loadavg diagnostic 3.62/9.49/7.92; wall/CPU/loadavg are not gates).
+Both runs: backend `darwin-proc_pid_rusage-v4-node-ffi`, N=5 per scenario, `errors=0`, `verified=5/5`; candidate comparison exit 0 with no unavailable or regression flag (loadavg diagnostic 3.49/7.83/8.95 to 3.95/7.78/8.92; wall/CPU/loadavg are not gates).
 
 | Scenario | Baseline instructions | Candidate instructions | Instruction ratio | Baseline cycles | Candidate cycles | Cycle ratio |
 |---|---:|---:|---:|---:|---:|---:|
-| `clean-30k` | 559,618,889 | 536,107,184 | 0.9580 (neutral) | 143,877,975 | 139,859,202 | 0.9721 (neutral) |
-| `drift-30k` | 1,087,282,673 | 1,070,465,132 | 0.9845 (neutral) | 290,630,587 | 283,498,449 | 0.9755 (neutral) |
-| `edit-3k` | 77,372,389 | 71,276,485 | 0.9212 (improvement) | 26,136,253 | 24,932,224 | 0.9539 (neutral) |
-| `edit-100k` | 1,918,202,977 | 1,813,631,545 | 0.9455 (improvement) | 510,059,205 | 524,344,119 | 1.0280 (neutral) |
-| `batch-30k` | 750,191,083 | 769,921,346 | 1.0263 (neutral) | 175,950,530 | 183,817,709 | 1.0447 (neutral) |
-| `cold-read-30k` | 656,370,071 | 663,861,604 | 1.0114 (neutral) | 173,527,038 | 179,019,851 | 1.0317 (neutral) |
-| `warm-read-30k` | 323,562,039 | 257,208,642 | 0.7949 (improvement) | 97,489,216 | 75,295,853 | 0.7724 (improvement) |
+| `clean-30k` | 559,618,889 | 522,539,312 | 0.9337 (improvement) | 143,877,975 | 127,399,600 | 0.8855 (improvement) |
+| `drift-30k` | 1,087,282,673 | 1,068,047,343 | 0.9823 (neutral) | 290,630,587 | 280,170,341 | 0.9640 (neutral) |
+| `edit-3k` | 77,372,389 | 75,523,971 | 0.9761 (neutral) | 26,136,253 | 24,938,849 | 0.9542 (neutral) |
+| `edit-100k` | 1,918,202,977 | 1,815,872,889 | 0.9467 (improvement) | 510,059,205 | 436,695,401 | 0.8562 (improvement) |
+| `batch-30k` | 750,191,083 | 748,369,485 | 0.9976 (neutral) | 175,950,530 | 174,704,268 | 0.9929 (neutral) |
+| `cold-read-30k` | 656,370,071 | 581,042,837 | 0.8852 (improvement) | 173,527,038 | 142,029,276 | 0.8185 (improvement) |
+| `warm-read-30k` | 323,562,039 | 238,563,099 | 0.7373 (improvement) | 97,489,216 | 62,839,734 | 0.6446 (improvement) |
 
-Every scenario's instruction ratio (0.7949-1.0263) and cycle ratio (0.7724-1.0447) is <= 1.05. The trigger counter + fast path adds no measurable regression to the standard edit/read scenarios while removing the O(committed snapshots) scan from the common inserted-snapshot path.
+Every scenario's instruction ratio (0.7373-0.9976) and cycle ratio (0.6446-0.9929) is <= 1.05. The trigger counter + fast path adds no measurable regression to the standard edit/read scenarios while removing the O(committed snapshots) scan from the common inserted-snapshot path.

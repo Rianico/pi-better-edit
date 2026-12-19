@@ -386,53 +386,109 @@ const SNAPSHOT_COMMITTED_BYTES_DDL =
   "bytes INTEGER NOT NULL" +
   ")";
 
-const SNAPSHOT_COMMITTED_BYTES_TRIGGER_DDLS: readonly string[] = [
-  "CREATE TRIGGER IF NOT EXISTS trg_snapshot_committed_bytes_insert " +
-    "AFTER INSERT ON file_snapshots BEGIN " +
-    "UPDATE snapshot_committed_bytes SET bytes = bytes + " +
-    "(CASE WHEN NEW.committed = 1 THEN COALESCE(length(NEW.lineage), 0) ELSE 0 END) " +
-    "WHERE id = 1; END",
-  "CREATE TRIGGER IF NOT EXISTS trg_snapshot_committed_bytes_delete " +
-    "AFTER DELETE ON file_snapshots BEGIN " +
-    "UPDATE snapshot_committed_bytes SET bytes = bytes - " +
-    "(CASE WHEN OLD.committed = 1 THEN COALESCE(length(OLD.lineage), 0) ELSE 0 END) " +
-    "WHERE id = 1; END",
-  "CREATE TRIGGER IF NOT EXISTS trg_snapshot_committed_bytes_update " +
-    "AFTER UPDATE OF committed, lineage ON file_snapshots BEGIN " +
-    "UPDATE snapshot_committed_bytes SET bytes = bytes - " +
-    "(CASE WHEN OLD.committed = 1 THEN COALESCE(length(OLD.lineage), 0) ELSE 0 END) + " +
-    "(CASE WHEN NEW.committed = 1 THEN COALESCE(length(NEW.lineage), 0) ELSE 0 END) " +
-    "WHERE id = 1; END",
+interface SnapshotCommittedBytesTrigger {
+  readonly name: string;
+  readonly sql: string;
+}
+const SNAPSHOT_COMMITTED_BYTES_TRIGGERS: readonly SnapshotCommittedBytesTrigger[] = [
+  {
+    name: "trg_snapshot_committed_bytes_insert",
+    sql:
+      "CREATE TRIGGER trg_snapshot_committed_bytes_insert " +
+      "AFTER INSERT ON file_snapshots BEGIN " +
+      "UPDATE snapshot_committed_bytes SET bytes = bytes + " +
+      "(CASE WHEN NEW.committed = 1 THEN COALESCE(length(NEW.lineage), 0) ELSE 0 END) " +
+      "WHERE id = 1; END",
+  },
+  {
+    name: "trg_snapshot_committed_bytes_delete",
+    sql:
+      "CREATE TRIGGER trg_snapshot_committed_bytes_delete " +
+      "AFTER DELETE ON file_snapshots BEGIN " +
+      "UPDATE snapshot_committed_bytes SET bytes = bytes - " +
+      "(CASE WHEN OLD.committed = 1 THEN COALESCE(length(OLD.lineage), 0) ELSE 0 END) " +
+      "WHERE id = 1; END",
+  },
+  {
+    name: "trg_snapshot_committed_bytes_update",
+    sql:
+      "CREATE TRIGGER trg_snapshot_committed_bytes_update " +
+      "AFTER UPDATE OF committed, lineage ON file_snapshots BEGIN " +
+      "UPDATE snapshot_committed_bytes SET bytes = bytes - " +
+      "(CASE WHEN OLD.committed = 1 THEN COALESCE(length(OLD.lineage), 0) ELSE 0 END) + " +
+      "(CASE WHEN NEW.committed = 1 THEN COALESCE(length(NEW.lineage), 0) ELSE 0 END) " +
+      "WHERE id = 1; END",
+  },
+];
+const SNAPSHOT_COMMITTED_BYTES_TRIGGER_DROPS: readonly string[] = [
+  "DROP TRIGGER IF EXISTS trg_snapshot_committed_bytes_insert",
+  "DROP TRIGGER IF EXISTS trg_snapshot_committed_bytes_delete",
+  "DROP TRIGGER IF EXISTS trg_snapshot_committed_bytes_update",
 ];
 
+function normalizeTriggerSql(sql: string): string {
+  return sql.replace(/\s+/g, " ").trim();
+}
+
+function snapshotCommittedBytesCounterReady(db: DatabaseSync): boolean {
+  try {
+    const row = db.prepare("SELECT bytes FROM snapshot_committed_bytes WHERE id = 1").get() as
+      | { bytes?: unknown }
+      | undefined;
+    if (
+      row === undefined ||
+      typeof row.bytes !== "number" ||
+      !Number.isSafeInteger(row.bytes) ||
+      row.bytes < 0
+    ) {
+      return false;
+    }
+    const names = SNAPSHOT_COMMITTED_BYTES_TRIGGERS.map((trigger) => trigger.name);
+    const stored = db
+      .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name IN (?, ?, ?)")
+      .all(...names) as { name?: unknown; sql?: unknown }[];
+    if (stored.length !== SNAPSHOT_COMMITTED_BYTES_TRIGGERS.length) return false;
+    const byName = new Map<string, string>();
+    for (const entry of stored) {
+      if (typeof entry.name !== "string" || typeof entry.sql !== "string") return false;
+      byName.set(entry.name, entry.sql);
+    }
+    for (const trigger of SNAPSHOT_COMMITTED_BYTES_TRIGGERS) {
+      const actual = byName.get(trigger.name);
+      if (
+        actual === undefined ||
+        normalizeTriggerSql(actual) !== normalizeTriggerSql(trigger.sql)
+      ) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Provision the committed-byte counter lazily. A healthy store answers one indexed row read and
- * returns without taking a write lock; an upgrade (missing table, row or triggers) creates the
- * whole trio and backfills from existing rows in one transaction, so a crash leaves the previous
- * schema untouched rather than a table without its counter.
+ * Provision the committed-byte counter lazily. A healthy store answers one indexed row read plus
+ * one trigger-definition check and returns without taking a write lock; any mismatch (missing
+ * table/row/trigger, stale trigger body, invalid or negative bytes) drops and recreates the
+ * triggers and recomputes bytes from existing rows in one transaction, so a crash leaves the
+ * previous schema untouched rather than a table without its counter.
  */
 function ensureSnapshotCommittedBytesCounter(db: DatabaseSync): void {
-  let counterReady: boolean;
-  try {
-    counterReady =
-      db.prepare("SELECT bytes FROM snapshot_committed_bytes WHERE id = 1").get() !== undefined;
-  } catch {
-    counterReady = false;
-  }
-  if (counterReady) return;
+  if (snapshotCommittedBytesCounterReady(db)) return;
   // SAFETY: node:sqlite exposes `isTransaction` at runtime although DatabaseSync's public type omits it.
   const inTransaction = (db as unknown as { isTransaction?: boolean }).isTransaction === true;
   if (!inTransaction) db.exec("BEGIN IMMEDIATE");
   try {
     db.exec(SNAPSHOT_COMMITTED_BYTES_DDL);
-    for (const ddl of SNAPSHOT_COMMITTED_BYTES_TRIGGER_DDLS) db.exec(ddl);
-    if (db.prepare("SELECT bytes FROM snapshot_committed_bytes WHERE id = 1").get() === undefined) {
-      db.prepare(
-        "INSERT INTO snapshot_committed_bytes (id, bytes) " +
-          "SELECT 1, COALESCE(SUM(CASE WHEN committed = 1 THEN COALESCE(length(lineage), 0) ELSE 0 END), 0) " +
-          "FROM file_snapshots",
-      ).run();
-    }
+    for (const drop of SNAPSHOT_COMMITTED_BYTES_TRIGGER_DROPS) db.exec(drop);
+    for (const trigger of SNAPSHOT_COMMITTED_BYTES_TRIGGERS) db.exec(trigger.sql);
+    db.prepare(
+      "INSERT OR REPLACE INTO snapshot_committed_bytes (id, bytes) " +
+        "SELECT 1, COALESCE(SUM(CASE WHEN committed = 1 THEN COALESCE(length(lineage), 0) ELSE 0 END), 0) " +
+        "FROM file_snapshots",
+    ).run();
     if (!inTransaction) db.exec("COMMIT");
   } catch (error) {
     if (!inTransaction) {
