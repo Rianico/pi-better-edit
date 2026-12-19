@@ -847,6 +847,7 @@ export class HashIdentity {
       options?.lines !== undefined ? options.lines.length : splitLines(content).length;
     const upsertOptions: HashSnapshotUpsertOptions = {
       retireLeases: options?.retireLeases === true,
+      ...(options?.lines !== undefined ? { lines: options.lines } : {}),
     };
 
     if (prior) {

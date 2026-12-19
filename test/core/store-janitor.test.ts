@@ -37,7 +37,7 @@ import {
 } from "../../src/store-kernel/settings.js";
 import { VACUUM_RETIRED_PIN_MS } from "../../src/snapshot-store";
 import { SERVED_TTL_MS } from "../../src/constants";
-import { CANON_VERSION } from "../../src/hashline/hash-identity.js";
+import { CANON_VERSION, contentOnlyHashes } from "../../src/hashline/hash-identity.js";
 import { snapshotHashFor, upsertSnapshot } from "../../src/snapshot-store";
 import { initHasher } from "../../src/hashline/hasher";
 import { getWritableTempRoot } from "../support/fixtures";
@@ -88,11 +88,12 @@ function plantForeignSnapshot(db: DatabaseSync, path: string): number {
 /** A current-generation snapshot, the shape a real read materializes. */
 function plantCurrentSnapshot(store: HashStore, path: string, content: string): string {
   const snapshotHash = snapshotHashFor(content);
+  const hashes = contentOnlyHashes(content);
   upsertSnapshot(store, {
     path,
     snapshotHash,
-    lineCount: content.split("\n").length,
-    hashes: ["AAAA"],
+    lineCount: hashes.length,
+    hashes,
     content,
   });
   return snapshotHash;

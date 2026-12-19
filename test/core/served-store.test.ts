@@ -383,8 +383,8 @@ describe("served mirror — dense hash writes", () => {
         {
           path,
           snapshotHash: snapshotHashFor(`${content}b`),
-          lineCount: 1,
-          hashes: ["BBBB"],
+          lineCount: 2,
+          hashes: ["BBBB", "CCCC"],
           content: `${content}b`,
         },
         {

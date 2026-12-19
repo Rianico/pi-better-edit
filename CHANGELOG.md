@@ -12,6 +12,8 @@
 
 ### Performance Improvements
 
+
+* **store:** defer snapshot materialization's whole-file line split until after the adopt-existing return, forward already-built lines from read and hash-identity callers into the descriptor, walk raw content once for canon/raw digests, and fail closed with `E_INTERNAL_INVARIANT` on fresh-insert alignment mismatches so lineage and row state stay consistent. (#445)
 * **store:** replace per-row snapshot lineage with one packed 16-byte-per-line BLOB per snapshot carrying uint32 line identity, canon digest, raw digest and the anchor spelling, plus a transactional idempotent legacy migration. Snapshot rows, line IDs, leases, undo pins, vacuum pricing and persisted JSON stay unchanged. (#441)
 * **edit:** share one repaired line table across a turn, copy untouched anchors and line IDs locally while splicing replacements, scope per-file served/canon/blocked/lease state to the turn, and lazily plan drift from served positions with bounded diff work. Anchor byte identity, duplicate-line identity, committed-snapshot adoption, preview/no-persist, drift notices and error contracts stay unchanged. (#441)
 * **store:** validate and bind packed lineage before stat adoption, validate once per adoption transaction, decode served line ranges in a single pass, avoid full active-id materialization and refresh an unchanged active lease set in place. Invalid or missing lineage heals through content-hash materialization. (#441)
