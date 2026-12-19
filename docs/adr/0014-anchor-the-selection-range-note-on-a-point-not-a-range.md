@@ -10,6 +10,8 @@ Amends [0012. Serve a Selection-Range Note Instead of Widening the Read](0012-se
 
 Amended by [15. Reject naming both ends of a straddle](0015-reject-naming-both-ends-of-a-straddle.md)
 
+Amended in place by issue #414 (2026-12-18) — compact clause wording and extent notation
+
 ## Context
 
 [ADR-0012](0012-serve-a-selection-range-note-instead-of-widening-the-read.md) introduced the note and fixed its anchor as "the enclosing span of the window actually served". The implementation required that span to contain the **whole** window. `findEnclosingScope` kept a node only when `range.startLine <= requestedStart && range.endLine >= requestedEnd`.
@@ -37,7 +39,7 @@ We will anchor the note on the window's first line and name the enclosing chain 
 6. **Silence, restated.** A missing note still means one of four things. Either the innermost span equals the window, or nothing encloses the anchor line, or the pre-lookup gate declined, or the lookup failed. Only the fourth is a fault, and only it is logged.
 7. **The kind vocabulary is unchanged.** It stays the 26 lowercase LSP 3.17 `SymbolKind` names plus the six documented extensions. Every level of the breadcrumb is sanitized by the rule that sanitized the single span.
 8. **The note stays chrome.** It changes no served line, carries no lease and no anchor, and the read payload shape `{file, windows?, mode?}` is untouched.
-9. **The rendered clause binds the extent to its name.** It is `; <preposition> <breadcrumb> (span <start>-<end>)`. Parentheses bind the extent to the innermost name where a comma bound it to the whole compound chain, and the word `span` separates it from the window's own `lines a-b of N total`. The preposition is `in` when the innermost span contains the window's last line, and `starts in` otherwise, so a straddle states the escape instead of denying it. The clause stays one bracket inside the page header. The replay gate reads the breadcrumb's label shape — not the preposition and not the extent — to attribute a note to a provider source, so a later preposition tweak does not silently re-source labels.
+9. **The rendered clause binds the extent to its name.** It is `; <preposition> <breadcrumb> (L<start>-<end>)`, with a one-line extent collapsed to `(L<start>)`. Parentheses bind the extent to the innermost name where a comma bound it to the whole compound chain, and the compact `L<start>-<end>` line notation distinguishes it from the window's own `LX-Y of N`. The preposition is `in` when the innermost span contains the window's last line, and `starts in` otherwise, so a straddle states the escape instead of denying it. The clause stays one bracket inside the page header on a single-window page, and becomes the `·` description of the section header on a multi-window page. The replay gate reads the breadcrumb's label shape — not the preposition and not the extent — to attribute a note to a provider source, so a later preposition tweak does not silently re-source labels.
 
 ### Considered Options
 
@@ -57,3 +59,7 @@ We will anchor the note on the window's first line and name the enclosing chain 
 - **The old preposition was false in 23 of the 45 recorded single-window notes.** 51 % of them named a span the window escapes while the clause asserted `in`. The preposition is now chosen from the window's last line, so no rendered note asserts something the tool does not know to be true. A contained read pays nothing; a straddle pays 7 characters on a clause whose median is 57, inside a note that costs 0.348 % of the characters a page already serves.
 - **Load-bearing assumption:** that a tighter name is more useful than a coarse one. Nothing here measures that. If a future corpus shows a precise name does not change model behaviour either, the note itself becomes the question, not its anchor.
 - ADR-0012 stands as written for the decision it recorded. That decision was to stop widening and serve a note instead. This record changes the note's anchor and its form, and leaves that decision intact.
+
+## Amendment (issue #414, 2026-12-18)
+
+Decision item 9 is amended in place for the compact header grammar: the emitted clause is `; <in|starts in> <breadcrumb> (L<start>-<end>)`, with a one-line extent collapsed to `(L<start>)`, replacing the retired `(span <start>-<end>)` and the `lines a-b of N total` comparison it carried. On a multi-window page the same clause becomes the section header's ` · ` description. The preposition, three-level cap, name sanitization, silence rules and replay attribution are unchanged; recorded `(span a-b)` forms remain readable history.

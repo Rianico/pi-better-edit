@@ -107,6 +107,7 @@ describe("anchor identity at the tool seam: raw-byte anchors, lease-surviving fo
           file: "render.ts",
           edits: [
             {
+              at: "in-place",
               anchor_from: pushRef,
               anchor_to: pushRef,
               text: "try {\n          out.push(it.name);\n        } catch {}",
@@ -143,6 +144,7 @@ describe("anchor identity at the tool seam: raw-byte anchors, lease-surviving fo
           file: "render.ts",
           edits: [
             {
+              at: "in-place",
               anchor_from: preRewriteRef,
               anchor_to: preRewriteRef,
               text: "out.push(it.name); // tagged",
@@ -178,7 +180,14 @@ describe("anchor identity at the tool seam: raw-byte anchors, lease-surviving fo
           "e1",
           {
             file: "nbsp.ts",
-            edits: [{ anchor_from: nbspRef, anchor_to: nbspRef, text: 'const s = "a b";' }],
+            edits: [
+              {
+                at: "in-place",
+                anchor_from: nbspRef,
+                anchor_to: nbspRef,
+                text: 'const s = "a b";',
+              },
+            ],
           },
           undefined,
           undefined,
@@ -222,7 +231,14 @@ describe("anchor identity at the tool seam: raw-byte anchors, lease-surviving fo
           "e1",
           {
             file: "f.ts",
-            edits: [{ anchor_from: sigRef, anchor_to: sigRef, text: "func hello() /* marked */" }],
+            edits: [
+              {
+                at: "in-place",
+                anchor_from: sigRef,
+                anchor_to: sigRef,
+                text: "func hello() /* marked */",
+              },
+            ],
           },
           undefined,
           undefined,
@@ -261,7 +277,14 @@ describe("anchor identity at the tool seam: raw-byte anchors, lease-surviving fo
           "e1",
           {
             file: "sample.ts",
-            edits: [{ anchor_from: betaRef, anchor_to: betaRef, text: "const beta = 22;" }],
+            edits: [
+              {
+                at: "in-place",
+                anchor_from: betaRef,
+                anchor_to: betaRef,
+                text: "const beta = 22;",
+              },
+            ],
           },
           undefined,
           undefined,
@@ -296,7 +319,14 @@ describe("anchor identity at the tool seam: raw-byte anchors, lease-surviving fo
           "e2",
           {
             file: "sample.ts",
-            edits: [{ anchor_from: gammaRef, anchor_to: gammaRef, text: "const gamma = 33;" }],
+            edits: [
+              {
+                at: "in-place",
+                anchor_from: gammaRef,
+                anchor_to: gammaRef,
+                text: "const gamma = 33;",
+              },
+            ],
           },
           undefined,
           undefined,

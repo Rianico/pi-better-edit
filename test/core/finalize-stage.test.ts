@@ -54,6 +54,7 @@ function loopState(overrides: Partial<MutateLoopState> = {}): MutateLoopState {
     lineIds: [null, null],
     warnings: [],
     appliedCount: 0,
+    appliedIndices: new Set<number>(),
     noopCount: 0,
     totalAddedLines: 0,
     totalRemovedLines: 0,
@@ -243,7 +244,12 @@ describe("finalize stage (CAND-15)", () => {
         {
           file: "sample.ts",
           edits: [
-            { anchor_from: previousHashes[1]!, anchor_to: previousHashes[1]!, text: freshLine },
+            {
+              at: "in-place",
+              anchor_from: previousHashes[1]!,
+              anchor_to: previousHashes[1]!,
+              text: freshLine,
+            },
           ],
         },
         undefined,

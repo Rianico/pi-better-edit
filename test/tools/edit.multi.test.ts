@@ -26,8 +26,8 @@ describe("edit multi-item tool", () => {
         {
           file: "sample.ts",
           edits: [
-            { anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "AAA" },
-            { anchor_from: hashes[2]!, anchor_to: hashes[2]!, text: "CCC" },
+            { at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "AAA" },
+            { at: "in-place", anchor_from: hashes[2]!, anchor_to: hashes[2]!, text: "CCC" },
           ],
         },
         undefined,
@@ -52,7 +52,7 @@ describe("edit multi-item tool", () => {
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
         },
         undefined,
         undefined,
@@ -78,8 +78,8 @@ describe("edit multi-item tool", () => {
           {
             file: "sample.ts",
             edits: [
-              { anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ALPHA" },
-              { anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "two" },
+              { at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ALPHA" },
+              { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "two" },
             ],
           },
           undefined,
@@ -110,8 +110,13 @@ describe("edit multi-item tool", () => {
           {
             file: "sample.ts",
             edits: [
-              { anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ALPHA" },
-              { anchor_from: hashes[1]!, anchor_to: hashes[2]!, text: "BETA\ngamma" },
+              { at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ALPHA" },
+              {
+                at: "in-place",
+                anchor_from: hashes[1]!,
+                anchor_to: hashes[2]!,
+                text: "BETA\ngamma",
+              },
             ],
           },
           undefined,
@@ -134,7 +139,7 @@ describe("edit multi-item tool", () => {
         "e2",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: servedHash, anchor_to: servedHash, text: "beta" }],
+          edits: [{ at: "in-place", anchor_from: servedHash, anchor_to: servedHash, text: "beta" }],
         },
         undefined,
         undefined,
@@ -157,8 +162,8 @@ describe("edit multi-item tool", () => {
           {
             file: "sample.ts",
             edits: [
-              { anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" },
-              { anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "XX" },
+              { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" },
+              { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "XX" },
             ],
           },
           undefined,
@@ -188,8 +193,8 @@ describe("edit multi-item tool", () => {
         {
           file: "sample.ts",
           edits: [
-            { anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" },
-            { anchor_from: hashes[2]!, anchor_to: hashes[2]!, text: "ccc" },
+            { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" },
+            { at: "in-place", anchor_from: hashes[2]!, anchor_to: hashes[2]!, text: "ccc" },
           ],
         },
         undefined,
@@ -214,7 +219,7 @@ describe("edit multi-item tool", () => {
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" }],
         },
         undefined,
         undefined,
@@ -240,6 +245,7 @@ describe("edit multi-item tool", () => {
             {
               anchor_from: hashes[0]!,
               anchor_to: hashes[0]!,
+              at: "in-place",
               text: "AAA",
             },
           ],
@@ -250,6 +256,7 @@ describe("edit multi-item tool", () => {
           file: "sample.ts",
           edits: [
             {
+              at: "in-place",
               file: "sample.ts",
               anchor_from: hashes[0]!,
               anchor_to: hashes[0]!,
@@ -266,6 +273,7 @@ describe("edit multi-item tool", () => {
             file: "sample.ts",
             edits: [
               {
+                at: "in-place",
                 file: "sample.ts",
                 anchor_from: hashes[0]!,
                 anchor_to: hashes[0]!,
@@ -319,7 +327,7 @@ describe("edit multi-item tool", () => {
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "AAA" }],
+          edits: [{ at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "AAA" }],
         },
         undefined,
         undefined,
@@ -344,7 +352,7 @@ describe("edit multi-item tool", () => {
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[2]!, anchor_to: hashes[0]!, text: "XX" }],
+          edits: [{ at: "in-place", anchor_from: hashes[2]!, anchor_to: hashes[0]!, text: "XX" }],
         },
         undefined,
         undefined,
@@ -373,7 +381,9 @@ describe("edit multi-item tool", () => {
           "e1",
           {
             file: "sample.ts",
-            edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BETA" }],
+            edits: [
+              { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BETA" },
+            ],
           },
           undefined,
           undefined,
@@ -395,7 +405,7 @@ describe("edit multi-item tool", () => {
 
       const payload = {
         file: "sample.ts",
-        edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" }],
+        edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" }],
       };
 
       const first = await editTool.execute("e1", payload, undefined, undefined, ctx);
@@ -424,8 +434,8 @@ describe("edit multi-item tool", () => {
           {
             file: "sample.ts",
             edits: [
-              { anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" },
-              { anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "XX" },
+              { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" },
+              { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "XX" },
             ],
           },
           undefined,
@@ -442,7 +452,7 @@ describe("edit multi-item tool", () => {
         "e2",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: servedHash, anchor_to: servedHash, text: "BBB" }],
+          edits: [{ at: "in-place", anchor_from: servedHash, anchor_to: servedHash, text: "BBB" }],
         },
         undefined,
         undefined,
@@ -466,10 +476,10 @@ describe("edit multi-item batch error aggregation", () => {
           {
             file: "sample.ts",
             edits: [
-              { anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "AAA" },
-              { anchor_from: "ZZZZ", anchor_to: "ZZZZ", text: "xx" },
-              { anchor_from: hashes[2]!, anchor_to: hashes[2]!, text: "CCC" },
-              { anchor_from: "QQQQ", anchor_to: "QQQQ", text: "yy" },
+              { at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "AAA" },
+              { at: "in-place", anchor_from: "ZZZZ", anchor_to: "ZZZZ", text: "xx" },
+              { at: "in-place", anchor_from: hashes[2]!, anchor_to: hashes[2]!, text: "CCC" },
+              { at: "in-place", anchor_from: "QQQQ", anchor_to: "QQQQ", text: "yy" },
             ],
           },
           undefined,
@@ -501,8 +511,8 @@ describe("edit multi-item batch error aggregation", () => {
           {
             file: "sample.ts",
             edits: [
-              { anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "AAA" },
-              { anchor_from: "ZZZZ", anchor_to: "ZZZZ", text: "xx" },
+              { at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "AAA" },
+              { at: "in-place", anchor_from: "ZZZZ", anchor_to: "ZZZZ", text: "xx" },
             ],
           },
           undefined,
@@ -533,9 +543,9 @@ describe("edit multi-item batch error aggregation", () => {
           {
             file: "sample.ts",
             edits: [
-              { anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "AAA" },
-              { anchor_from: "!!", anchor_to: "!!", text: "xx" },
-              { anchor_from: "##", anchor_to: "##", text: "yy" },
+              { at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "AAA" },
+              { at: "in-place", anchor_from: "!!", anchor_to: "!!", text: "xx" },
+              { at: "in-place", anchor_from: "##", anchor_to: "##", text: "yy" },
             ],
           },
           undefined,
@@ -570,9 +580,14 @@ describe("edit multi-item batch error aggregation", () => {
             {
               file: "sample.ts",
               edits: [
-                { anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ALPHA" },
-                { anchor_from: hashes[1]!, anchor_to: hashes[2]!, text: "BETA\ngamma" },
-                { anchor_from: "ZZZZ", anchor_to: "ZZZZ", text: "xx" },
+                { at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ALPHA" },
+                {
+                  at: "in-place",
+                  anchor_from: hashes[1]!,
+                  anchor_to: hashes[2]!,
+                  text: "BETA\ngamma",
+                },
+                { at: "in-place", anchor_from: "ZZZZ", anchor_to: "ZZZZ", text: "xx" },
               ],
             },
             undefined,
@@ -614,8 +629,8 @@ describe("edit multi-item batch error aggregation", () => {
           {
             file: "sample.ts",
             edits: [
-              { anchor_from: hashes[0]!, anchor_to: hashes[1]!, text: "X" },
-              { anchor_from: hashes[1]!, anchor_to: hashes[2]!, text: "Y" },
+              { at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[1]!, text: "X" },
+              { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[2]!, text: "Y" },
             ],
           },
           undefined,
@@ -641,7 +656,7 @@ describe("prepareEditArguments normalization", () => {
   it("keeps the canonical object-root payload unchanged", () => {
     const args = {
       file: "a.ts",
-      edits: [{ anchor_from: "AAA", anchor_to: "BBB", text: "x" }],
+      edits: [{ at: "in-place", anchor_from: "AAA", anchor_to: "BBB", text: "x" }],
     };
     expect(prepareEditArguments(args)).toEqual(args);
   });
@@ -651,8 +666,8 @@ describe("prepareEditArguments normalization", () => {
       prepareEditArguments({
         file: null,
         edits: [
-          { anchor_from: "AAA", anchor_to: "BBB", text: "x" },
-          { anchor_from: "CCC", anchor_to: "DDD", text: "" },
+          { at: "in-place", anchor_from: "AAA", anchor_to: "BBB", text: "x" },
+          { at: "in-place", anchor_from: "CCC", anchor_to: "DDD", text: "" },
         ],
       }),
     ).toThrow(/\[E_BAD_PAYLOAD\]/);

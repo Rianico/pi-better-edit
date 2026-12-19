@@ -220,7 +220,14 @@ describe("generation bump refuses pre-v3 anchors", () => {
           "e1",
           {
             file: "b.txt",
-            edits: [{ anchor_from: aRows[1]!.hash, anchor_to: aRows[1]!.hash, text: "CROSS" }],
+            edits: [
+              {
+                at: "in-place",
+                anchor_from: aRows[1]!.hash,
+                anchor_to: aRows[1]!.hash,
+                text: "CROSS",
+              },
+            ],
           },
           undefined,
           undefined,
@@ -283,7 +290,10 @@ describe("generation bump refuses pre-v3 anchors", () => {
       const submit = (anchor: string): Promise<unknown> =>
         editTool.execute(
           "e1",
-          { file: "b.txt", edits: [{ anchor_from: anchor, anchor_to: anchor, text: "REVIVED" }] },
+          {
+            file: "b.txt",
+            edits: [{ at: "in-place", anchor_from: anchor, anchor_to: anchor, text: "REVIVED" }],
+          },
           undefined,
           undefined,
           ctx,
@@ -300,7 +310,9 @@ describe("generation bump refuses pre-v3 anchors", () => {
         "e2",
         {
           file: "b.txt",
-          edits: [{ anchor_from: servedB[1]!, anchor_to: servedB[1]!, text: "REVIVED" }],
+          edits: [
+            { at: "in-place", anchor_from: servedB[1]!, anchor_to: servedB[1]!, text: "REVIVED" },
+          ],
         },
         undefined,
         undefined,
@@ -335,7 +347,9 @@ describe("generation bump refuses pre-v3 anchors", () => {
           "e1",
           {
             file: "b.txt",
-            edits: [{ anchor_from: servedA[1]!, anchor_to: servedA[1]!, text: "PWNED" }],
+            edits: [
+              { at: "in-place", anchor_from: servedA[1]!, anchor_to: servedA[1]!, text: "PWNED" },
+            ],
           },
           undefined,
           undefined,
@@ -393,7 +407,14 @@ describe("generation bump refuses pre-v3 anchors", () => {
         "e1",
         {
           file: "r.txt",
-          edits: [{ anchor_from: served[1]!.hash, anchor_to: served[1]!.hash, text: "RESUMED" }],
+          edits: [
+            {
+              at: "in-place",
+              anchor_from: served[1]!.hash,
+              anchor_to: served[1]!.hash,
+              text: "RESUMED",
+            },
+          ],
         },
         undefined,
         undefined,
@@ -443,7 +464,7 @@ describe("generation bump refuses pre-v3 anchors", () => {
           "e1",
           {
             file: "b.txt",
-            edits: [{ anchor_from: v2A[1]!, anchor_to: v2A[1]!, text: "REVIVED" }],
+            edits: [{ at: "in-place", anchor_from: v2A[1]!, anchor_to: v2A[1]!, text: "REVIVED" }],
           },
           undefined,
           undefined,

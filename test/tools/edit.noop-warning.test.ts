@@ -16,7 +16,7 @@ describe("edit tool noop + warnings", () => {
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" }],
         },
         undefined,
         undefined,
@@ -36,7 +36,9 @@ describe("edit tool noop + warnings", () => {
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB\nccc" }],
+          edits: [
+            { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB\nccc" },
+          ],
         },
         undefined,
         undefined,

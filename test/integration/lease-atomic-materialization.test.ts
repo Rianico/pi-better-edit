@@ -85,7 +85,9 @@ describe("lease grant inside the materialization transaction (#116)", () => {
         "e1",
         {
           file: "lease_edit.txt",
-          edits: [{ anchor_from: bravoHash, anchor_to: bravoHash, text: "bravo edited" }],
+          edits: [
+            { at: "in-place", anchor_from: bravoHash, anchor_to: bravoHash, text: "bravo edited" },
+          ],
         },
         undefined,
         undefined,
@@ -146,7 +148,14 @@ describe("lease grant inside the materialization transaction (#116)", () => {
           "e1",
           {
             file: "lease_edit_atomic.txt",
-            edits: [{ anchor_from: bravoHash, anchor_to: bravoHash, text: "bravo edited" }],
+            edits: [
+              {
+                at: "in-place",
+                anchor_from: bravoHash,
+                anchor_to: bravoHash,
+                text: "bravo edited",
+              },
+            ],
           },
           undefined,
           undefined,
@@ -247,7 +256,14 @@ describe("lease grant inside the materialization transaction (#116)", () => {
           "e1",
           {
             file: "lease_edit_notx3.txt",
-            edits: [{ anchor_from: bravoHash, anchor_to: bravoHash, text: "bravo edited" }],
+            edits: [
+              {
+                at: "in-place",
+                anchor_from: bravoHash,
+                anchor_to: bravoHash,
+                text: "bravo edited",
+              },
+            ],
           },
           undefined,
           undefined,
@@ -289,7 +305,14 @@ describe("lease grant inside the materialization transaction (#116)", () => {
           "e1",
           {
             file: "lease_deferred.txt",
-            edits: [{ anchor_from: bravoHash, anchor_to: bravoHash, text: "bravo edited" }],
+            edits: [
+              {
+                at: "in-place",
+                anchor_from: bravoHash,
+                anchor_to: bravoHash,
+                text: "bravo edited",
+              },
+            ],
           },
           undefined,
           undefined,
@@ -316,7 +339,9 @@ describe("lease grant inside the materialization transaction (#116)", () => {
         "e2",
         {
           file: "lease_deferred.txt",
-          edits: [{ anchor_from: bravoHash2, anchor_to: bravoHash2, text: "bravo final" }],
+          edits: [
+            { at: "in-place", anchor_from: bravoHash2, anchor_to: bravoHash2, text: "bravo final" },
+          ],
         },
         undefined,
         undefined,

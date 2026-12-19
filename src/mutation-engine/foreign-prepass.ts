@@ -157,12 +157,6 @@ async function materializeForeignItem(
 ): Promise<NormalizedEditItem> {
   const payload = item.payload;
   if (payload.kind !== "reference") return item;
-  if (payload.span.mode !== payload.mode) {
-    throw new DomainError("E_INTERNAL_INVARIANT", {
-      message:
-        'The "text_ref" payload is inconsistent: its "mode" disagrees with the mode carried by the span it names. Nothing was written.',
-    });
-  }
   // Ref: docs/.archive_adrs/0028-correlated-multifile-cut-transaction-durability.md
   const { fileLines } = view;
   const snapshot: FileSnapshotContext = {
@@ -227,10 +221,13 @@ export async function materializeForeignReferences(
   items: (NormalizedEditItem | null)[];
   cuts: ForeignCutRecord[];
   failures: { error: Error; index: number }[];
+  materializedReferenceIndices: Set<number>;
 }> {
   const refFiles = await Promise.all(items.map((item) => foreignRefFileOf(item, input)));
   const cuts: ForeignCutRecord[] = [];
-  if (!refFiles.some((refFile) => refFile !== undefined)) return { items, cuts, failures: [] };
+  const materializedReferenceIndices = new Set<number>();
+  if (!refFiles.some((refFile) => refFile !== undefined))
+    return { items, cuts, failures: [], materializedReferenceIndices };
   const views = new Map<string, Promise<ForeignServedView>>();
   const out: (NormalizedEditItem | null)[] = [];
   const failures: { error: Error; index: number }[] = [];
@@ -241,6 +238,7 @@ export async function materializeForeignReferences(
       out.push(item);
       continue;
     }
+    materializedReferenceIndices.add(index);
     const key = await resolveTarget(toCwd(refFile, input.cwd));
     let view = views.get(key);
     if (view === undefined) {
@@ -261,5 +259,5 @@ export async function materializeForeignReferences(
       continue;
     }
   }
-  return { items: out, cuts, failures };
+  return { items: out, cuts, failures, materializedReferenceIndices };
 }

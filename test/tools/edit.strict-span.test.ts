@@ -56,7 +56,9 @@ async function serveBoundaries(cwd: string): Promise<NormalizedEditRequest> {
   const hashes = await lineHashes(CONTENT, join(cwd, "sample.txt"));
   return admit({
     file: "sample.txt",
-    edits: [{ anchor_from: hashes[2]!, anchor_to: hashes[6]!, text: "X\nY\nZ\nW\nV" }],
+    edits: [
+      { at: "in-place", anchor_from: hashes[2]!, anchor_to: hashes[6]!, text: "X\nY\nZ\nW\nV" },
+    ],
   });
 }
 

@@ -117,7 +117,10 @@ describe("issue #339 — the undo producer re-derives a foreign-epoch pin", () =
 
       await getTool("edit").execute(
         "e1",
-        { file: "u.txt", edits: [{ anchor_from: anchor, anchor_to: anchor, text: "bbbX" }] },
+        {
+          file: "u.txt",
+          edits: [{ at: "in-place", anchor_from: anchor, anchor_to: anchor, text: "bbbX" }],
+        },
         undefined,
         undefined,
         ctx,

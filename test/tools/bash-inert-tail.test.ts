@@ -302,8 +302,8 @@ describe("bash inert count tail rendering (#185)", () => {
       expect(result).toBeDefined();
       const text = result!.content[0]!.text;
       expect(text.startsWith("hi\n")).toBe(true);
-      expect(text).toContain("[Bash view: a.txt (2 lines total)]");
-      expect(text).toContain("[Bash view: b.txt (2 lines total)]");
+      expect(text).toContain("[Bash view: a.txt (2 lines)]");
+      expect(text).toContain("[Bash view: b.txt (2 lines)]");
       const rows = rowsOf(text);
       expect(rows.map((row) => row.split("\u2502").slice(1).join("\u2502"))).toEqual([
         "alpha",
@@ -348,7 +348,10 @@ describe("bash inert count tail rendering (#185)", () => {
         const anchor = rows.find((line) => line.endsWith(`\u2502${row}`))!.split("\u2502")[0]!;
         return getTool("edit").execute(
           id,
-          { file, edits: [{ anchor_from: anchor, anchor_to: anchor, text: `X-${row}` }] },
+          {
+            file,
+            edits: [{ at: "in-place", anchor_from: anchor, anchor_to: anchor, text: `X-${row}` }],
+          },
           undefined,
           undefined,
           ctx,

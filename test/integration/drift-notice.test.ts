@@ -30,7 +30,10 @@ describe("drift notices for changed served territory outside the edit range", ()
 
       const result = await editTool.execute(
         "e1",
-        { file: "sample.ts", edits: [{ anchor_from: alphaRef, anchor_to: alphaRef, text: "A" }] },
+        {
+          file: "sample.ts",
+          edits: [{ at: "in-place", anchor_from: alphaRef, anchor_to: alphaRef, text: "A" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -49,7 +52,10 @@ describe("drift notices for changed served territory outside the edit range", ()
       const deltaRef = extractHash(driftRow!);
       const followUp = await editTool.execute(
         "e2",
-        { file: "sample.ts", edits: [{ anchor_from: deltaRef, anchor_to: deltaRef, text: "D" }] },
+        {
+          file: "sample.ts",
+          edits: [{ at: "in-place", anchor_from: deltaRef, anchor_to: deltaRef, text: "D" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -79,7 +85,7 @@ describe("drift notices for changed served territory outside the edit range", ()
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: alphaRef, anchor_to: alphaRef, text: "alpha" }],
+          edits: [{ at: "in-place", anchor_from: alphaRef, anchor_to: alphaRef, text: "alpha" }],
         },
         undefined,
         undefined,
@@ -115,7 +121,7 @@ describe("drift notices for changed served territory outside the edit range", ()
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: alphaRef, anchor_to: alphaRef, text: "alpha" }],
+          edits: [{ at: "in-place", anchor_from: alphaRef, anchor_to: alphaRef, text: "alpha" }],
         },
         undefined,
         undefined,
@@ -130,7 +136,7 @@ describe("drift notices for changed served territory outside the edit range", ()
         "e2",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: alphaRef, anchor_to: alphaRef, text: "alpha" }],
+          edits: [{ at: "in-place", anchor_from: alphaRef, anchor_to: alphaRef, text: "alpha" }],
         },
         undefined,
         undefined,
@@ -175,7 +181,7 @@ describe("drift notices for changed served territory outside the edit range", ()
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: alphaRef, anchor_to: alphaRef, text: "alpha" }],
+          edits: [{ at: "in-place", anchor_from: alphaRef, anchor_to: alphaRef, text: "alpha" }],
         },
         undefined,
         undefined,
@@ -187,7 +193,7 @@ describe("drift notices for changed served territory outside the edit range", ()
         "e2",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: alphaRef, anchor_to: alphaRef, text: "alpha" }],
+          edits: [{ at: "in-place", anchor_from: alphaRef, anchor_to: alphaRef, text: "alpha" }],
         },
         undefined,
         undefined,
@@ -203,7 +209,7 @@ describe("drift notices for changed served territory outside the edit range", ()
         "e3",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: gammaRef, anchor_to: gammaRef, text: "gamma" }],
+          edits: [{ at: "in-place", anchor_from: gammaRef, anchor_to: gammaRef, text: "gamma" }],
         },
         undefined,
         undefined,
@@ -239,7 +245,10 @@ describe("drift notices for changed served territory outside the edit range", ()
       try {
         await editTool.execute(
           "e1",
-          { file: "sample.ts", edits: [{ anchor_from: alphaRef, anchor_to: gammaRef, text: "X" }] },
+          {
+            file: "sample.ts",
+            edits: [{ at: "in-place", anchor_from: alphaRef, anchor_to: gammaRef, text: "X" }],
+          },
           undefined,
           undefined,
           ctx,
@@ -278,7 +287,10 @@ describe("drift notices for changed served territory outside the edit range", ()
 
         const result = await editTool.execute(
           "e1",
-          { file: "sample.ts", edits: [{ anchor_from: l4Ref, anchor_to: l4Ref, text: "R" }] },
+          {
+            file: "sample.ts",
+            edits: [{ at: "in-place", anchor_from: l4Ref, anchor_to: l4Ref, text: "R" }],
+          },
           undefined,
           undefined,
           ctx,
@@ -318,7 +330,10 @@ describe("drift notices for changed served territory outside the edit range", ()
       await writeFile(path, "alpha\nbeta\ngamma\nDELTA\n", "utf-8");
       const edited = await editTool.execute(
         "e1",
-        { file: "sample.ts", edits: [{ anchor_from: alphaRef, anchor_to: alphaRef, text: "A" }] },
+        {
+          file: "sample.ts",
+          edits: [{ at: "in-place", anchor_from: alphaRef, anchor_to: alphaRef, text: "A" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -417,7 +432,10 @@ describe("drift notices for changed served territory outside the edit range", ()
 
       const result = await editTool.execute(
         "e1",
-        { file: "sample.ts", edits: [{ anchor_from: alphaRef, anchor_to: alphaRef, text: "A" }] },
+        {
+          file: "sample.ts",
+          edits: [{ at: "in-place", anchor_from: alphaRef, anchor_to: alphaRef, text: "A" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -446,7 +464,10 @@ describe("drift notices for changed served territory outside the edit range", ()
       const betaRef = extractHash(betaRow!);
       const followUp = await editTool.execute(
         "e2",
-        { file: "sample.ts", edits: [{ anchor_from: betaRef, anchor_to: betaRef, text: "B" }] },
+        {
+          file: "sample.ts",
+          edits: [{ at: "in-place", anchor_from: betaRef, anchor_to: betaRef, text: "B" }],
+        },
         undefined,
         undefined,
         ctx,

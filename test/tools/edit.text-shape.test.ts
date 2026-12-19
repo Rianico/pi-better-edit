@@ -16,7 +16,7 @@ describe("edit tool text shape (token budget)", () => {
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
         },
         undefined,
         undefined,
@@ -39,7 +39,7 @@ describe("edit tool text shape (token budget)", () => {
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
         },
         undefined,
         undefined,
@@ -61,7 +61,7 @@ describe("edit tool text shape (token budget)", () => {
           "e1",
           {
             file: "sample.ts",
-            edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "" }],
+            edits: [{ at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "" }],
           },
           undefined,
           undefined,
@@ -83,7 +83,12 @@ describe("edit tool text shape (token budget)", () => {
         {
           file: "sample.ts",
           edits: [
-            { anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: `b${longLine.slice(1)}` },
+            {
+              at: "in-place",
+              anchor_from: hashes[1]!,
+              anchor_to: hashes[1]!,
+              text: `b${longLine.slice(1)}`,
+            },
           ],
         },
         undefined,

@@ -74,7 +74,7 @@ describe("unserved removals in the hint-mode diff", () => {
       const h = await lineHashes(GAP_CONTENT, join(cwd, "sample.txt"));
       const request = admit({
         file: "sample.txt",
-        edits: [{ anchor_from: h[2]!, anchor_to: h[6]!, text: "X\nY\nZ\nW\nV" }],
+        edits: [{ at: "in-place", anchor_from: h[2]!, anchor_to: h[6]!, text: "X\nY\nZ\nW\nV" }],
       });
 
       const diff = await editResult(request, cwd);
@@ -103,7 +103,7 @@ describe("unserved removals in the hint-mode diff", () => {
       const h = await lineHashes(GAP_CONTENT, join(cwd, "sample.txt"));
       const request = admit({
         file: "sample.txt",
-        edits: [{ anchor_from: h[1]!, anchor_to: h[1]!, text: "two" }],
+        edits: [{ at: "in-place", anchor_from: h[1]!, anchor_to: h[1]!, text: "two" }],
       });
 
       const diff = await editResult(request, cwd);
@@ -121,7 +121,7 @@ describe("unserved removals in the hint-mode diff", () => {
       const strict = await execute(
         admit({
           file: "sample.txt",
-          edits: [{ anchor_from: h[1]!, anchor_to: h[1]!, text: "two" }],
+          edits: [{ at: "in-place", anchor_from: h[1]!, anchor_to: h[1]!, text: "two" }],
         }),
         cwd,
         { sessionKey: TEST_SESSION_ID },
@@ -136,7 +136,7 @@ describe("unserved removals in the hint-mode diff", () => {
       const hinted = await execute(
         admit({
           file: "sample.txt",
-          edits: [{ anchor_from: h[2]!, anchor_to: h[2]!, text: "three" }],
+          edits: [{ at: "in-place", anchor_from: h[2]!, anchor_to: h[2]!, text: "three" }],
         }),
         cwd,
         { sessionKey: TEST_SESSION_ID },
@@ -159,7 +159,7 @@ describe("unserved removals in the hint-mode diff", () => {
       const h = await lineHashes(FOLD_CONTENT, join(cwd, "sample.txt"));
       const request = admit({
         file: "sample.txt",
-        edits: [{ anchor_from: h[2]!, anchor_to: h[49]!, text: "blind" }],
+        edits: [{ at: "in-place", anchor_from: h[2]!, anchor_to: h[49]!, text: "blind" }],
       });
 
       const diff = await editResult(request, cwd);

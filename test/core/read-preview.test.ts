@@ -261,7 +261,7 @@ describe("fmtReadPreview — multi-window budget vs intrinsic line cap", () => {
     );
     expect(result.text).not.toContain("exceeds the");
     expect(result.text).not.toContain("cannot show");
-    expect(result.text).toContain("[Lines 4-4 of 4 total]");
+    expect(result.text).toContain("[L4]");
     expect(result.served.map((row) => row.position)).toEqual([0, 3]);
     expect(result.truncation?.truncated).toBe(true);
     expect(result.truncation?.truncatedBy).toBe("bytes");
@@ -307,9 +307,7 @@ describe("fmtReadPreview — multi-window budget vs intrinsic line cap", () => {
       undefined,
       home.testPath,
     );
-    expect(result.text).toMatch(
-      /\[Lines 2-2 of 4 total; stopped at 10\.9KB\]\n[A-Za-z0-9]{4}│short two$/,
-    );
+    expect(result.text).toMatch(/\[L2 · stopped at 10\.9KB\]\n[A-Za-z0-9]{4}│short two$/);
     expect(result.text).not.toContain("[Line 3: ");
     expect(result.text).not.toContain("exceeds the");
     expect(result.served.map((row) => row.position)).toEqual([0, 1]);
@@ -374,7 +372,7 @@ describe("fmtReadPreview — multi-window budget vs intrinsic line cap", () => {
       undefined,
       home.testPath,
     );
-    expect(result.text).toContain("[Lines 2-3 of 4 total; stopped at 10.9KB]");
+    expect(result.text).toContain("[L2-3 · stopped at 10.9KB]");
     expect(result.text).toContain("[Line 3: 58.6KB; not shown.]");
     expect(result.text).toContain(
       "[Line 3 exceeds the 50.0KB limit; the read tool cannot show it.]",

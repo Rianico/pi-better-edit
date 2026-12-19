@@ -34,8 +34,8 @@ describe("edit noop-loop guard in multi-item calls", () => {
           {
             file: "sample.ts",
             edits: [
-              { anchor_from: anchor, anchor_to: anchor, text: replacement },
-              { anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" },
+              { at: "in-place", anchor_from: anchor, anchor_to: anchor, text: replacement },
+              { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" },
             ],
           },
           undefined,
@@ -52,8 +52,8 @@ describe("edit noop-loop guard in multi-item calls", () => {
           {
             file: "sample.ts",
             edits: [
-              { anchor_from: anchor, anchor_to: anchor, text: replacement },
-              { anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" },
+              { at: "in-place", anchor_from: anchor, anchor_to: anchor, text: replacement },
+              { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" },
             ],
           },
           undefined,
@@ -81,8 +81,8 @@ describe("edit noop-loop guard in multi-item calls", () => {
       const payload = {
         file: "sample.ts",
         edits: [
-          { anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "aaa" },
-          { anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" },
+          { at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "aaa" },
+          { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" },
         ],
       };
 
@@ -114,7 +114,7 @@ describe("edit noop-loop guard in multi-item calls", () => {
 
       const payload = {
         file: "sample.ts",
-        edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" }],
+        edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" }],
       };
 
       const first = await editTool.execute("e1", payload, undefined, undefined, ctx);
@@ -146,8 +146,8 @@ describe("edit noop-loop guard in multi-item calls", () => {
       const payload = {
         file: "sample.ts",
         edits: [
-          { anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "aaa" },
-          { anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" },
+          { at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "aaa" },
+          { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" },
         ],
       };
       await editTool.execute("e1", payload, undefined, undefined, ctx);
@@ -157,7 +157,7 @@ describe("edit noop-loop guard in multi-item calls", () => {
         "e3",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[2]!, anchor_to: hashes[2]!, text: "CCC" }],
+          edits: [{ at: "in-place", anchor_from: hashes[2]!, anchor_to: hashes[2]!, text: "CCC" }],
         },
         undefined,
         undefined,
@@ -168,8 +168,8 @@ describe("edit noop-loop guard in multi-item calls", () => {
       const resubmitted = {
         file: "sample.ts",
         edits: [
-          { anchor_from: fresh[0]!, anchor_to: fresh[0]!, text: "aaa" },
-          { anchor_from: fresh[1]!, anchor_to: fresh[1]!, text: "bbb" },
+          { at: "in-place", anchor_from: fresh[0]!, anchor_to: fresh[0]!, text: "aaa" },
+          { at: "in-place", anchor_from: fresh[1]!, anchor_to: fresh[1]!, text: "bbb" },
         ],
       };
 

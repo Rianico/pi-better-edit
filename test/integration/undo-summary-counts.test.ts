@@ -38,6 +38,7 @@ describe("undo_last_edit summary counts (#173)", () => {
       TWENTY_LINES,
       (readLines) => [
         {
+          at: "in-place",
           anchor_from: extractHash(readLines[2]!),
           anchor_to: extractHash(readLines[15]!),
           text: "REPLACED",
@@ -61,6 +62,7 @@ describe("undo_last_edit summary counts (#173)", () => {
       TWENTY_LINES,
       (readLines) => [
         {
+          at: "in-place",
           anchor_from: extractHash(readLines[2]!),
           anchor_to: extractHash(readLines[4]!),
           text: "A\nB",

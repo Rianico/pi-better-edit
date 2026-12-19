@@ -137,7 +137,9 @@ describe("lifecycle seam producers", () => {
         "e1",
         {
           file: "p.txt",
-          edits: [{ anchor_from: ref("beta"), anchor_to: ref("beta"), text: "BETA" }],
+          edits: [
+            { at: "in-place", anchor_from: ref("beta"), anchor_to: ref("beta"), text: "BETA" },
+          ],
         },
         undefined,
         undefined,
@@ -191,7 +193,9 @@ describe("lifecycle seam producers", () => {
         "e1",
         {
           file: "p.txt",
-          edits: [{ anchor_from: ref("beta"), anchor_to: ref("beta"), text: "BETA" }],
+          edits: [
+            { at: "in-place", anchor_from: ref("beta"), anchor_to: ref("beta"), text: "BETA" },
+          ],
         },
         undefined,
         undefined,
@@ -247,7 +251,9 @@ describe("lifecycle seam producers", () => {
           "e1",
           {
             file: "p.txt",
-            edits: [{ anchor_from: ref("alpha"), anchor_to: ref("delta"), text: "X" }],
+            edits: [
+              { at: "in-place", anchor_from: ref("alpha"), anchor_to: ref("delta"), text: "X" },
+            ],
           },
           undefined,
           undefined,
@@ -285,7 +291,9 @@ describe("lifecycle seam producers", () => {
           "e1",
           {
             file: "p.txt",
-            edits: [{ anchor_from: ref("beta"), anchor_to: ref("beta"), text: "beta" }],
+            edits: [
+              { at: "in-place", anchor_from: ref("beta"), anchor_to: ref("beta"), text: "beta" },
+            ],
           },
           undefined,
           undefined,

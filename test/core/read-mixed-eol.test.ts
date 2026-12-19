@@ -65,13 +65,13 @@ function headerLine(text: string): string {
 describe("a mixed-EOL read page discloses the normalization it will apply", () => {
   it("appends one trailing warning after a served page's rows (#312)", async () => {
     const text = await readPage({ content: "a\r\nb\r\nc\n" });
-    expect(headerLine(text)).toBe("[mixed.txt (3 lines total)]");
+    expect(headerLine(text)).toBe("[mixed.txt (3 lines)]");
     expectWarning(
       text,
       "[W_MIXED_EOL] Mixed EOL: 2 CRLF, 1 LF. All edits normalize to CRLF (file).",
     );
     expect(anchorRows(text)).toHaveLength(3);
-    expect(text).toContain("3 lines total");
+    expect(text).toContain("[mixed.txt (3 lines)]");
     expect(text.split("\n").at(-1)).not.toMatch(/^[A-Za-z0-9]{4}│/);
   });
 
@@ -87,7 +87,7 @@ describe("a mixed-EOL read page discloses the normalization it will apply", () =
       content: "1\r\n2\r\n3\n4\r\n5\r\n",
       args: { windows: [{ offset: 2, limit: 2 }] },
     });
-    expect(headerLine(text)).toBe("[mixed.txt (lines 2-3 of 5 total)]");
+    expect(headerLine(text)).toBe("[mixed.txt (L2-3 of 5)]");
     expectWarning(
       text,
       "[W_MIXED_EOL] Mixed EOL: 4 CRLF, 1 LF. All edits normalize to CRLF (file).",
@@ -97,7 +97,7 @@ describe("a mixed-EOL read page discloses the normalization it will apply", () =
 
   it("carries the warning on a verbatim page, breaking the tie toward LF", async () => {
     const text = await readPage({ content: "a\r\nb\n", args: { mode: "verbatim" } });
-    expect(headerLine(text)).toBe("[mixed.txt (verbatim, 2 lines total)]");
+    expect(headerLine(text)).toBe("[mixed.txt (verbatim, 2 lines)]");
     expectWarning(text, "[W_MIXED_EOL] Mixed EOL: 1 CRLF, 1 LF. All edits normalize to LF (file).");
   });
 

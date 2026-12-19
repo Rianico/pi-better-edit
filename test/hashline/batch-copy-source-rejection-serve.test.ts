@@ -68,11 +68,13 @@ describe("copy-source rejection inside a changed batch buffer (served-or-absent)
             file: "sample.ts",
             edits: [
               {
+                at: "in-place",
                 anchor_from: at(6),
                 anchor_to: at(6),
                 text: "  const x = 10;\n// a\n// b\n// c\n// d",
               },
               {
+                at: "in-place",
                 anchor_from: at(14),
                 anchor_to: at(14),
                 text_ref: { anchor_from: at(5), anchor_to: at(8), mode: "copy" },
@@ -99,7 +101,10 @@ describe("copy-source rejection inside a changed batch buffer (served-or-absent)
 
       const result = await editTool.execute(
         "e2",
-        { file: "sample.ts", edits: [{ anchor_from: at(5), anchor_to: at(8), text: "" }] },
+        {
+          file: "sample.ts",
+          edits: [{ at: "in-place", anchor_from: at(5), anchor_to: at(8), text: "" }],
+        },
         undefined,
         undefined,
         ctx,

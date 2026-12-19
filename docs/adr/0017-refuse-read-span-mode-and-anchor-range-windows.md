@@ -8,6 +8,8 @@ Accepted
 
 Relates to [0003. Model-Facing Payload Contracts for Read and Edit Tools](0003-tool-payload-contracts-read-and-edit.md), [0004. Model-Tool Boundary and Error Protocol](0004-model-tool-boundary-and-error-protocol.md), [0012. Serve a Selection-Range Note Instead of Widening the Read](0012-serve-a-selection-range-note-instead-of-widening-the-read.md), [0014. Anchor the Selection-Range Note on a Point, Not a Range](0014-anchor-the-selection-range-note-on-a-point-not-a-range.md), [0015. Reject naming both ends of a straddle](0015-reject-naming-both-ends-of-a-straddle.md) and [0016. Outline Mode Serves Declaration Lines as Leased Point Windows](0016-outline-mode-point-anchors.md)
 
+Amended in place by issue #414 (2026-12-18) — compact clause and row-header wording
+
 ## Context
 
 The `read` payload is flat: `{ file, windows?, mode? }`, with `{ offset, limit }` and `{ around_anchor, radius }` windows. Outline mode serves declaration lines and names the enclosing span in its note, for example `(span 651-780, 130 lines)`. A proposal asked whether `read` should also accept an edit-like anchor pair (`anchor_from` / `anchor_to`) or a server-derived span mode (`mode: "span"`, `span: true`) to serve a whole function.
@@ -47,3 +49,7 @@ We will keep `read` flat and bounded: `{ file, windows?: [{ offset, limit }] | [
 - `prompts/read.md` mentions the general ~200-line outline orientation guideline for visibility, while detailed windowing threshold policy (150-line spans vs 60-line windows) belongs strictly in the conditional guidelines.
 - **Load-bearing assumption:** the model follows the 150/60 guideline and the 150-line threshold generalizes beyond this six-task suite. If a bounded AST slice primitive with a non-AST fallback appears, or a later corpus shows the aggregate reversal, reopen this record.
 - The live spot checks are reported evidence; the committed N=18 measurement is the durable benchmark.
+
+## Amendment (issue #414, 2026-12-18)
+
+The outline note and row-header wording uses the compact grammar: the Context example `(span 651-780, 130 lines)` predates it and is superseded by `(L651-780)` in a selection-range note or the outline row extent `(<start>-<end>)`. The decision to keep `read` flat and refuse span mode and anchor-range windows is unchanged.

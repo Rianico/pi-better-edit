@@ -26,22 +26,28 @@ describe("edit payload contract", () => {
     expect(
       validator.Check({
         file: "sample.ts",
-        edits: [{ anchor_from: "aB3", anchor_to: "cD4", text: "new" }],
+        edits: [{ anchor_from: "aB3", anchor_to: "cD4", at: "in-place", text: "new" }],
       }),
     ).toBe(true);
     expect(
       validator.Check({
         file: "sample.ts",
+        edits: [{ anchor_from: "aB3", anchor_to: "cD4", text: "new" }],
+      }),
+    ).toBe(false);
+    expect(
+      validator.Check({
+        file: "sample.ts",
         edits: [
-          { anchor_from: "aB3", anchor_to: "cD4", text: "x" },
-          { anchor_from: "qWe", anchor_to: "rTy", text: "" },
+          { anchor_from: "aB3", anchor_to: "cD4", at: "in-place", text: "x" },
+          { anchor_from: "qWe", anchor_to: "rTy", at: "after", text: "" },
         ],
       }),
     ).toBe(true);
     expect(
       validator.Check({
         file: null,
-        edits: [{ anchor_from: "aB3", anchor_to: "cD4", text: "new" }],
+        edits: [{ at: "in-place", anchor_from: "aB3", anchor_to: "cD4", text: "new" }],
       }),
     ).toBe(false);
     expect(validator.Check({ file: "sample.ts", edits: [["aB3", "cD4", "new"]] })).toBe(false);
@@ -50,13 +56,26 @@ describe("edit payload contract", () => {
     expect(
       validator.Check({
         file: "",
-        edits: [{ anchor_from: "aB3", anchor_to: "cD4", text: "new" }],
+        edits: [{ at: "in-place", anchor_from: "aB3", anchor_to: "cD4", text: "new" }],
       }),
     ).toBe(false);
     expect(
       validator.Check({
         file: "sample.ts",
         edits: [],
+      }),
+    ).toBe(false);
+    expect(
+      validator.Check({
+        file: "sample.ts",
+        edits: [
+          {
+            at: "in-place",
+            anchor_from: "aB3",
+            anchor_to: "cD4",
+            text_ref: { anchor_from: "x", anchor_to: "y", file: "", mode: "copy" },
+          },
+        ],
       }),
     ).toBe(false);
     expect(
@@ -92,7 +111,7 @@ describe("edit payload contract", () => {
     const validator = Compile(editToolSchema);
     const withDryRun = (dry_run: unknown) => ({
       file: "sample.ts",
-      edits: [{ anchor_from: "aB3", anchor_to: "cD4", text: "new" }],
+      edits: [{ anchor_from: "aB3", anchor_to: "cD4", at: "in-place", text: "new" }],
       dry_run,
     });
     expect(validator.Check(withDryRun(true))).toBe(true);
@@ -123,7 +142,7 @@ describe("edit payload contract", () => {
   it("normalizes modern { file, edits } objects", () => {
     const normalized = normReq({
       file: "sample.ts",
-      edits: [{ anchor_from: "aB3", anchor_to: "cD4", text: "new" }],
+      edits: [{ at: "in-place", anchor_from: "aB3", anchor_to: "cD4", text: "new" }],
     });
     expect(normalized).toMatchObject({
       file: "sample.ts",
@@ -146,6 +165,7 @@ describe("edit payload contract", () => {
     expect(() => assertReq(["sample.ts", ["aB3", "cD4"], "new"])).toThrow("Edit payload:");
     expect(() =>
       assertReq({
+        at: "in-place",
         file: "sample.ts",
         anchor_from: "aB3",
         anchor_to: "cD4",
@@ -180,7 +200,9 @@ describe("edit payload contract", () => {
         .execute(
           {
             file: null,
-            edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "AAA" }],
+            edits: [
+              { at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "AAA" },
+            ],
           },
           undefined,
           ctx,

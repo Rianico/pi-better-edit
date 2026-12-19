@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+### Bug Fixes
+
+* **edit:** preserve recorded-history rendering for historical edit calls omitting `at`, so transcript entries from before `at` became required keep showing the file path and edit count. (#437)
+
+* **contracts:** harden `edit`, `read`, and `undo_last_edit` schemas and admission: mark `edit[].range` internal, trim the `edit.mode` enum prose, bound `undo_last_edit.path`, reject whitespace-only `text_ref.file` and malformed normalized `span.file`, and fail `read` `mode: null` with `E_BAD_PAYLOAD`. (#438)
+
+
+## [2.24.0] - 2026-12-19
+
+### Features
+
+* **edit:** require an explicit `at` placement on every edit item — `"in-place"` rewrites the span, `"before"`/`"after"` insert at its boundary — refusing omitted or `null` `at` at schema and admission; the prompt description, README, GLOSSARY and ADR-0003 stop teaching a default. (#429)
+* **edit:** add applied model warnings `[W_INSERT_PLACEMENT_HINT]` (in-place replacement repeats the anchor line) and `[W_TEXT_REF_HINT]` (literal text repeats another served file's span), naming the exact `at` placement or `text_ref` payload to use without refusing the edit. (#429)
+* **prompts:** restore a compact edit guideline for `dry_run`: preview complex or high-value edits without writing, skip it on standard edits because it costs a turn, and note dry-run diffs grant no new anchors; low-thinking ablation baseline median 81.5 -> 84 with 6/6 probes and no extra turns. (#436)
+
+* **read:** replace the page, section, and selection-range header text with one compact grammar (`L1-5 of 40`, `L52 of 40`, `(La-b)`), mark outline pages in the page header, drive outline rows from each symbol with `export`, `type` and `re-export` labels, spans, fold-gap markers and no silenced one-line or repeated-chain rows, and exclude anonymous object-type members. Old transcripts keep rendering unchanged; chrome messages, anchors, leases and the fold gate are untouched. (#425)
+
 ### Performance Improvements
 
 * **edit:** reuse the mutate loop's working-buffer anchors in finalize instead of recomputing the stable-anchor map for the applied result, removing one full-file hash pass per edit. When an edit's own removed hashes would shift a colliding fresh allocation, the loop derives that finalize-authoritative map once so anchors, committed-snapshot adoption, removed/blocked handling and duplicate-line identity stay byte-identical. (#411)

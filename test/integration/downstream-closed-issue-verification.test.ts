@@ -44,7 +44,10 @@ describe("closed #31 — retired anchors never re-bind to a twin", () => {
 
       await editTool.execute(
         "e1",
-        { file: "twins.txt", edits: [{ anchor_from: line1, anchor_to: line1, text: "" }] },
+        {
+          file: "twins.txt",
+          edits: [{ at: "in-place", anchor_from: line1, anchor_to: line1, text: "" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -54,7 +57,10 @@ describe("closed #31 — retired anchors never re-bind to a twin", () => {
       await expect(
         editTool.execute(
           "e2",
-          { file: "twins.txt", edits: [{ anchor_from: line1, anchor_to: line1, text: "CCCC" }] },
+          {
+            file: "twins.txt",
+            edits: [{ at: "in-place", anchor_from: line1, anchor_to: line1, text: "CCCC" }],
+          },
           undefined,
           undefined,
           ctx,
@@ -81,8 +87,13 @@ describe("closed #53 — served refresh after a multi-entry batch", () => {
         {
           file: "batch.txt",
           edits: [
-            { anchor_from: line2, anchor_to: line2, text: "line 2 modified" },
-            { anchor_from: line10, anchor_to: line10, text: "line 10\nline 10.1\nline 10.2" },
+            { at: "in-place", anchor_from: line2, anchor_to: line2, text: "line 2 modified" },
+            {
+              at: "in-place",
+              anchor_from: line10,
+              anchor_to: line10,
+              text: "line 10\nline 10.1\nline 10.2",
+            },
           ],
         },
         undefined,
@@ -104,7 +115,9 @@ describe("closed #53 — served refresh after a multi-entry batch", () => {
         "e2",
         {
           file: "batch.txt",
-          edits: [{ anchor_from: anchor, anchor_to: anchor, text: "line 10.2 chained" }],
+          edits: [
+            { at: "in-place", anchor_from: anchor, anchor_to: anchor, text: "line 10.2 chained" },
+          ],
         },
         undefined,
         undefined,
@@ -136,7 +149,10 @@ describe("closed #48 — full re-read after an external change", () => {
       const last = reread[5]!.hash;
       await editTool.execute(
         "e1",
-        { file: "shift.txt", edits: [{ anchor_from: last, anchor_to: last, text: "F" }] },
+        {
+          file: "shift.txt",
+          edits: [{ at: "in-place", anchor_from: last, anchor_to: last, text: "F" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -168,7 +184,10 @@ describe("closed #51 — anchor space is a line-count limit, not a retirement ac
         const victim = served[0]!.hash;
         await editTool.execute(
           `e${round}`,
-          { file: "churn.txt", edits: [{ anchor_from: victim, anchor_to: victim, text: "" }] },
+          {
+            file: "churn.txt",
+            edits: [{ at: "in-place", anchor_from: victim, anchor_to: victim, text: "" }],
+          },
           undefined,
           undefined,
           sessionCtx,
@@ -187,7 +206,7 @@ describe("closed #51 — anchor space is a line-count limit, not a retirement ac
         "ef",
         {
           file: "churn.txt",
-          edits: [{ anchor_from: target, anchor_to: target, text: "row 20 last" }],
+          edits: [{ at: "in-place", anchor_from: target, anchor_to: target, text: "row 20 last" }],
         },
         undefined,
         undefined,
@@ -213,7 +232,10 @@ describe("closed #23/#60 — BOM and encoding handling", () => {
 
         await editTool.execute(
           "e1",
-          { file: "bom.txt", edits: [{ anchor_from: line2, anchor_to: line2, text: "BRAVO" }] },
+          {
+            file: "bom.txt",
+            edits: [{ at: "in-place", anchor_from: line2, anchor_to: line2, text: "BRAVO" }],
+          },
           undefined,
           undefined,
           ctx,
@@ -265,7 +287,10 @@ describe("closed #38 — boundary duplicate removal", () => {
 
       await editTool.execute(
         "e1",
-        { file: "braces.ts", edits: [{ anchor_from: line1, anchor_to: line1, text: "X\nb" }] },
+        {
+          file: "braces.ts",
+          edits: [{ at: "in-place", anchor_from: line1, anchor_to: line1, text: "X\nb" }],
+        },
         undefined,
         undefined,
         ctx,

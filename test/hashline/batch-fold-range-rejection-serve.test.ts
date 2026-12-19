@@ -50,12 +50,16 @@ function tail() {
 }
 export const END = 0;
 `;
+function outlineSymbol(name: string, kind: OutlineSymbol["kind"], line: number): OutlineSymbol {
+  const level = { name, kind, startLine: line, endLine: line, exported: false };
+  return { name, kind, line, startLine: line, endLine: line, exported: false, chain: [level] };
+}
 const SYMBOLS: readonly OutlineSymbol[] = [
-  { name: "A", kind: "constant", line: 1 },
-  { name: "first", kind: "function", line: 2 },
-  { name: "render", kind: "function", line: 5 },
-  { name: "tail", kind: "function", line: 9 },
-  { name: "END", kind: "constant", line: 14 },
+  outlineSymbol("A", "constant", 1),
+  outlineSymbol("first", "function", 2),
+  outlineSymbol("render", "function", 5),
+  outlineSymbol("tail", "function", 9),
+  outlineSymbol("END", "constant", 14),
 ];
 const LINES = SAMPLE.split("\n");
 const GROWN = "const A = 1;\n// a\n// b\n// c\n// d";
@@ -95,8 +99,9 @@ describe("fold-range rejection inside a changed batch buffer (range-end relabel)
           {
             file: "sample.ts",
             edits: [
-              { anchor_from: at(1), anchor_to: at(1), text: GROWN },
+              { at: "in-place", anchor_from: at(1), anchor_to: at(1), text: GROWN },
               {
+                at: "in-place",
                 anchor_from: at(14),
                 anchor_to: at(14),
                 text_ref: { anchor_from: at(9), anchor_to: at(14), mode: "copy" },
@@ -125,7 +130,7 @@ describe("fold-range rejection inside a changed batch buffer (range-end relabel)
         "e2",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: at(1), anchor_to: at(1), text: "const A = 42;" }],
+          edits: [{ at: "in-place", anchor_from: at(1), anchor_to: at(1), text: "const A = 42;" }],
         },
         undefined,
         undefined,

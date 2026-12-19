@@ -99,7 +99,10 @@ describe("rejection payload live-mapping rule (ADR-0018 decision 4, spec D5)", (
       const betaRef = extractHash(text.split("\n").find((l) => l.includes("│beta"))!);
       const result = await editTool.execute(
         "e1",
-        { file: "sample.ts", edits: [{ anchor_from: betaRef, anchor_to: betaRef, text: "BETA" }] },
+        {
+          file: "sample.ts",
+          edits: [{ at: "in-place", anchor_from: betaRef, anchor_to: betaRef, text: "BETA" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -121,7 +124,10 @@ describe("rejection payload live-mapping rule (ADR-0018 decision 4, spec D5)", (
       try {
         await editTool.execute(
           "e1",
-          { file: "sample.ts", edits: [{ anchor_from: alphaRef, anchor_to: gammaRef, text: "X" }] },
+          {
+            file: "sample.ts",
+            edits: [{ at: "in-place", anchor_from: alphaRef, anchor_to: gammaRef, text: "X" }],
+          },
           undefined,
           undefined,
           ctx,
@@ -158,7 +164,7 @@ describe("rejection payload live-mapping rule (ADR-0018 decision 4, spec D5)", (
           "e1",
           {
             file: "sample.ts",
-            edits: [{ anchor_from: betaRef, anchor_to: betaRef, text: "BETA_NEW" }],
+            edits: [{ at: "in-place", anchor_from: betaRef, anchor_to: betaRef, text: "BETA_NEW" }],
           },
           undefined,
           undefined,
@@ -191,7 +197,9 @@ describe("rejection payload live-mapping rule (ADR-0018 decision 4, spec D5)", (
           "e1",
           {
             file: "sample.ts",
-            edits: [{ anchor_from: gammaRef, anchor_to: gammaRef, text: "GAMMA_NEW" }],
+            edits: [
+              { at: "in-place", anchor_from: gammaRef, anchor_to: gammaRef, text: "GAMMA_NEW" },
+            ],
           },
           undefined,
           undefined,
@@ -225,7 +233,10 @@ describe("rejection payload live-mapping rule (ADR-0018 decision 4, spec D5)", (
       try {
         await editTool.execute(
           "e1",
-          { file: "sample.ts", edits: [{ anchor_from: l3Ref, anchor_to: l7Ref, text: "X" }] },
+          {
+            file: "sample.ts",
+            edits: [{ at: "in-place", anchor_from: l3Ref, anchor_to: l7Ref, text: "X" }],
+          },
           undefined,
           undefined,
           ctx,
@@ -278,7 +289,10 @@ describe("rejection payload live-mapping rule (ADR-0018 decision 4, spec D5)", (
 
       const applied = await editTool.execute(
         "e1",
-        { file: "sample.ts", edits: [{ anchor_from: l3Ref, anchor_to: l7Ref, text: "X" }] },
+        {
+          file: "sample.ts",
+          edits: [{ at: "in-place", anchor_from: l3Ref, anchor_to: l7Ref, text: "X" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -306,7 +320,7 @@ describe("rejection payload live-mapping rule (ADR-0018 decision 4, spec D5)", (
           "e1",
           {
             file: "sample.ts",
-            edits: [{ anchor_from: hashes[3]!, anchor_to: hashes[4]!, text: "X" }],
+            edits: [{ at: "in-place", anchor_from: hashes[3]!, anchor_to: hashes[4]!, text: "X" }],
           },
           undefined,
           undefined,
@@ -361,8 +375,8 @@ describe("rejection payload live-mapping rule (ADR-0018 decision 4, spec D5)", (
           {
             file: "sample.ts",
             edits: [
-              { anchor_from: alphaRef, anchor_to: betaRef, text: "X" },
-              { anchor_from: betaRef, anchor_to: gammaRef, text: "Y" },
+              { at: "in-place", anchor_from: alphaRef, anchor_to: betaRef, text: "X" },
+              { at: "in-place", anchor_from: betaRef, anchor_to: gammaRef, text: "Y" },
             ],
           },
           undefined,
@@ -389,8 +403,8 @@ describe("rejection payload live-mapping rule (ADR-0018 decision 4, spec D5)", (
           {
             file: "sample.ts",
             edits: [
-              { anchor_from: alphaRef, anchor_to: alphaRef, text: "ALPHA" },
-              { anchor_from: betaRef, anchor_to: betaRef, text: "beta" },
+              { at: "in-place", anchor_from: alphaRef, anchor_to: alphaRef, text: "ALPHA" },
+              { at: "in-place", anchor_from: betaRef, anchor_to: betaRef, text: "beta" },
             ],
           },
           undefined,
@@ -497,7 +511,10 @@ describe("rejection payload live-mapping rule (ADR-0018 decision 4, spec D5)", (
       try {
         await editTool.execute(
           "e1",
-          { file: "sample.ts", edits: [{ anchor_from: alphaRef, anchor_to: betaRef, text: "X" }] },
+          {
+            file: "sample.ts",
+            edits: [{ at: "in-place", anchor_from: alphaRef, anchor_to: betaRef, text: "X" }],
+          },
           undefined,
           undefined,
           ctx,
@@ -527,7 +544,10 @@ describe("rejection payload live-mapping rule (ADR-0018 decision 4, spec D5)", (
       const retryTo = servedLines[1]!.split("│")[0]!;
       const retry = await editTool.execute(
         "e2",
-        { file: "sample.ts", edits: [{ anchor_from: retryFrom, anchor_to: retryTo, text: "X" }] },
+        {
+          file: "sample.ts",
+          edits: [{ at: "in-place", anchor_from: retryFrom, anchor_to: retryTo, text: "X" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -549,7 +569,10 @@ describe("rejection payload live-mapping rule (ADR-0018 decision 4, spec D5)", (
       try {
         await editTool.execute(
           "e1",
-          { file: "sample.ts", edits: [{ anchor_from: alphaRef, anchor_to: betaRef, text: "X" }] },
+          {
+            file: "sample.ts",
+            edits: [{ at: "in-place", anchor_from: alphaRef, anchor_to: betaRef, text: "X" }],
+          },
           undefined,
           undefined,
           ctx,
@@ -587,7 +610,10 @@ describe("rejection payload live-mapping rule (ADR-0018 decision 4, spec D5)", (
       try {
         await editTool.execute(
           "e1",
-          { file: "sample.ts", edits: [{ anchor_from: betaRef, anchor_to: gammaRef, text: "X" }] },
+          {
+            file: "sample.ts",
+            edits: [{ at: "in-place", anchor_from: betaRef, anchor_to: gammaRef, text: "X" }],
+          },
           undefined,
           undefined,
           ctx,
@@ -627,7 +653,10 @@ describe("rejection payload live-mapping rule (ADR-0018 decision 4, spec D5)", (
       try {
         await editTool.execute(
           "e1",
-          { file: "sample.ts", edits: [{ anchor_from: l9Ref, anchor_to: l10Ref, text: "X" }] },
+          {
+            file: "sample.ts",
+            edits: [{ at: "in-place", anchor_from: l9Ref, anchor_to: l10Ref, text: "X" }],
+          },
           undefined,
           undefined,
           ctx,
@@ -715,7 +744,10 @@ describe("rejection payload live-mapping rule (ADR-0018 decision 4, spec D5)", (
       const ht = await lineHashes("1\n2\n3\n", join(cwd, "target.txt"));
       await editTool.execute(
         "e1",
-        { file: "source.txt", edits: [{ anchor_from: hs[0]!, anchor_to: hs[0]!, text: "B" }] },
+        {
+          file: "source.txt",
+          edits: [{ at: "in-place", anchor_from: hs[0]!, anchor_to: hs[0]!, text: "B" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -728,6 +760,7 @@ describe("rejection payload live-mapping rule (ADR-0018 decision 4, spec D5)", (
             file: "target.txt",
             edits: [
               {
+                at: "in-place",
                 anchor_from: ht[0]!,
                 anchor_to: ht[0]!,
                 text_ref: {

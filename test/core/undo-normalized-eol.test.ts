@@ -85,7 +85,7 @@ async function serveAndEditLine(
   const result = await execute(
     admit({
       file,
-      edits: [{ anchor_from: anchors[index]!, anchor_to: anchors[index]!, text }],
+      edits: [{ at: "in-place", anchor_from: anchors[index]!, anchor_to: anchors[index]!, text }],
     }),
     cwd,
     { sessionKey: TEST_SESSION_ID },
@@ -287,6 +287,7 @@ describe("cut durability stays byte-exact on mixed members (ADR-0019 §5)", () =
       file: "target.txt",
       edits: [
         {
+          at: "in-place",
           anchor_from: ht[1]!,
           anchor_to: ht[1]!,
           text_ref: { anchor_from: hs[1]!, anchor_to: hs[1]!, file: "source.txt", mode: "cut" },
@@ -304,7 +305,10 @@ describe("cut durability stays byte-exact on mixed members (ADR-0019 §5)", () =
     await readTool.execute("r9", { file: "misc.txt" }, undefined, undefined, ctx);
     const hm = await lineHashes("m\nn\n", join(cwd, "misc.txt"));
     const result = await execute(
-      admit({ file: "misc.txt", edits: [{ anchor_from: hm[1]!, anchor_to: hm[1]!, text: "N" }] }),
+      admit({
+        file: "misc.txt",
+        edits: [{ at: "in-place", anchor_from: hm[1]!, anchor_to: hm[1]!, text: "N" }],
+      }),
       cwd,
       { sessionKey: TEST_SESSION_ID },
     );
@@ -391,6 +395,7 @@ describe("cut durability stays byte-exact on mixed members (ADR-0019 §5)", () =
           file: "target.txt",
           edits: [
             {
+              at: "in-place",
               anchor_from: ht[1]!,
               anchor_to: ht[1]!,
               text_ref: { anchor_from: hs[1]!, anchor_to: hs[1]!, file: "source.txt", mode: "cut" },

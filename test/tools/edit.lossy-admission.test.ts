@@ -54,7 +54,7 @@ describe("lossy-admission: non-round-tripping bytes are refused before any mutat
       const result = await execute(
         admit({
           file: "lossy.txt",
-          edits: [{ anchor_from: h[2]!, anchor_to: h[2]!, text: "BETA" }],
+          edits: [{ at: "in-place", anchor_from: h[2]!, anchor_to: h[2]!, text: "BETA" }],
         }),
         cwd,
         { sessionKey: TEST_SESSION_ID },
@@ -84,6 +84,7 @@ describe("lossy-admission: non-round-tripping bytes are refused before any mutat
           file: "target.txt",
           edits: [
             {
+              at: "in-place",
               anchor_from: ht[0]!,
               anchor_to: ht[0]!,
               text_ref: { anchor_from: hs[0]!, anchor_to: hs[1]!, file: "lossy.txt", mode: "cut" },
@@ -113,7 +114,7 @@ describe("lossy-admission: non-round-tripping bytes are refused before any mutat
       const result = await execute(
         admit({
           file: "rep.txt",
-          edits: [{ anchor_from: h[2]!, anchor_to: h[2]!, text: "Y" }],
+          edits: [{ at: "in-place", anchor_from: h[2]!, anchor_to: h[2]!, text: "Y" }],
         }),
         cwd,
         { sessionKey: TEST_SESSION_ID },
@@ -145,7 +146,7 @@ describe("lossy-admission: non-round-tripping bytes are refused before any mutat
       const result = await execute(
         admit({
           file: "bomrep.txt",
-          edits: [{ anchor_from: h[2]!, anchor_to: h[2]!, text: "BETA" }],
+          edits: [{ at: "in-place", anchor_from: h[2]!, anchor_to: h[2]!, text: "BETA" }],
         }),
         cwd,
         { sessionKey: TEST_SESSION_ID },

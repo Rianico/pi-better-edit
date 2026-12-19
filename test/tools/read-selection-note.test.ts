@@ -82,8 +82,8 @@ describe("selection-range note: exact window plus a header clause", () => {
       const result = await run(reader(), cwd, { file: path, windows: [{ offset: 7, limit: 1 }] });
 
       expect(rowsOf(result)).toEqual(["Alpha."]);
-      expect(headerOf(result)).toMatch(/^\[.* \(lines 7-7 of \d+ total; /);
-      expect(headerOf(result)).toContain('; in section "Language" (span 5-13))]');
+      expect(headerOf(result)).toMatch(/^\[.* \(L7 of \d+; /);
+      expect(headerOf(result)).toContain('; in section "Language" (L5-13))]');
       expect(logRows()).toEqual([]);
     });
   });
@@ -107,7 +107,7 @@ describe("selection-range note: exact window plus a header clause", () => {
       process.env.PI_BETTER_EDIT_READ_EXPANSION = "off";
       try {
         const result = await run(reader(), cwd, { file: path, windows: [{ offset: 7, limit: 1 }] });
-        expect(headerOf(result)).toContain('; in section "Language" (span 5-13))]');
+        expect(headerOf(result)).toContain('; in section "Language" (L5-13))]');
       } finally {
         delete process.env.PI_BETTER_EDIT_READ_EXPANSION;
       }
@@ -118,7 +118,7 @@ describe("selection-range note: exact window plus a header clause", () => {
     await withTempFile("note.txt", "one\ntwo\n\nthree\nfour\n", async ({ cwd, path }) => {
       const oneLine = await run(reader(), cwd, { file: path, windows: [{ offset: 1, limit: 1 }] });
       expect(rowsOf(oneLine)).toEqual(["one"]);
-      expect(headerOf(oneLine)).toContain("; in paragraph (span 1-2))]");
+      expect(headerOf(oneLine)).toContain("; in paragraph (L1-2))]");
 
       const wholeSpan = await run(reader(), cwd, {
         file: path,
@@ -138,8 +138,8 @@ describe("selection-range note: exact window plus a header clause", () => {
       });
 
       expect(getText(result)).not.toContain("│");
-      expect(headerOf(result)).toContain("(verbatim, lines 7-7 of ");
-      expect(headerOf(result)).toContain('; in section "Language" (span 5-13))]');
+      expect(headerOf(result)).toContain("(verbatim, L7 of ");
+      expect(headerOf(result)).toContain('; in section "Language" (L5-13))]');
       expect(
         getText(result)
           .split("\n")
@@ -221,11 +221,11 @@ describe("selection-range note: the pre-lookup gate reaches no provider", () => 
         ],
       });
       const text = getText(result);
-      expect(text.split("\n")[0]).toBe(`[${path} (5 lines total)]`);
+      expect(text.split("\n")[0]).toBe(`[${path} (5 lines)]`);
       expect(text.split("\n")[0]).not.toContain("; in ");
-      expect(text).toContain("[Lines 1-1 of 5 total; in function f (span 1-5)]");
-      expect(text).toContain("[Lines 4-4 of 5 total]\n");
-      expect(text.match(/; in function f \(span 1-5\)/g)).toHaveLength(1);
+      expect(text).toContain("[L1 · in function f (L1-5)]");
+      expect(text).toContain("[L4]\n");
+      expect(text.match(/· in function f \(L1-5\)/g)).toHaveLength(1);
       expect(logRows()).toEqual([]);
     });
   });
@@ -243,10 +243,10 @@ describe("selection-range note: one note per span on a multi-window page", () =>
       });
       const text = getText(result);
       expect(text).not.toContain("│");
-      const headers = text.split("\n").filter((line) => line.startsWith("[Lines "));
+      const headers = text.split("\n").filter((line) => line.startsWith("[L"));
       expect(headers).toEqual([
-        '[Lines 7-7 of 16 total; in section "Language" (span 5-13)]',
-        '[Lines 15-15 of 16 total; in section "Next" (span 14-16)]',
+        '[L7 · in section "Language" (L5-13)]',
+        '[L15 · in section "Next" (L14-16)]',
       ]);
     });
   });
@@ -261,11 +261,11 @@ describe("selection-range note: one note per span on a multi-window page", () =>
         ],
       });
       const text = getText(result);
-      expect(text.match(/; in section "Language" \(span 5-13\)/g)).toHaveLength(1);
-      const headers = text.split("\n").filter((line) => line.startsWith("[Lines "));
+      expect(text.match(/· in section "Language" \(L5-13\)/g)).toHaveLength(1);
+      const headers = text.split("\n").filter((line) => line.startsWith("[L"));
       expect(headers).toHaveLength(2);
-      expect(headers[0]).toContain('; in section "Language" (span 5-13');
-      expect(headers[1]).not.toContain("; in ");
+      expect(headers[0]).toContain('· in section "Language" (L5-13');
+      expect(headers[1]).not.toContain("· in ");
     });
   });
 
@@ -299,13 +299,13 @@ describe("selection-range note: one note per span on a multi-window page", () =>
       });
       const headers = getText(result)
         .split("\n")
-        .filter((line) => line.startsWith("[Lines "));
+        .filter((line) => line.startsWith("[L"));
       const rows = anchorRows(getText(result)).map((row) => row.slice(row.indexOf("│") + 1));
       expect(rows).toEqual(["a", "c", "d"]);
       expect(headers).toEqual([
-        "[Lines 1-1 of 5 total; in function first (span 1-2)]",
-        "[Lines 3-3 of 5 total]",
-        "[Lines 4-4 of 5 total; in function second (span 4-5)]",
+        "[L1 · in function first (L1-2)]",
+        "[L3]",
+        "[L4 · in function second (L4-5)]",
       ]);
     });
   });
@@ -393,7 +393,7 @@ describe("selection-range note: one bracket grammar", () => {
         windows: [{ offset: 2, limit: 1 }],
       });
       const header = headerOf(result);
-      expect(header).toContain("; in function runfast now (span 1-3))]");
+      expect(header).toContain("; in function runfast now (L1-3))]");
       expect(header.match(/\[/g)).toHaveLength(1);
       expect(header.match(/\]/g)).toHaveLength(1);
     });
@@ -426,7 +426,7 @@ describe("selection-range note: hardening", () => {
         file: path,
         windows: [{ offset: 2, limit: 1 }],
       });
-      expect(headerOf(result)).toContain("; in function runfast (span 1-3))]");
+      expect(headerOf(result)).toContain("; in function runfast (L1-3))]");
       expect(headerOf(result)).not.toContain("\u0001");
     });
   });
@@ -443,7 +443,7 @@ describe("selection-range note: hardening", () => {
         windows: [{ offset: 2, limit: 1 }],
       });
       const header = headerOf(result);
-      expect(header).toContain("; in function run fastnow (span 1-3))]");
+      expect(header).toContain("; in function run fastnow (L1-3))]");
       expect(header).not.toContain("\u0001");
       expect(header).not.toContain("\n");
     });

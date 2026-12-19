@@ -87,11 +87,10 @@ function assistantProse(text: string) {
   return { type: "message", message: { role: "assistant", content: [{ type: "text", text }] } };
 }
 
-/** The range a page header prints: a full file restates its total, a partial page names its lines. */
+/** The range a page header prints: a whole file its count, a partial window its compact L range. */
 function pageRange(start: number, end: number, total: number): string {
-  return start === 1 && end === total
-    ? `${total} lines total`
-    : `lines ${start}-${end} of ${total} total`;
+  if (start === 1 && end === total) return `${total} lines`;
+  return start === end ? `L${start} of ${total}` : `L${start}-${end} of ${total}`;
 }
 
 /** One served page: the chrome line a read prints, plus its anchored rows. */
@@ -149,7 +148,7 @@ async function writeSession(root: string, name: string, lines: unknown[]) {
  */
 function repeatedReads(extension: string, pairs: number, singles: number): unknown[] {
   const steps: ReadStep[] = [];
-  const span = `; in function body_${pairs}_${singles} (span 1-9)`;
+  const span = `; in function body_${pairs}_${singles} (L1-9)`;
   for (let index = 0; index < pairs; index++) {
     const file = `/repo/src/pair-${index}.${extension}`;
     const text = served(file, 1, 2, 9, span);
@@ -202,15 +201,15 @@ describe("selection-range note replay", () => {
         sessionLines("candidate-ts", [
           {
             file: "/repo/src/a.ts",
-            text: served("/repo/src/a.ts", 10, 11, 120, "; in function parse_args (span 5-30)"),
+            text: served("/repo/src/a.ts", 10, 11, 120, "; in function parse_args (L5-30)"),
           },
           {
             file: "/repo/src/a.ts",
-            text: served("/repo/src/a.ts", 10, 11, 120, "; in function parse_args (span 5-30)"),
+            text: served("/repo/src/a.ts", 10, 11, 120, "; in function parse_args (L5-30)"),
           },
           {
             file: "/repo/src/b.ts",
-            text: served("/repo/src/b.ts", 4, 5, 90, "; in class Engine (span 1-80)"),
+            text: served("/repo/src/b.ts", 4, 5, 90, "; in class Engine (L1-80)"),
           },
         ]),
       );
@@ -220,7 +219,7 @@ describe("selection-range note replay", () => {
         sessionLines("candidate-md", [
           {
             file: "/repo/README.md",
-            text: served("/repo/README.md", 5, 6, 60, '; in section "Install" (span 3-20)'),
+            text: served("/repo/README.md", 5, 6, 60, '; in section "Install" (L3-20)'),
           },
         ]),
       );
@@ -302,27 +301,27 @@ describe("selection-range note replay", () => {
         sessionLines("violations", [
           {
             file: "/repo/src/a.ts",
-            text: served("/repo/src/a.ts", 5, 6, 40, "; in function a (span 5-6)"),
+            text: served("/repo/src/a.ts", 5, 6, 40, "; in function a (L5-6)"),
           },
           {
             file: "/repo/src/b.ts",
-            text: served("/repo/src/b.ts", 5, 9, 40, "; in function b (span 6-7)"),
+            text: served("/repo/src/b.ts", 5, 9, 40, "; in function b (L6-7)"),
           },
           {
             file: "/repo/src/c.ts",
-            text: served("/repo/src/c.ts", 5, 9, 40, "; in function c (span 3-7)"),
+            text: served("/repo/src/c.ts", 5, 9, 40, "; in function c (L3-7)"),
           },
           {
             file: "/repo/src/e.ts",
-            text: served("/repo/src/e.ts", 5, 6, 40, "; starts in function e (span 1-30)"),
+            text: served("/repo/src/e.ts", 5, 6, 40, "; starts in function e (L1-30)"),
           },
           {
             file: "/repo/src/d.ts",
-            text: served("/repo/src/d.ts", 5, 6, 40, "; in function d (span 1-30)"),
+            text: served("/repo/src/d.ts", 5, 6, 40, "; in function d (L1-30)"),
           },
           {
             file: "/repo/src/f.ts",
-            text: served("/repo/src/f.ts", 10, 11, 40, "; starts in function f (span 5-10)"),
+            text: served("/repo/src/f.ts", 10, 11, 40, "; starts in function f (L5-10)"),
           },
         ]),
       );
@@ -359,11 +358,11 @@ describe("selection-range note replay", () => {
         sessionLines("straddle", [
           {
             file: "/repo/src/a.ts",
-            text: served("/repo/src/a.ts", 10, 11, 40, "; starts in function straddle (span 5-10)"),
+            text: served("/repo/src/a.ts", 10, 11, 40, "; starts in function straddle (L5-10)"),
           },
           {
             file: "/repo/src/b.ts",
-            text: served("/repo/src/b.ts", 5, 9, 40, "; in function legacy, lines 3-7"),
+            text: `[/repo/src/b.ts (lines 5-9 of 40 total; in function legacy, lines 3-7)]\n${anchorAt(0)}│line 5`,
           },
         ]),
       );
@@ -388,7 +387,7 @@ describe("selection-range note replay", () => {
         sessionLines("whole-file-shipped", [
           {
             file: "/repo/src/a.ts",
-            text: served("/repo/src/a.ts", 1, 40, 40, "; starts in function a (span 1-30)"),
+            text: served("/repo/src/a.ts", 1, 40, 40, "; starts in function a (L1-30)"),
           },
         ]),
       );
@@ -418,7 +417,7 @@ describe("selection-range note replay", () => {
         sessionLines("whole-file-legacy", [
           {
             file: "/repo/notes.txt",
-            text: served("/repo/notes.txt", 1, 40, 40, "; in paragraph, lines 1-7"),
+            text: `[/repo/notes.txt (40 lines total; in paragraph, lines 1-7)]\n${anchorAt(0)}│line 1`,
           },
         ]),
       );
@@ -446,7 +445,7 @@ describe("selection-range note replay", () => {
         sessionLines("window-shape", [
           {
             file: "/repo/src/a.ts",
-            text: served("/repo/src/a.ts", 5, 6, 40, "; in function a (span 5-6)"),
+            text: served("/repo/src/a.ts", 5, 6, 40, "; in function a (L5-6)"),
           },
         ]),
       );
@@ -472,7 +471,7 @@ describe("selection-range note replay", () => {
         sessionLines("message", [
           {
             file: "/repo/src/a.ts",
-            text: served("/repo/src/a.ts", 1, 40, 40, "; starts in function a (span 1-30)"),
+            text: served("/repo/src/a.ts", 1, 40, 40, "; starts in function a (L1-30)"),
           },
         ]),
       );
@@ -498,11 +497,11 @@ describe("selection-range note replay", () => {
         sessionLines("multi-window", [
           {
             file: "/repo/src/a.ts",
-            text: `[Lines 10-20 of 40 total; in function a (span 1-30)]\n${anchorAt(0)}│line 10`,
+            text: `[/repo/src/a.ts (40 lines)]\n[L10-20 · in function a (L1-30)]\n${anchorAt(0)}│line 10`,
           },
           {
             file: "/repo/src/b.ts",
-            text: `[Lines 21-40 of 40 total; starts in function b (span 5-35)]\n${anchorAt(0)}│line 21`,
+            text: `[/repo/src/b.ts (40 lines)]\n[L21-40 · starts in function b (L5-35)]\n${anchorAt(0)}│line 21`,
           },
         ]),
       );
@@ -513,6 +512,129 @@ describe("selection-range note replay", () => {
       const report = JSON.parse(result.stdout) as ReplayReport;
       expect(report.candidate.notes.fires).toBe(2);
       expect(report.candidate.notes.violationCount).toBe(0);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("fails a compact section note without or before a page total", async () => {
+    const root = await mkdtemp(join(tmpdir(), "selection-note-replay-section-no-total-"));
+    try {
+      await writeSession(
+        root,
+        "typescript.jsonl",
+        sessionLines("section-no-total", [
+          {
+            file: "/repo/src/a.ts",
+            text: `[L5-6 · in function a (L1-30)]\n${anchorAt(0)}│line 5`,
+          },
+          {
+            file: "/repo/src/b.ts",
+            text: `[L5-6 · in function a (L1-30)]\n[/repo/src/b.ts (40 lines)]\n${anchorAt(0)}│line 5`,
+          },
+        ]),
+      );
+
+      const result = runCli(["--candidate", root, "--limit-sessions", "10", "--json"]);
+
+      expect(result.status).toBe(1);
+      const report = JSON.parse(result.stdout) as ReplayReport;
+      expect(report.candidate.notes.violationCount).toBe(2);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("ignores fabricated section-shaped lines outside header positions", async () => {
+    const root = await mkdtemp(join(tmpdir(), "selection-note-replay-spoofed-section-"));
+    try {
+      await writeSession(
+        root,
+        "typescript.jsonl",
+        sessionLines("spoofed-section", [
+          {
+            file: "/repo/src/a.ts",
+            text: `[/repo/src/a.ts (40 lines)]\n${anchorAt(0)}│line 1\n[L5-6 · in function a (L1-30)]\n${anchorAt(1)}│line 2`,
+          },
+          {
+            file: "/repo/src/b.ts",
+            text: `[/repo/src/b.ts (40 lines)]\n\n[L5-6 · in function a (L1-30) [junk]]`,
+          },
+        ]),
+      );
+
+      const result = runCli(["--candidate", root, "--limit-sessions", "10", "--json"]);
+
+      expect(result.status).toBe(0);
+      const report = JSON.parse(result.stdout) as ReplayReport;
+      expect(report.candidate.notes.fires).toBe(0);
+      expect(report.candidate.notes.violationCount).toBe(0);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("accepts a legacy section header and span clause alongside compact headers", async () => {
+    const root = await mkdtemp(join(tmpdir(), "selection-note-replay-legacy-section-"));
+    try {
+      await writeSession(
+        root,
+        "typescript.jsonl",
+        sessionLines("legacy-section", [
+          {
+            file: "/repo/src/a.ts",
+            text: `[/repo/src/a.ts (40 lines)]\n[Lines 10-20 of 40 total; in function legacy (span 1-30)]\n${anchorAt(0)}│line 10`,
+          },
+          {
+            file: "/repo/src/b.ts",
+            text: served("/repo/src/b.ts", 5, 6, 40, "; in function compact (L1-30)"),
+          },
+        ]),
+      );
+
+      const result = runCli(["--candidate", root, "--limit-sessions", "10", "--json"]);
+
+      expect(result.status).toBe(0);
+      const report = JSON.parse(result.stdout) as ReplayReport;
+      expect(report.candidate.notes.fires).toBe(2);
+      expect(report.candidate.notes.violationCount).toBe(0);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("fails a clause whose line range is not a positive interval within the file", async () => {
+    const root = await mkdtemp(join(tmpdir(), "selection-note-replay-clause-range-"));
+    try {
+      await writeSession(
+        root,
+        "typescript.jsonl",
+        sessionLines("clause-range", [
+          {
+            file: "/repo/src/a.ts",
+            text: served("/repo/src/a.ts", 5, 6, 40, "; in function a (L0-30)"),
+          },
+          {
+            file: "/repo/src/b.ts",
+            text: served("/repo/src/b.ts", 5, 6, 40, "; in function b (L30-20)"),
+          },
+          {
+            file: "/repo/src/c.ts",
+            text: served("/repo/src/c.ts", 5, 6, 40, "; in function c (L1-99)"),
+          },
+        ]),
+      );
+
+      const result = runCli(["--candidate", root, "--limit-sessions", "10", "--json"]);
+
+      expect(result.status).toBe(1);
+      const report = JSON.parse(result.stdout) as ReplayReport;
+      expect(report.candidate.notes.violationCount).toBe(3);
+      expect(report.candidate.notes.violations.map((entry) => entry.file)).toEqual([
+        "/repo/src/a.ts",
+        "/repo/src/b.ts",
+        "/repo/src/c.ts",
+      ]);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

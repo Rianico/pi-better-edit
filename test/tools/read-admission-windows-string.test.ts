@@ -75,9 +75,23 @@ describe("read admission — JSON-stringified windows (#271)", () => {
           ctx,
         ),
       );
-      expect(text).toContain("(lines 2-3 of 12 total)");
+      expect(text).toContain("(L2-3 of 12)");
       expect(rowsOf(text)).toEqual(["line 2", "line 3"]);
     });
+  });
+});
+
+describe("read admission — mode and file schema hygiene (#432)", () => {
+  it("refuses a null mode with E_BAD_PAYLOAD instead of an internal invariant", () => {
+    expect(() => admitReadRequest({ file: "a.ts", mode: null })).toThrow(/\[E_BAD_PAYLOAD\]/);
+    expect(() => admitReadRequest({ file: "a.ts", mode: null })).toThrow(
+      'Read request field "mode" must be "served", "verbatim", or "outline".',
+    );
+  });
+
+  it("refuses an empty file at the read schema", () => {
+    expect(validator.Check({ file: "" })).toBe(false);
+    expect(validator.Check({ file: "a.ts" })).toBe(true);
   });
 });
 

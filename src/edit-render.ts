@@ -19,6 +19,20 @@ export function getPreviewInput(args: unknown): { file: string; edits: EditItem[
   return contractPreviewInput(args);
 }
 
+export type EditRenderArgs = {
+  file?: string;
+  edits?: readonly unknown[];
+};
+
+export function projectEditRenderArgs(args: unknown): EditRenderArgs | null {
+  if (typeof args !== "object" || args === null || Array.isArray(args)) return null;
+  const record = args as Record<string, unknown>;
+  const projected: EditRenderArgs = {};
+  if (typeof record.file === "string") projected.file = record.file;
+  if (Array.isArray(record.edits)) projected.edits = record.edits;
+  return projected;
+}
+
 export function colorLines(lines: string[], theme: FgT): string[] {
   return lines.map((line) => {
     if (line.startsWith("+") && !line.startsWith("+++")) {
@@ -47,7 +61,7 @@ export function fmtResult(diff: string, theme: FgT): string {
 }
 
 export function fmtCall(
-  args: { file: string; edits: EditItem[] } | null,
+  args: EditRenderArgs | null,
   state: RRState,
   expanded: boolean,
   theme: CallT,
@@ -57,7 +71,8 @@ export function fmtCall(
     typeof path === "string" && path.length > 0
       ? theme.fg("accent", path)
       : theme.fg("toolOutput", "...");
-  const arity = args && args.edits.length > 1 ? ` (${args.edits.length} edits)` : "";
+  const edits = args?.edits;
+  const arity = edits && edits.length > 1 ? ` (${edits.length} edits)` : "";
   let text = `${theme.fg("toolTitle", theme.bold("edit"))} ${pathDisplay}${arity}`;
 
   if (!state.preview) {

@@ -71,7 +71,7 @@ function req(edits: unknown[], file = "sample.txt"): unknown {
 describe("Edit wire contract — admission (finite key-set gate)", () => {
   it("refuses an item carrying an `op` field", () => {
     expectBadPayload(
-      req([{ anchor_from: "a1B", anchor_to: "c2D", text: "T", op: "replace" }]),
+      req([{ at: "in-place", anchor_from: "a1B", anchor_to: "c2D", text: "T", op: "replace" }]),
       'unsupported field(s) "op"',
     );
   });
@@ -80,6 +80,7 @@ describe("Edit wire contract — admission (finite key-set gate)", () => {
     expectBadPayload(
       req([
         {
+          at: "in-place",
           anchor_from: "a1B",
           anchor_to: "c2D",
           text: "T",
@@ -94,14 +95,14 @@ describe("Edit wire contract — admission (finite key-set gate)", () => {
 
   it("refuses an item with neither text nor text_ref", () => {
     expectBadPayload(
-      req([{ anchor_from: "a1B", anchor_to: "c2D" }]),
+      req([{ at: "in-place", anchor_from: "a1B", anchor_to: "c2D" }]),
       'carries no payload (neither "text" nor "text_ref" fields)',
     );
   });
 
   it("refuses an item with an unknown key", () => {
     expectBadPayload(
-      req([{ anchor_from: "a1B", anchor_to: "c2D", text: "T", foo: true }]),
+      req([{ at: "in-place", anchor_from: "a1B", anchor_to: "c2D", text: "T", foo: true }]),
       'unsupported field(s) "foo"',
     );
   });
@@ -115,19 +116,19 @@ describe("Edit wire contract — admission (finite key-set gate)", () => {
     expectBadPayload(
       {
         file_path: "sample.txt",
-        edits: [{ anchor_from: "a1B", anchor_to: "c2D", replace_with: "T" }],
+        edits: [{ at: "in-place", anchor_from: "a1B", anchor_to: "c2D", replace_with: "T" }],
       },
       'unsupported field(s) "file_path"',
     );
     expectBadPayload(
       {
         path: "sample.txt",
-        edits: [{ anchor_from: "a1B", anchor_to: "c2D", replace_with: "T" }],
+        edits: [{ at: "in-place", anchor_from: "a1B", anchor_to: "c2D", replace_with: "T" }],
       },
       'unsupported field(s) "path"',
     );
     expectBadPayload(
-      req([{ anchor_from: "a1B", anchor_to: "c2D", replace_with: "T" }]),
+      req([{ at: "in-place", anchor_from: "a1B", anchor_to: "c2D", replace_with: "T" }]),
       'unsupported field(s) "replace_with"',
     );
   });
@@ -149,13 +150,19 @@ describe("Edit wire contract — admission (finite key-set gate)", () => {
   it("requires text_ref.mode", () => {
     expectBadPayload(
       req([
-        { anchor_from: "a1B", anchor_to: "c2D", text_ref: { anchor_from: "x", anchor_to: "y" } },
+        {
+          at: "in-place",
+          anchor_from: "a1B",
+          anchor_to: "c2D",
+          text_ref: { anchor_from: "x", anchor_to: "y" },
+        },
       ]),
       '"text_ref" requires "mode"',
     );
     expectBadPayload(
       req([
         {
+          at: "in-place",
           anchor_from: "a1B",
           anchor_to: "c2D",
           text_ref: { anchor_from: "x", anchor_to: "y", mode: "move" },
@@ -178,6 +185,7 @@ describe("Edit wire contract — admission (finite key-set gate)", () => {
         file: "sample.txt",
         edits: [
           {
+            at: "in-place",
             anchor_from: ht[1]!,
             anchor_to: ht[1]!,
             text_ref: { anchor_from: hs[0]!, anchor_to: hs[1]!, file: "other.txt", mode: "cut" },
@@ -233,7 +241,7 @@ describe("Edit wire contract — behavior", () => {
       const { ctx, readTool } = setupIntegrationTest(cwd);
       const h = await lineHashes("a\nb\nc\n", join(cwd, "sample.txt"));
       await readTool.execute("r1", { file: "sample.txt" }, undefined, undefined, ctx);
-      const raw = req([{ anchor_from: h[1]!, anchor_to: h[1]!, text: "" }]);
+      const raw = req([{ at: "in-place", anchor_from: h[1]!, anchor_to: h[1]!, text: "" }]);
       const result = await execute(admit(raw), cwd, { sessionKey: TEST_SESSION_ID });
       expect(isMutationSuccess(result)).toBe(true);
       if (!isMutationSuccess(result)) return;
@@ -331,6 +339,7 @@ describe("Edit wire contract — behavior", () => {
         file: "target.txt",
         edits: [
           {
+            at: "in-place",
             anchor_from: t[1]!,
             anchor_to: t[1]!,
             text_ref: { anchor_from: s[0]!, anchor_to: s[1]!, file: "source.txt", mode: "copy" },
@@ -370,6 +379,7 @@ describe("Edit wire contract — behavior", () => {
         file: "target.txt",
         edits: [
           {
+            at: "in-place",
             anchor_from: t[1]!,
             anchor_to: t[1]!,
             text_ref: { anchor_from: s[0]!, anchor_to: s[1]!, file: "source.txt", mode: "copy" },
@@ -401,6 +411,7 @@ describe("Edit wire contract — behavior", () => {
         file: "target.txt",
         edits: [
           {
+            at: "in-place",
             anchor_from: t[1]!,
             anchor_to: t[1]!,
             text_ref: { anchor_from: s[0]!, anchor_to: s[1]!, file: "source.txt", mode: "copy" },
@@ -425,6 +436,7 @@ describe("Edit wire contract — behavior", () => {
       await readTool.execute("r1", { file: "sample.txt" }, undefined, undefined, ctx);
       const raw = req([
         {
+          at: "in-place",
           anchor_from: h[4]!,
           anchor_to: h[4]!,
           text_ref: { anchor_from: h[0]!, anchor_to: h[1]!, mode: "cut" },
@@ -445,7 +457,7 @@ describe("Edit wire contract — behavior", () => {
       const { ctx, readTool } = setupIntegrationTest(cwd);
       const h = await lineHashes("a\nb\nc\n", join(cwd, "sample.txt"));
       await readTool.execute("r1", { file: "sample.txt" }, undefined, undefined, ctx);
-      const raw = req([{ anchor_from: h[1]!, anchor_to: h[1]!, text: "B" }]);
+      const raw = req([{ at: "in-place", anchor_from: h[1]!, anchor_to: h[1]!, text: "B" }]);
       const result = await execute(admit(raw), cwd, { sessionKey: TEST_SESSION_ID });
       expect(isMutationSuccess(result)).toBe(true);
       if (!isMutationSuccess(result)) return;
@@ -459,7 +471,7 @@ describe("Edit wire contract — behavior", () => {
       const { ctx, readTool } = setupIntegrationTest(cwd);
       const h = await lineHashes("a\nb\nc\n", join(cwd, "sample.txt"));
       await readTool.execute("r1", { file: "sample.txt" }, undefined, undefined, ctx);
-      const raw = req([{ anchor_from: h[0]!, anchor_to: h[2]!, text: "X\nY" }]);
+      const raw = req([{ at: "in-place", anchor_from: h[0]!, anchor_to: h[2]!, text: "X\nY" }]);
       const result = await execute(admit(raw), cwd, { sessionKey: TEST_SESSION_ID });
       expect(isMutationSuccess(result)).toBe(true);
       if (!isMutationSuccess(result)) return;
@@ -489,6 +501,7 @@ async function runCopyPair(tc: CopyPairCase): Promise<{ viaFile: string; viaFore
     const raw = req(
       [
         {
+          at: "in-place",
           anchor_from: h[tc.targetLine - 1]!,
           anchor_to: h[tc.targetLine - 1]!,
           text_ref: { anchor_from: h[l1 - 1]!, anchor_to: h[l2 - 1]!, mode: "copy" },
@@ -519,6 +532,7 @@ async function runCopyPair(tc: CopyPairCase): Promise<{ viaFile: string; viaFore
       file: "target.txt",
       edits: [
         {
+          at: "in-place",
           anchor_from: h[tc.targetLine - 1]!,
           anchor_to: h[tc.targetLine - 1]!,
           text_ref: {
@@ -663,6 +677,7 @@ function foreignCutReq(tc: CopyPairCase, h: string[], s: string[]): unknown {
     file: "target.txt",
     edits: [
       {
+        at: "in-place",
         anchor_from: h[tc.targetLine - 1]!,
         anchor_to: h[tc.targetLine - 1]!,
         text_ref: {
@@ -689,6 +704,7 @@ describe("Edit wire contract — §11 byte fence: foreign cut mirrors the intra-
         const raw = req(
           [
             {
+              at: "in-place",
               anchor_from: h[tc.targetLine - 1]!,
               anchor_to: h[tc.targetLine - 1]!,
               text_ref: { anchor_from: h[l1 - 1]!, anchor_to: h[l2 - 1]!, mode: "copy" },
@@ -778,12 +794,28 @@ describe("Edit wire contract — admission names the field (§9.2, §9.3)", () =
     expectBadPayload(
       req([
         {
+          at: "in-place",
           anchor_from: "a1B",
           anchor_to: "c2D",
           text_ref: { anchor_from: "x", anchor_to: "y", file: "", mode: "copy" },
         },
       ]),
       '"file"',
+    );
+  });
+
+  it("refuses a whitespace-only text_ref.file at admission", () => {
+    expectBadPayload(
+      req([
+        {
+          at: "in-place",
+          anchor_from: "a1B",
+          anchor_to: "c2D",
+          text_ref: { anchor_from: "x", anchor_to: "y", file: "   ", mode: "copy" },
+        },
+      ]),
+      '"file"',
+      "whitespace-only",
     );
   });
 
@@ -800,6 +832,7 @@ describe("Edit wire contract — resolved-path aliasing of the same file (§9.4)
       await readTool.execute("r1", { file: "sample.txt" }, undefined, undefined, ctx);
       const raw = req([
         {
+          at: "in-place",
           anchor_from: h[4]!,
           anchor_to: h[4]!,
           text_ref: { anchor_from: h[0]!, anchor_to: h[1]!, file: "./sample.txt", mode: "cut" },
@@ -823,6 +856,7 @@ describe("Edit wire contract — resolved-path aliasing of the same file (§9.4)
       await readTool.execute("r1", { file: "sample.txt" }, undefined, undefined, ctx);
       const raw = req([
         {
+          at: "in-place",
           anchor_from: h[4]!,
           anchor_to: h[4]!,
           text_ref: { anchor_from: h[1]!, anchor_to: h[1]!, mode: "copy" },
@@ -839,6 +873,7 @@ describe("Edit wire contract — resolved-path aliasing of the same file (§9.4)
       await readTool.execute("r1", { file: "sample.txt" }, undefined, undefined, ctx);
       const raw = req([
         {
+          at: "in-place",
           anchor_from: h[4]!,
           anchor_to: h[4]!,
           text_ref: { anchor_from: h[1]!, anchor_to: h[1]!, file: "./sample.txt", mode: "copy" },
@@ -863,6 +898,7 @@ describe("Edit wire contract — resolved-path aliasing of the same file (§9.4)
       await readTool.execute("r1", { file: "sample.txt" }, undefined, undefined, ctx);
       const raw = req([
         {
+          at: "in-place",
           anchor_from: h[4]!,
           anchor_to: h[4]!,
           text_ref: {
@@ -892,7 +928,7 @@ describe("Edit wire contract — resolved-path aliasing of the same file (§9.4)
 describe("Edit wire contract — null reads as absent (ticket-67)", () => {
   it('admits { text: "T", text_ref: null } as a literal and normalizes to the text', () => {
     const admitted = admit(
-      req([{ anchor_from: "a1B", anchor_to: "c2D", text: "T", text_ref: null }]),
+      req([{ at: "in-place", anchor_from: "a1B", anchor_to: "c2D", text: "T", text_ref: null }]),
     );
     expect(admitted.edits).toHaveLength(1);
     expect(admitted.edits[0]).toMatchObject({
@@ -906,6 +942,7 @@ describe("Edit wire contract — null reads as absent (ticket-67)", () => {
     const admitted = admit(
       req([
         {
+          at: "in-place",
           anchor_from: "a1B",
           anchor_to: "c2D",
           text: null,
@@ -919,24 +956,32 @@ describe("Edit wire contract — null reads as absent (ticket-67)", () => {
 
   it('admits { text: "T", text_ref: undefined } as a literal', () => {
     const admitted = admit(
-      req([{ anchor_from: "a1B", anchor_to: "c2D", text: "T", text_ref: undefined }]),
+      req([
+        { at: "in-place", anchor_from: "a1B", anchor_to: "c2D", text: "T", text_ref: undefined },
+      ]),
     );
     expect(admitted.edits[0]!.payload).toMatchObject({ kind: "literal", text: "T" });
   });
 
-  it('admits { text: "T", at: null } with the default placement', () => {
-    const admitted = admit(req([{ anchor_from: "a1B", anchor_to: "c2D", text: "T", at: null }]));
-    expect(admitted.edits[0]).toMatchObject({
-      at: "in-place",
-      payload: { kind: "literal", text: "T" },
-    });
+  it('refuses an item omitting "at"', () => {
+    expectBadPayload(
+      req([{ anchor_from: "a1B", anchor_to: "c2D", text: "T" }]),
+      'missing required field(s) "at"',
+    );
+  });
+
+  it('refuses { text: "T", at: null } because "at" is required', () => {
+    expectBadPayload(
+      req([{ anchor_from: "a1B", anchor_to: "c2D", text: "T", at: null }]),
+      '"at" is required',
+    );
   });
 
   it("admits a root mode: null as absent with no mode key on the normalized request", () => {
     const admitted = admit({
       file: "sample.txt",
       mode: null,
-      edits: [{ anchor_from: "a1B", anchor_to: "c2D", text: "T" }],
+      edits: [{ at: "in-place", anchor_from: "a1B", anchor_to: "c2D", text: "T" }],
     });
     expect("mode" in admitted).toBe(false);
     expect(admitted.edits[0]!.payload).toMatchObject({ kind: "literal", text: "T" });
@@ -944,7 +989,7 @@ describe("Edit wire contract — null reads as absent (ticket-67)", () => {
 
   it("still refuses { text: null } alone as carrying no payload", () => {
     expectBadPayload(
-      req([{ anchor_from: "a1B", anchor_to: "c2D", text: null }]),
+      req([{ at: "in-place", anchor_from: "a1B", anchor_to: "c2D", text: null }]),
       'carries no payload (neither "text" nor "text_ref" fields)',
     );
   });
@@ -954,7 +999,9 @@ describe("Edit wire contract — null reads as absent (ticket-67)", () => {
       const { ctx, readTool } = setupIntegrationTest(cwd);
       const h = await lineHashes("a\nb\nc\n", join(cwd, "sample.txt"));
       await readTool.execute("r1", { file: "sample.txt" }, undefined, undefined, ctx);
-      const raw = req([{ anchor_from: h[1]!, anchor_to: h[1]!, text: "B", text_ref: null }]);
+      const raw = req([
+        { at: "in-place", anchor_from: h[1]!, anchor_to: h[1]!, text: "B", text_ref: null },
+      ]);
       const result = await execute(admit(raw), cwd, { sessionKey: TEST_SESSION_ID });
       expect(isMutationSuccess(result)).toBe(true);
       if (!isMutationSuccess(result)) return;
@@ -969,6 +1016,7 @@ describe("Edit wire contract — nested text_ref nulls (ticket-75)", () => {
     const admitted = admit(
       req([
         {
+          at: "in-place",
           anchor_from: "a1B",
           anchor_to: "c2D",
           text_ref: { anchor_from: "x", anchor_to: "y", mode: "copy", file: null },
@@ -986,6 +1034,7 @@ describe("Edit wire contract — nested text_ref nulls (ticket-75)", () => {
     const admitted = admit(
       req([
         {
+          at: "in-place",
           anchor_from: "a1B",
           anchor_to: "c2D",
           text_ref: { anchor_from: "x", anchor_to: "y", mode: "copy", file: undefined },
@@ -1001,6 +1050,7 @@ describe("Edit wire contract — nested text_ref nulls (ticket-75)", () => {
     expectBadPayload(
       req([
         {
+          at: "in-place",
           anchor_from: "a1B",
           anchor_to: "c2D",
           text_ref: { anchor_from: "x", anchor_to: "y", mode: null },
@@ -1014,6 +1064,7 @@ describe("Edit wire contract — nested text_ref nulls (ticket-75)", () => {
     expectBadPayload(
       req([
         {
+          at: "in-place",
           anchor_from: "a1B",
           anchor_to: "c2D",
           text_ref: { anchor_from: null, anchor_to: "y", mode: "copy" },
@@ -1027,6 +1078,7 @@ describe("Edit wire contract — nested text_ref nulls (ticket-75)", () => {
     expectBadPayload(
       req([
         {
+          at: "in-place",
           anchor_from: "a1B",
           anchor_to: "c2D",
           text_ref: { anchor_from: "x", anchor_to: "y", mode: "copy", file: 42 },
@@ -1055,6 +1107,35 @@ function schemaAllowsNull(schema: unknown): boolean {
   return Array.isArray(s.anyOf) && s.anyOf.some((variant) => schemaAllowsNull(variant));
 }
 
+describe("Edit wire contract — normalized span.file validation (#432)", () => {
+  function normalizedReference(includeFile: boolean): NormalizedEditRequest {
+    const text_ref = includeFile
+      ? { anchor_from: "x", anchor_to: "y", file: "other.txt", mode: "copy" }
+      : { anchor_from: "x", anchor_to: "y", mode: "copy" };
+    return normReq(
+      req([{ at: "in-place", anchor_from: "a1B", anchor_to: "c2D", text_ref }]),
+    ) as NormalizedEditRequest;
+  }
+
+  it("accepts a non-empty span.file and an absent span.file", () => {
+    expect(() => assertReq(normalizedReference(true))).not.toThrow();
+    expect(() => assertReq(normalizedReference(false))).not.toThrow();
+  });
+
+  it("rejects a malformed span.file in a normalized reference item", () => {
+    for (const file of ["", "   ", 42, null]) {
+      const normalized = normalizedReference(true);
+      const payload = normalized.edits[0]!.payload;
+      expect(payload.kind).toBe("reference");
+      if (payload.kind !== "reference") continue;
+      (payload.span as { file?: unknown }).file = file;
+      expect(() => assertReq(normalized), `span.file=${JSON.stringify(file)}`).toThrow(
+        /E_BAD_PAYLOAD/,
+      );
+    }
+  });
+});
+
 describe("Edit wire contract — served schema declares optional null (ADR-0036)", () => {
   type Node = { properties?: Record<string, Node>; items?: Node; anyOf?: Node[] };
   const root = editToolSchema as unknown as Node;
@@ -1066,7 +1147,6 @@ describe("Edit wire contract — served schema declares optional null (ADR-0036)
     const optional: Record<string, unknown> = {
       "edits[].text": itemProps.text,
       "edits[].text_ref": itemProps.text_ref,
-      "edits[].at": itemProps.at,
       mode: root.properties!.mode,
       dry_run: root.properties!.dry_run,
       "edits[].text_ref.file": refProps.file,
@@ -1082,6 +1162,7 @@ describe("Edit wire contract — served schema declares optional null (ADR-0036)
       edits: root.properties!.edits,
       "edits[].anchor_from": itemProps.anchor_from,
       "edits[].anchor_to": itemProps.anchor_to,
+      "edits[].at": itemProps.at,
       "edits[].text_ref.anchor_from": refProps.anchor_from,
       "edits[].text_ref.anchor_to": refProps.anchor_to,
       "edits[].text_ref.mode": refProps.mode,
@@ -1107,7 +1188,7 @@ describe("Edit wire contract — served schema declares optional null (ADR-0036)
  * always materializes a concrete boolean, so no downstream seam re-derives the default.
  */
 describe("Edit wire contract — dry_run root field (T1)", () => {
-  const literalItem = { anchor_from: "a1B", anchor_to: "c2D", text: "T" };
+  const literalItem = { at: "in-place", anchor_from: "a1B", anchor_to: "c2D", text: "T" };
 
   function withDryRun(dry_run: unknown, edits: unknown[] = [literalItem]): unknown {
     return { ...(req(edits) as Record<string, unknown>), dry_run };
@@ -1141,7 +1222,10 @@ describe("Edit wire contract — dry_run root field (T1)", () => {
     );
     expectBadPayload(
       {
-        ...(req([{ anchor_from: "a1B", anchor_to: "c2D" }]) as Record<string, unknown>),
+        ...(req([{ at: "in-place", anchor_from: "a1B", anchor_to: "c2D" }]) as Record<
+          string,
+          unknown
+        >),
         dry_run: true,
       },
       "carries no payload",

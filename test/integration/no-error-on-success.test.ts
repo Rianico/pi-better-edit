@@ -40,7 +40,7 @@ describe("no error on success uses the not-refused predicate (spec 6.3)", () => 
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
         },
         undefined,
         undefined,
@@ -62,7 +62,7 @@ describe("no error on success uses the not-refused predicate (spec 6.3)", () => 
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[2]!, anchor_to: hashes[1]!, text: "X" }],
+          edits: [{ at: "in-place", anchor_from: hashes[2]!, anchor_to: hashes[1]!, text: "X" }],
         },
         undefined,
         undefined,
@@ -84,7 +84,7 @@ describe("no error on success uses the not-refused predicate (spec 6.3)", () => 
       const hashes = await servedHashes(ctx, readTool, "sample.ts");
       const payload = {
         file: "sample.ts",
-        edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" }],
+        edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" }],
       };
       const first = await editTool.execute("e1", payload, undefined, undefined, ctx);
       const warnings = first.details.warnings as string[] | undefined;
@@ -113,7 +113,9 @@ describe("no error on success uses the not-refused predicate (spec 6.3)", () => 
         "e1",
         {
           file: "sample.txt",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "ZZZZ│alpha" }],
+          edits: [
+            { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "ZZZZ│alpha" },
+          ],
         },
         undefined,
         undefined,

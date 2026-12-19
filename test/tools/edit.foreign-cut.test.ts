@@ -82,6 +82,7 @@ async function cutSpan(cwd: string, span: [string, string], targetAnchor: string
       file: "target.txt",
       edits: [
         {
+          at: "in-place",
           anchor_from: targetAnchor,
           anchor_to: targetAnchor,
           text_ref: { anchor_from: span[0], anchor_to: span[1], file: "source.txt", mode: "cut" },
@@ -156,6 +157,7 @@ describe("foreign-source cut mutates both files as one transaction (ticket-04b Â
           file: "target.txt",
           edits: [
             {
+              at: "in-place",
               anchor_from: ht[0]!,
               anchor_to: ht[0]!,
               text_ref: {
@@ -166,6 +168,7 @@ describe("foreign-source cut mutates both files as one transaction (ticket-04b Â
               },
             },
             {
+              at: "in-place",
               anchor_from: ht[1]!,
               anchor_to: ht[1]!,
               text_ref: {
@@ -219,6 +222,7 @@ describe("foreign-source cut mutates both files as one transaction (ticket-04b Â
           file: "target.txt",
           edits: [
             {
+              at: "in-place",
               anchor_from: ht[1]!,
               anchor_to: ht[1]!,
               text_ref: {

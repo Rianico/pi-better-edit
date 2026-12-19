@@ -16,7 +16,7 @@ describe("details.metrics surface (Phase 2 C — host-only observability)", () =
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BETA" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BETA" }],
         },
         undefined,
         undefined,
@@ -37,7 +37,7 @@ describe("details.metrics surface (Phase 2 C — host-only observability)", () =
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "beta" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "beta" }],
         },
         undefined,
         undefined,
@@ -58,7 +58,7 @@ describe("details.metrics surface (Phase 2 C — host-only observability)", () =
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "TWO" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "TWO" }],
         },
         undefined,
         undefined,
@@ -78,7 +78,7 @@ describe("details.metrics surface (Phase 2 C — host-only observability)", () =
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "beta" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "beta" }],
         },
         undefined,
         undefined,

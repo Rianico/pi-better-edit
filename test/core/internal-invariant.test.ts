@@ -1,6 +1,4 @@
-import { describe, expect, it, beforeAll } from "vitest";
-import { readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { describe, expect, it } from "vitest";
 
 import { DomainError, ERROR_REGISTRY, withPayloadSubject } from "../../src/domain-errors.js";
 import { toCwd } from "../../src/paths.js";
@@ -8,13 +6,7 @@ import { readBytes, resolveTarget, writeAtomic } from "../../src/fs-write.js";
 import { canonicalAnchorPath } from "../../src/hashline/hash-identity.js";
 import { genDiff } from "../../src/edit-diff.js";
 import { computeDrift } from "../../src/drift.js";
-import { initHasher, lineHashes } from "../../src/hashline/hash-identity.js";
-import { execute, isMutationFailure } from "../../src/mutation-engine/index.js";
-import { withTempDir, setupIntegrationTest, TEST_SESSION_ID } from "../support/fixtures.js";
-
-beforeAll(async () => {
-  await initHasher();
-});
+import { assertReq, normReq, type NormalizedEditRequest } from "../../src/payload-contract.js";
 
 describe("E_INTERNAL_INVARIANT rendering (#93)", () => {
   it("declares no served options in the registry", () => {
@@ -81,43 +73,26 @@ describe("E_INTERNAL_INVARIANT guards (#93)", () => {
     ).toThrow(/\[E_INTERNAL_INVARIANT\]/);
   });
 
-  it("refuses a foreign text_ref whose span mode disagrees with the payload mode", async () => {
-    await withTempDir("spanref-foreign-disagree-", async (cwd) => {
-      await writeFile(join(cwd, "sample.txt"), "a\nb\nc\nd\ne\n", "utf-8");
-      await writeFile(join(cwd, "other.txt"), "x\ny\nz\n", "utf-8");
-      const { ctx, readTool } = setupIntegrationTest(cwd);
-      await readTool.execute("r1", { file: "sample.txt" }, undefined, undefined, ctx);
-      await readTool.execute("r2", { file: "other.txt" }, undefined, undefined, ctx);
-      const h = await lineHashes("a\nb\nc\nd\ne\n", join(cwd, "sample.txt"));
-      const s = await lineHashes("x\ny\nz\n", join(cwd, "other.txt"));
-      const result = await execute(
+  it("assertReq refuses a normalized foreign reference carrying a stray nested span.mode", () => {
+    const normalized = normReq({
+      file: "sample.txt",
+      edits: [
         {
-          file: "sample.txt",
-          edits: [
-            {
-              target: { anchor_from: h[0]!, anchor_to: h[0]! },
-              at: "in-place",
-              payload: {
-                kind: "reference",
-                span: {
-                  anchor_from: s[0]!,
-                  anchor_to: s[1]!,
-                  file: "other.txt",
-                  mode: "cut",
-                },
-                mode: "copy",
-              },
-            },
-          ],
+          anchor_from: "a1B",
+          anchor_to: "c2D",
+          at: "in-place",
+          text_ref: { anchor_from: "x", anchor_to: "y", file: "other.txt", mode: "copy" },
         },
-        cwd,
-        { sessionKey: TEST_SESSION_ID },
-      );
-      expect(isMutationFailure(result)).toBe(true);
-      if (!isMutationFailure(result)) return;
-      expect(result.code).toBe("E_INTERNAL_INVARIANT");
-      await expect(readFile(join(cwd, "sample.txt"), "utf-8")).resolves.toBe("a\nb\nc\nd\ne\n");
-      await expect(readFile(join(cwd, "other.txt"), "utf-8")).resolves.toBe("x\ny\nz\n");
-    });
+      ],
+    }) as NormalizedEditRequest;
+    const payload = normalized.edits[0]!.payload;
+    if (payload.kind !== "reference") throw new Error("expected a reference payload");
+    for (const nestedMode of ["copy", "cut"] as const) {
+      (payload.span as unknown as Record<string, unknown>).mode = nestedMode;
+      expect(
+        () => assertReq(normalized),
+        `span.mode ${nestedMode} must be unrepresentable and refused, not carried into the engine`,
+      ).toThrow(/E_BAD_PAYLOAD/);
+    }
   });
 });

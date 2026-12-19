@@ -29,7 +29,7 @@ type EditRange = { from: number; to: number };
 
 /**
  * Wire item (ticket-04): exactly one payload per item — `text` or `text_ref` — over the inclusive
- * anchor pair, with optional `at` placement. There is no `op` field and no verbs: the key set IS
+ * anchor pair, with required `at` placement. There is no `op` field and no verbs: the key set IS
  * the vocabulary; content comes from the copy of another served file, which the wire expresses as
  * `text_ref.file` (docs/.archive_adrs/0007-merged-edit-payload-hoisted-path.md).
  *
@@ -39,7 +39,7 @@ type EditRange = { from: number; to: number };
 export type EditItem = {
   anchor_from: string;
   anchor_to: string;
-  at?: "in-place" | "before" | "after";
+  at: "in-place" | "before" | "after";
   text?: string;
   text_ref?: SpanRef;
   range?: EditRange | null;
@@ -69,7 +69,7 @@ type AnchorSpan = { anchor_from: string; anchor_to: string };
 
 export type DesiredContent =
   | { kind: "literal"; text: string }
-  | { kind: "reference"; span: SpanRef; mode: "copy" | "cut" }
+  | { kind: "reference"; span: Omit<SpanRef, "mode">; mode: "copy" | "cut" }
   | { kind: "empty" };
 
 export type NormalizedEditItem = { target: AnchorSpan; at: Placement; payload: DesiredContent };
@@ -121,7 +121,7 @@ const editAtSchema = Type.Union(
   [Type.Literal("in-place"), Type.Literal("before"), Type.Literal("after")],
   {
     description:
-      'Placement of the payload relative to the resolved target span: "in-place" (default) rewrites the span, "before"/"after" insert at its boundary and require a single-line resolved target',
+      'Required placement of the payload relative to the resolved target span: "in-place" rewrites the span; "before"/"after" insert at its boundary and require a single-line resolved target',
   },
 );
 
@@ -132,6 +132,7 @@ const textRefSchema = Type.Object(
     file: Type.Optional(
       Type.Union([
         Type.String({
+          minLength: 1,
           description:
             'Served file to read the span from (defaults to this file). Supports "copy" and "cut".',
         }),
@@ -147,8 +148,7 @@ const textRefSchema = Type.Object(
 );
 
 export const editModeSchema = Type.Union([Type.Literal("general"), Type.Literal("literal")], {
-  description:
-    'How to treat bytes reproducing served rows: "general" refuses them, "literal" declares them as intended file content',
+  description: 'Optional edit mode: "general" or "literal"',
 });
 
 /**
@@ -160,7 +160,7 @@ export const editItemSchema = Type.Object(
     anchor_from: anchorFromSchema,
     anchor_to: anchorToSchema,
     // Ref: docs/.archive_adrs/0036-optional-wire-fields-declared-nullable.md
-    at: Type.Optional(Type.Union([editAtSchema, Type.Null()])),
+    at: editAtSchema,
     text: Type.Optional(
       Type.Union([
         Type.String({ description: 'Bare file content for the range; use "" to delete' }),
@@ -170,19 +170,22 @@ export const editItemSchema = Type.Object(
     text_ref: Type.Optional(Type.Union([textRefSchema, Type.Null()])),
     // Ref: docs/.archive_adrs/0036-optional-wire-fields-declared-nullable.md
     range: Type.Optional(
-      Type.Union([
-        Type.Object(
-          { from: Type.Integer({ minimum: 1 }), to: Type.Integer({ minimum: 1 }) },
-          { additionalProperties: false },
-        ),
-        Type.Null(),
-      ]),
+      Type.Union(
+        [
+          Type.Object(
+            { from: Type.Integer({ minimum: 1 }), to: Type.Integer({ minimum: 1 }) },
+            { additionalProperties: false },
+          ),
+          Type.Null(),
+        ],
+        { description: "Internal; omit." },
+      ),
     ),
   },
   {
     additionalProperties: false,
     description:
-      'Exactly one payload per item: supply "text" or "text_ref", never both (a null in an optional field reads as absent; every anchor and "text_ref.mode" are required).',
+      'Exactly one payload per item: supply "text" or "text_ref", never both (every anchor, "at", and "text_ref.mode" are required; a null in an optional field reads as absent).',
   },
 );
 
@@ -210,18 +213,19 @@ export const editToolSchema = Type.Object(
 );
 
 const ITEM_SHAPE =
-  "an item is exactly { anchor_from, anchor_to, text[, at] } or { anchor_from, anchor_to, text_ref[, at] }";
+  "an item is exactly { anchor_from, anchor_to, at, text } or { anchor_from, anchor_to, at, text_ref }";
 
 /**
  * Short shape verdict for refusal arms (T2).
  */
 const EDIT_SHAPE_LINE =
-  "Edit payload: { file, edits: [{ anchor_from, anchor_to, text | text_ref[, at] }], mode?, dry_run? }";
-export const EDIT_DESCRIPTION = `Edit line ranges in a text file via \`edit\`: \`{ "file": file, "edits": [{ "anchor_from": a, "anchor_to": b, "text": text }, ...] }\`. \`anchor_from\`/\`anchor_to\` are bare ${HASH_LEN}-char hashes from served \`HASH│content\` rows for this file. Payload is \`text\` (\`""\` deletes) or \`text_ref\` (\`{anchor_from, anchor_to, mode, file?}\`). \`at\`: \`"in-place"\` (default), \`"before"\`, \`"after"\`.`;
+  "Edit payload: { file, edits: [{ anchor_from, anchor_to, at, text | text_ref }], mode?, dry_run? }";
+export const EDIT_DESCRIPTION = `Edit line ranges in a text file via \`edit\`: \`{ "file": file, "edits": [{ "anchor_from": a, "anchor_to": b, "at": placement, "text": text }, ...] }\`. \`anchor_from\`/\`anchor_to\` are bare ${HASH_LEN}-char hashes from served \`HASH│content\` rows for this file. \`at\` is required: "in-place" rewrites the span; "before"/"after" insert at its boundary and need a single-line target. Payload is \`text\` (\`""\` deletes) or \`text_ref\` (\`{anchor_from, anchor_to, mode, file?}\`).`;
 export const EDIT_SNIPPET = `Edit a file via \`edit\` using bare ${HASH_LEN}-char anchors from served \`HASH│content\` rows.`;
 export const EDIT_GUIDELINES: string[] = [
   `edit: copy only the ${HASH_LEN}-char hash before \`│\` into \`anchor_from\`/\`anchor_to\`, and omit \`HASH│\` prefixes from \`text\`.`,
   "edit: post-edit diffs serve fresh anchors; chain follow-up edits from them without re-reading.",
+  "edit: use `dry_run: true` to preview complex or high-value edits without writing; skip it for standard edits (extra turn). Dry-run diffs grant no new anchors.",
 ];
 
 function quoted(keys: string[]): string {
@@ -271,13 +275,9 @@ function sanitizePath(value: unknown): string | null {
  * legacy key, an `op` field, both payloads or neither all refuse.
  */
 const ITEM_KEY_SETS: readonly (readonly string[])[] = [
-  ["anchor_from", "anchor_to", "text"],
   ["anchor_from", "anchor_to", "at", "text"],
-  ["anchor_from", "anchor_to", "text", "range"],
   ["anchor_from", "anchor_to", "at", "text", "range"],
-  ["anchor_from", "anchor_to", "text_ref"],
   ["anchor_from", "anchor_to", "at", "text_ref"],
-  ["anchor_from", "anchor_to", "text_ref", "range"],
   ["anchor_from", "anchor_to", "at", "text_ref", "range"],
 ];
 
@@ -303,7 +303,7 @@ function isAbsentValue(value: unknown): value is null | undefined {
  */
 function foldAbsentSlots(item: Record<string, unknown>): Record<string, unknown> {
   const folded: Record<string, unknown> = { ...item };
-  for (const key of ["text", "text_ref", "at", "range"] as const) {
+  for (const key of ["text", "text_ref", "range"] as const) {
     if (isAbsentValue(folded[key])) delete folded[key];
   }
   if (isRec(folded.text_ref)) {
@@ -330,7 +330,7 @@ function analyzeItem(value: unknown, index: number): string | undefined {
     }
     const payloadKeys = new Set(["anchor_from", "anchor_to", "at", "text", "text_ref", "range"]);
     const offending = [...keys].filter((key) => !payloadKeys.has(key));
-    const missing = ["anchor_from", "anchor_to"].filter((key) => !keys.has(key));
+    const missing = ["anchor_from", "anchor_to", "at"].filter((key) => !keys.has(key));
     const clauses: string[] = [];
     if (offending.length > 0) clauses.push(`unsupported field(s) ${quoted(offending)}`);
     if (missing.length > 0) clauses.push(`missing required field(s) ${quoted(missing)}`);
@@ -347,13 +347,14 @@ function analyzeItem(value: unknown, index: number): string | undefined {
   if (typeof anchor_from !== "string" || typeof anchor_to !== "string") {
     return `edit[${index}] "anchor_from"/"anchor_to" must be bare ${HASH_LEN}-char hash anchor strings copied from served output (before │): both anchors are required, so null is not a value here.`;
   }
-  if (!isAbsentValue(at)) {
-    if (at === "in_place") {
-      return `edit[${index}] "at" was "in_place" — the canonical spelling is "in-place": "at" must be "in-place", "before" or "after".`;
-    }
-    if (typeof at !== "string" || !(AT_SPELLINGS as readonly string[]).includes(at)) {
-      return `edit[${index}] "at" must be "in-place", "before" or "after" when present.`;
-    }
+  if (isAbsentValue(at)) {
+    return `edit[${index}] "at" is required: use "in-place", "before" or "after".`;
+  }
+  if (at === "in_place") {
+    return `edit[${index}] "at" was "in_place" — the canonical spelling is "in-place": "at" must be "in-place", "before" or "after".`;
+  }
+  if (typeof at !== "string" || !(AT_SPELLINGS as readonly string[]).includes(at)) {
+    return `edit[${index}] "at" must be "in-place", "before" or "after".`;
   }
   if (!isAbsentValue(range)) {
     if (!isRec(range)) {
@@ -405,8 +406,10 @@ function analyzeItem(value: unknown, index: number): string | undefined {
   if ("file" in text_ref && typeof refFile !== "string") {
     return `edit[${index}] "text_ref" "file" must be a string naming the served file to read from — omit "file" to reference this file.`;
   }
-  if (refFile === "") {
-    return `edit[${index}] "text_ref" "file" must name a served file to read from — an empty string is not a path (omit "file" to reference this file).`;
+  if (typeof refFile === "string" && refFile.trim().length === 0) {
+    return refFile === ""
+      ? `edit[${index}] "text_ref" "file" must name a served file to read from — an empty string is not a path (omit "file" to reference this file).`
+      : `edit[${index}] "text_ref" "file" must name a served file to read from — a whitespace-only string is not a path (omit "file" to reference this file).`;
   }
   if (typeof text_ref.anchor_from !== "string" || typeof text_ref.anchor_to !== "string") {
     return `edit[${index}] "text_ref" "anchor_from"/"anchor_to" must be bare ${HASH_LEN}-char hash anchor strings copied from the served output of the file they name: both anchors are required, so null is not a value here.`;
@@ -434,7 +437,7 @@ function analyzeRequest(input: unknown): Admission {
       ok: false,
       message:
         `Edit request has unsupported field(s) ${quoted(rootOffending)}; it is exactly ` +
-        `{ file, edits: [{ anchor_from, anchor_to, text | text_ref[, at] }, ...], mode?: "general" | "literal", dry_run?: boolean }.`,
+        `{ file, edits: [{ anchor_from, anchor_to, at, text | text_ref }, ...], mode?: "general" | "literal", dry_run?: boolean }.`,
     };
   }
   let mode: EditMode | undefined;
@@ -507,13 +510,16 @@ export function editRequestFrom(input: unknown): PreAdmissionRequest | undefined
 }
 
 function normalizedItemFrom(item: EditItem): NormalizedEditItem {
-  const at = item.at ?? "in-place";
-  const payload: DesiredContent =
-    item.text_ref !== undefined
-      ? { kind: "reference", span: item.text_ref, mode: item.text_ref.mode }
-      : item.text === ""
-        ? { kind: "empty" }
-        : { kind: "literal", text: item.text ?? "" };
+  const at = item.at;
+  let payload: DesiredContent;
+  if (item.text_ref !== undefined) {
+    const { mode, ...span } = item.text_ref;
+    payload = { kind: "reference", span, mode };
+  } else if (item.text === "") {
+    payload = { kind: "empty" };
+  } else {
+    payload = { kind: "literal", text: item.text ?? "" };
+  }
   return {
     target: { anchor_from: item.anchor_from, anchor_to: item.anchor_to },
     at,
@@ -592,8 +598,11 @@ function isNormalizedEditItem(value: unknown): value is NormalizedEditItem {
   if (payload.kind === "reference") {
     return (
       isRec(payload.span) &&
+      !("mode" in payload.span) &&
       typeof payload.span.anchor_from === "string" &&
       typeof payload.span.anchor_to === "string" &&
+      (payload.span.file === undefined ||
+        (typeof payload.span.file === "string" && payload.span.file.trim().length > 0)) &&
       (payload.mode === "copy" || payload.mode === "cut")
     );
   }

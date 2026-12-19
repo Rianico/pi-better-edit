@@ -65,7 +65,7 @@ describe("breadcrumb note", () => {
       enabled: true,
     });
     expect(note.clauses[0]).toContain("method first");
-    expect(note.clauses[0]).toContain("(span 10-20)");
+    expect(note.clauses[0]).toContain("(L10-20)");
   });
   it("trims from the outer end: a 4-deep chain renders 3 levels keeping the innermost", async () => {
     const provider = chainProvider([
@@ -115,7 +115,7 @@ describe("breadcrumb note", () => {
       enabled: true,
     });
     const clause = note.clauses[0] ?? "";
-    expect(clause).toContain("(span 10-20)");
+    expect(clause).toContain("(L10-20)");
     expect(clause).not.toContain(", lines ");
     expect(clause).toContain(" > ");
   });
@@ -135,7 +135,7 @@ describe("breadcrumb note", () => {
     const clause = note.clauses[0] ?? "";
     expect(clause).toContain("starts in");
     expect(clause).not.toContain("; in ");
-    expect(clause).toContain("(span 10-20)");
+    expect(clause).toContain("(L10-20)");
   });
 
   it("keeps the plain `in` when the window sits inside the innermost span", async () => {
@@ -170,7 +170,7 @@ describe("breadcrumb note", () => {
     const clause = note.clauses[0] ?? "";
     expect(clause).toContain("; in ");
     expect(clause).not.toContain("starts in");
-    expect(clause).toContain("(span 10-20)");
+    expect(clause).toContain("(L10-20)");
   });
 
   it("joins the levels with ASCII ` > ` and no code point above U+007F", async () => {
@@ -205,8 +205,20 @@ describe("breadcrumb note", () => {
       provider,
       enabled: true,
     });
-    expect(note.clauses[0]).toBe(
-      "; starts in namespace outer > class mid > method inner (span 14-15)",
-    );
+    expect(note.clauses[0]).toBe("; starts in namespace outer > class mid > method inner (L14-15)");
+  });
+
+  it("collapses a one-line innermost extent to a point", async () => {
+    const provider = chainProvider([
+      { start: 5, end: 5, kind: "function", name: "f", source: "ast" },
+    ]);
+    const note = await selectionRangeNote({
+      file: "app.ts",
+      windows: [{ offset: 5, limit: 2 }],
+      totalLines: 20,
+      provider,
+      enabled: true,
+    });
+    expect(note.clauses[0]).toBe("; starts in function f (L5)");
   });
 });

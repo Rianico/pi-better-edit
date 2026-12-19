@@ -1,5 +1,5 @@
 import { abortIf, splitLines } from "../utils.js";
-import { DomainError, formatWarning } from "../domain-errors.js";
+import { DomainError, buildInsertPlacementHint, formatWarning } from "../domain-errors.js";
 import { HASH_SEP, defaultHashIdentity } from "./hash-identity.js";
 import { type ResolvedRange } from "../served-session/serve-render.js";
 import type { SpanMode } from "../span-mode-config.js";
@@ -97,12 +97,36 @@ export interface ApplyVerificationContext {
   sessionKey?: string;
   lineTable?: LineTable;
   servedEvidence?: ServedAnchorEvidence;
+  /** Applied warnings are suppressed in preview/dry-run plans. */
+  isPreview?: boolean;
 }
 
 function assertNotEmpty(originalContent: string, result: string): void {
   if (originalContent.length > 0 && result.length === 0) {
     throw new DomainError("E_EMPTY_RANGE", {});
   }
+}
+
+function insertPlacementHint(resolved: RHEdit, fileLines: readonly string[]): string | undefined {
+  if (resolved.placement !== undefined && resolved.placement !== "in-place") return undefined;
+  const [start, end] = resolved.hash_bounds;
+  if (start.line !== end.line) return undefined;
+  if (resolved.content_lines[1] === undefined) return undefined;
+  const anchorLine = fileLines[start.line - 1];
+  if (anchorLine === undefined) return undefined;
+  if (resolved.content_lines[0] === anchorLine) {
+    return buildInsertPlacementHint({
+      placement: "after",
+      lineCount: resolved.content_lines.length - 1,
+    });
+  }
+  if (resolved.content_lines[resolved.content_lines.length - 1] === anchorLine) {
+    return buildInsertPlacementHint({
+      placement: "before",
+      lineCount: resolved.content_lines.length - 1,
+    });
+  }
+  return undefined;
 }
 
 /**
@@ -408,6 +432,14 @@ export function applyEdit(
       anchors,
     });
   }
+
+  const placementHint =
+    edit.suppressPlacementHint !== true &&
+    edit.source === undefined &&
+    verification?.isPreview !== true
+      ? insertPlacementHint(resolved, lineIndex.fileLines)
+      : undefined;
+  if (placementHint !== undefined) warnings.push(placementHint);
 
   if (
     (resolved.placement === "before" || resolved.placement === "after") &&

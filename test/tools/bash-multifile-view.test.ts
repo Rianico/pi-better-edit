@@ -135,9 +135,9 @@ describe("bash multi-file view fixtures (#183, ADR-0049 M7)", () => {
       const result = await bashResult(handlers.get("tool_result")!, command, ctx, observed);
       expect(result).toBeDefined();
       const text = result!.content[0]!.text;
-      expect(text).toContain("[Bash view: a.txt (2 lines total)]");
-      expect(text).toContain("[Bash view: b.txt (2 lines total)]");
-      expect(text.startsWith("[Bash view: a.txt (2 lines total)]")).toBe(true);
+      expect(text).toContain("[Bash view: a.txt (2 lines)]");
+      expect(text).toContain("[Bash view: b.txt (2 lines)]");
+      expect(text.startsWith("[Bash view: a.txt (2 lines)]")).toBe(true);
       const rows = rowsOf(text);
       expect(rows.map(rowContent)).toEqual(["a1", "a2", "b1", "b2"]);
 
@@ -146,7 +146,12 @@ describe("bash multi-file view fixtures (#183, ADR-0049 M7)", () => {
         {
           file: "a.txt",
           edits: [
-            { anchor_from: anchorFor(rows, "a2"), anchor_to: anchorFor(rows, "a2"), text: "A2" },
+            {
+              at: "in-place",
+              anchor_from: anchorFor(rows, "a2"),
+              anchor_to: anchorFor(rows, "a2"),
+              text: "A2",
+            },
           ],
         },
         undefined,
@@ -159,7 +164,12 @@ describe("bash multi-file view fixtures (#183, ADR-0049 M7)", () => {
         {
           file: "b.txt",
           edits: [
-            { anchor_from: anchorFor(rows, "b1"), anchor_to: anchorFor(rows, "b1"), text: "B1" },
+            {
+              at: "in-place",
+              anchor_from: anchorFor(rows, "b1"),
+              anchor_to: anchorFor(rows, "b1"),
+              text: "B1",
+            },
           ],
         },
         undefined,
@@ -184,14 +194,17 @@ describe("bash multi-file view fixtures (#183, ADR-0049 M7)", () => {
       const result = await bashResult(handlers.get("tool_result")!, command, ctx, observed);
       expect(result).toBeDefined();
       const text = result!.content[0]!.text;
-      expect(text).toContain("[Bash view: empty.txt (0 lines total)]");
+      expect(text).toContain("[Bash view: empty.txt (0 lines)]");
       const rows = rowsOf(text);
       expect(rows.map(rowContent)).toEqual(["a1", "b1"]);
 
       await expect(
         editTool.execute(
           "e0",
-          { file: "empty.txt", edits: [{ anchor_from: "zzzz", anchor_to: "zzzz", text: "x" }] },
+          {
+            file: "empty.txt",
+            edits: [{ at: "in-place", anchor_from: "zzzz", anchor_to: "zzzz", text: "x" }],
+          },
           undefined,
           undefined,
           ctx,
@@ -235,7 +248,12 @@ describe("bash multi-file view fixtures (#183, ADR-0049 M7)", () => {
         {
           file: "b.txt",
           edits: [
-            { anchor_from: anchorFor(rows, "b2"), anchor_to: anchorFor(rows, "b2"), text: "B2" },
+            {
+              at: "in-place",
+              anchor_from: anchorFor(rows, "b2"),
+              anchor_to: anchorFor(rows, "b2"),
+              text: "B2",
+            },
           ],
         },
         undefined,
@@ -279,7 +297,12 @@ describe("bash multi-file view fixtures (#183, ADR-0049 M7)", () => {
         {
           file: "b.txt",
           edits: [
-            { anchor_from: anchorFor(rows, "b1"), anchor_to: anchorFor(rows, "b1"), text: "B1" },
+            {
+              at: "in-place",
+              anchor_from: anchorFor(rows, "b1"),
+              anchor_to: anchorFor(rows, "b1"),
+              text: "B1",
+            },
           ],
         },
         undefined,
@@ -303,8 +326,8 @@ describe("bash multi-file view fixtures (#183, ADR-0049 M7)", () => {
       const result = await bashResult(handlers.get("tool_result")!, command, ctx, observed);
       expect(result).toBeDefined();
       const text = result!.content[0]!.text;
-      expect(text).toContain("[Bash view: a.txt (lines 2-2 of 2 total)]");
-      expect(text).toContain("[Bash view: b.txt (2 lines total)]");
+      expect(text).toContain("[Bash view: a.txt (L2 of 2)]");
+      expect(text).toContain("[Bash view: b.txt (2 lines)]");
       const rows = rowsOf(text);
       expect(rows.map(rowContent)).toEqual(["a2", "b1", "b2"]);
 
@@ -314,7 +337,9 @@ describe("bash multi-file view fixtures (#183, ADR-0049 M7)", () => {
           "e0",
           {
             file: "a.txt",
-            edits: [{ anchor_from: aHashes[0]!, anchor_to: aHashes[0]!, text: "A1" }],
+            edits: [
+              { at: "in-place", anchor_from: aHashes[0]!, anchor_to: aHashes[0]!, text: "A1" },
+            ],
           },
           undefined,
           undefined,
@@ -326,7 +351,12 @@ describe("bash multi-file view fixtures (#183, ADR-0049 M7)", () => {
         {
           file: "a.txt",
           edits: [
-            { anchor_from: anchorFor(rows, "a2"), anchor_to: anchorFor(rows, "a2"), text: "A2" },
+            {
+              at: "in-place",
+              anchor_from: anchorFor(rows, "a2"),
+              anchor_to: anchorFor(rows, "a2"),
+              text: "A2",
+            },
           ],
         },
         undefined,
@@ -349,8 +379,8 @@ describe("bash multi-file view fixtures (#183, ADR-0049 M7)", () => {
       const result = await bashResult(handlers.get("tool_result")!, command, ctx, observed);
       expect(result).toBeDefined();
       const text = result!.content[0]!.text;
-      expect(text).toContain("[Bash view: a.txt (2 lines total)]");
-      expect(text).toContain("[Bash view: b.txt (0 lines total)]");
+      expect(text).toContain("[Bash view: a.txt (2 lines)]");
+      expect(text).toContain("[Bash view: b.txt (0 lines)]");
       expect(rowsOf(text).map(rowContent)).toEqual(["a1", "a2"]);
     });
   });
@@ -389,7 +419,7 @@ describe("bash multi-file view fixtures (#183, ADR-0049 M7)", () => {
           "e0",
           {
             file: "a.txt",
-            edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "A1" }],
+            edits: [{ at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "A1" }],
           },
           undefined,
           undefined,
@@ -539,7 +569,7 @@ describe("bash multi-file view fixtures (#183, ADR-0049 M7)", () => {
           "e0",
           {
             file: "a.txt",
-            edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "A1" }],
+            edits: [{ at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "A1" }],
           },
           undefined,
           undefined,

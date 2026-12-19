@@ -62,7 +62,10 @@ describe("served-state truncation survives an external shrink (issue #27)", () =
       await expect(
         editTool.execute(
           "e1",
-          { file: "sample.ts", edits: [{ anchor_from: aRef, anchor_to: fRef, text: "F2" }] },
+          {
+            file: "sample.ts",
+            edits: [{ at: "in-place", anchor_from: aRef, anchor_to: fRef, text: "F2" }],
+          },
           undefined,
           undefined,
           ctx,

@@ -63,7 +63,10 @@ describe("diff rows serve chained edits", () => {
 
       const editResult = await editTool.execute(
         "e1",
-        { file: "sample.ts", edits: [{ anchor_from: l2Ref, anchor_to: l2Ref, text: "X" }] },
+        {
+          file: "sample.ts",
+          edits: [{ at: "in-place", anchor_from: l2Ref, anchor_to: l2Ref, text: "X" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -90,7 +93,10 @@ describe("diff rows serve chained edits", () => {
 
       const chained = await editTool.execute(
         "e2",
-        { file: "sample.ts", edits: [{ anchor_from: l1Ref, anchor_to: xRef, text: "A\nB" }] },
+        {
+          file: "sample.ts",
+          edits: [{ at: "in-place", anchor_from: l1Ref, anchor_to: xRef, text: "A\nB" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -119,7 +125,10 @@ describe("diff rows serve chained edits", () => {
 
       const editResult = await editTool.execute(
         "e1",
-        { file: "sample.ts", edits: [{ anchor_from: l2Ref, anchor_to: l2Ref, text: "X" }] },
+        {
+          file: "sample.ts",
+          edits: [{ at: "in-place", anchor_from: l2Ref, anchor_to: l2Ref, text: "X" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -133,7 +142,10 @@ describe("diff rows serve chained edits", () => {
 
       const chained = await editTool.execute(
         "e2",
-        { file: "sample.ts", edits: [{ anchor_from: l1Ref, anchor_to: xRef, text: "A\nB" }] },
+        {
+          file: "sample.ts",
+          edits: [{ at: "in-place", anchor_from: l1Ref, anchor_to: xRef, text: "A\nB" }],
+        },
         undefined,
         undefined,
         ctx,

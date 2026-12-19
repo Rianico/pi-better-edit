@@ -45,12 +45,16 @@ function tail() {
 }
 export const END = 0;
 `;
+function outlineSymbol(name: string, kind: OutlineSymbol["kind"], line: number): OutlineSymbol {
+  const level = { name, kind, startLine: line, endLine: line, exported: false };
+  return { name, kind, line, startLine: line, endLine: line, exported: false, chain: [level] };
+}
 const SYMBOLS: readonly OutlineSymbol[] = [
-  { name: "A", kind: "constant", line: 1 },
-  { name: "first", kind: "function", line: 2 },
-  { name: "render", kind: "function", line: 5 },
-  { name: "tail", kind: "function", line: 9 },
-  { name: "END", kind: "constant", line: 14 },
+  outlineSymbol("A", "constant", 1),
+  outlineSymbol("first", "function", 2),
+  outlineSymbol("render", "function", 5),
+  outlineSymbol("tail", "function", 9),
+  outlineSymbol("END", "constant", 14),
 ];
 const LINES = SAMPLE.split("\n");
 const GROWN = "const A = 1;\n// a\n// b\n// c\n// d";
@@ -99,7 +103,7 @@ describe("outline fold after an explicit served read (batch coordinates)", () =>
     await withTempFile("sample.ts", SAMPLE, async ({ cwd, path }) => {
       const { read, edit, at } = setup(cwd);
       await read({ mode: "outline" });
-      const deleteRender = { anchor_from: at(5), anchor_to: at(9), text: LINES[8] };
+      const deleteRender = { at: "in-place", anchor_from: at(5), anchor_to: at(9), text: LINES[8] };
       const refused = await rejection(edit([deleteRender]));
       expect(refused.code).toBe("E_STALE_RANGE");
       expect(refused.message).toContain("is hidden by an outline fold");
@@ -115,8 +119,8 @@ describe("outline fold after an explicit served read (batch coordinates)", () =>
       await read({ mode: "outline" });
       await read({ windows: [{ offset: 5, limit: 4 }] });
       const result = await edit([
-        { anchor_from: at(1), anchor_to: at(1), text: GROWN },
-        { anchor_from: at(5), anchor_to: at(8), text: "" },
+        { at: "in-place", anchor_from: at(1), anchor_to: at(1), text: GROWN },
+        { at: "in-place", anchor_from: at(5), anchor_to: at(8), text: "" },
       ]);
       expect(getText(result)).toContain("2 of 2 edit(s) applied");
       expect(await readFile(path, "utf8")).toBe(WITHOUT_RENDER.replace(LINES[0]!, GROWN));
@@ -130,9 +134,9 @@ describe("outline fold after an explicit served read (batch coordinates)", () =>
       await read({ windows: [{ offset: 5, limit: 4 }] });
       const refused = await rejection(
         edit([
-          { anchor_from: at(1), anchor_to: at(1), text: GROWN },
-          { anchor_from: at(5), anchor_to: at(8), text: "" },
-          { anchor_from: at(9), anchor_to: at(14), text: "export const END = 0;" },
+          { at: "in-place", anchor_from: at(1), anchor_to: at(1), text: GROWN },
+          { at: "in-place", anchor_from: at(5), anchor_to: at(8), text: "" },
+          { at: "in-place", anchor_from: at(9), anchor_to: at(14), text: "export const END = 0;" },
         ]),
       );
       expect(refused.code).toBe("E_STALE_RANGE");
@@ -140,7 +144,9 @@ describe("outline fold after an explicit served read (batch coordinates)", () =>
       expect(refused.message).toContain("is hidden by an outline fold");
       expect(refused.message).toContain("nothing was written");
       expect(await readFile(path, "utf8")).toBe(SAMPLE);
-      const result = await edit([{ anchor_from: at(5), anchor_to: at(8), text: "" }]);
+      const result = await edit([
+        { at: "in-place", anchor_from: at(5), anchor_to: at(8), text: "" },
+      ]);
       expect(getText(result)).toContain("Successfully edited");
       expect(await readFile(path, "utf8")).toBe(WITHOUT_RENDER);
     });
@@ -148,6 +154,7 @@ describe("outline fold after an explicit served read (batch coordinates)", () =>
 
   it("keeps refusing a genuinely unserved folded interior, standalone and after a shift", async () => {
     const replaceTail = (at: (n: number) => string) => ({
+      at: "in-place",
       anchor_from: at(9),
       anchor_to: at(14),
       text: "export const END = 0;",
@@ -166,7 +173,10 @@ describe("outline fold after an explicit served read (batch coordinates)", () =>
       await read({ mode: "outline" });
       await read({ windows: [{ offset: 5, limit: 4 }] });
       const refused = await rejection(
-        edit([{ anchor_from: at(1), anchor_to: at(1), text: GROWN }, replaceTail(at)]),
+        edit([
+          { at: "in-place", anchor_from: at(1), anchor_to: at(1), text: GROWN },
+          replaceTail(at),
+        ]),
       );
       expect(refused.code).toBe("E_STALE_RANGE");
       expect(refused.message).toContain("line 10-13");

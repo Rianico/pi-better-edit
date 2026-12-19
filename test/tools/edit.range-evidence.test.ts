@@ -62,39 +62,47 @@ describe("edit range evidence — per-item range resolution", () => {
   it("reports the served line span for two anchors in one snapshot", () => {
     seed("aA1x", 2);
     seed("bB2y", 5);
-    expect(ranges([{ anchor_from: "aA1x", anchor_to: "bB2y", text: "X" }])).toEqual([
-      { from: 2, to: 5 },
-    ]);
+    expect(ranges([{ at: "in-place", anchor_from: "aA1x", anchor_to: "bB2y", text: "X" }])).toEqual(
+      [{ from: 2, to: 5 }],
+    );
   });
 
   it("heals reversed anchors into min/max", () => {
     seed("aA1x", 5);
     seed("bB2y", 2);
-    expect(ranges([{ anchor_from: "aA1x", anchor_to: "bB2y", text: "X" }])).toEqual([
-      { from: 2, to: 5 },
-    ]);
+    expect(ranges([{ at: "in-place", anchor_from: "aA1x", anchor_to: "bB2y", text: "X" }])).toEqual(
+      [{ from: 2, to: 5 }],
+    );
   });
 
   it("sends null for a map miss", () => {
     seed("aA1x", 2);
-    expect(ranges([{ anchor_from: "aA1x", anchor_to: "bB2y", text: "X" }])).toEqual([null]);
+    expect(ranges([{ at: "in-place", anchor_from: "aA1x", anchor_to: "bB2y", text: "X" }])).toEqual(
+      [null],
+    );
   });
 
   it("sends null when neither anchor has a map entry", () => {
-    expect(ranges([{ anchor_from: "zZ9z", anchor_to: "yY8y", text: "X" }])).toEqual([null]);
+    expect(ranges([{ at: "in-place", anchor_from: "zZ9z", anchor_to: "yY8y", text: "X" }])).toEqual(
+      [null],
+    );
   });
 
   it("sends null for anchors from different snapshots", () => {
     seed("aA1x", 2, "snap-a");
     seed("bB2y", 5, "snap-b");
-    expect(ranges([{ anchor_from: "aA1x", anchor_to: "bB2y", text: "X" }])).toEqual([null]);
+    expect(ranges([{ at: "in-place", anchor_from: "aA1x", anchor_to: "bB2y", text: "X" }])).toEqual(
+      [null],
+    );
   });
 
   it("sends null for every item on a dry run", () => {
     seed("aA1x", 2);
     seed("bB2y", 5);
     expect(
-      ranges([{ anchor_from: "aA1x", anchor_to: "bB2y", text: "X" }], { dry_run: true }),
+      ranges([{ at: "in-place", anchor_from: "aA1x", anchor_to: "bB2y", text: "X" }], {
+        dry_run: true,
+      }),
     ).toEqual([null]);
   });
 
@@ -157,7 +165,15 @@ describe("edit range evidence — per-item range resolution", () => {
     seed("aA1x", 2);
     seed("bB2y", 5);
     expect(
-      ranges([{ anchor_from: "aA1x", anchor_to: "bB2y", text: "X", range: { from: 90, to: 99 } }]),
+      ranges([
+        {
+          at: "in-place",
+          anchor_from: "aA1x",
+          anchor_to: "bB2y",
+          text: "X",
+          range: { from: 90, to: 99 },
+        },
+      ]),
     ).toEqual([{ from: 2, to: 5 }]);
   });
 
@@ -196,7 +212,15 @@ describe("edit range evidence — admission, preview and render", () => {
   it("admits a range and drops it from the normalized engine shape", () => {
     const args = {
       file: TARGET,
-      edits: [{ anchor_from: "aA1x", anchor_to: "bB2y", text: "X", range: { from: 1, to: 2 } }],
+      edits: [
+        {
+          at: "in-place",
+          anchor_from: "aA1x",
+          anchor_to: "bB2y",
+          text: "X",
+          range: { from: 1, to: 2 },
+        },
+      ],
     };
     const prepared = prepareEditArguments(args) as {
       edits: Array<{ range?: unknown }>;
@@ -211,13 +235,13 @@ describe("edit range evidence — admission, preview and render", () => {
   it("folds a null range like an absent slot", () => {
     const prepared = prepareEditArguments({
       file: TARGET,
-      edits: [{ anchor_from: "aA1x", anchor_to: "bB2y", text: "X", range: null }],
+      edits: [{ at: "in-place", anchor_from: "aA1x", anchor_to: "bB2y", text: "X", range: null }],
     }) as { edits: Array<Record<string, unknown>> };
     expect(prepared.edits[0]).not.toHaveProperty("range");
   });
 
   it("refuses a malformed range at admission", () => {
-    const base = { anchor_from: "aA1x", anchor_to: "bB2y", text: "X" };
+    const base = { at: "in-place", anchor_from: "aA1x", anchor_to: "bB2y", text: "X" };
     expect(() =>
       prepareEditArguments({ file: TARGET, edits: [{ ...base, range: { from: 0, to: 1 } }] }),
     ).toThrow(/range/);
@@ -235,7 +259,15 @@ describe("edit range evidence — admission, preview and render", () => {
   it("strips range before admission for a direct caller", () => {
     const raw = {
       file: TARGET,
-      edits: [{ anchor_from: "aA1x", anchor_to: "bB2y", text: "X", range: { from: 1, to: 2 } }],
+      edits: [
+        {
+          at: "in-place",
+          anchor_from: "aA1x",
+          anchor_to: "bB2y",
+          text: "X",
+          range: { from: 1, to: 2 },
+        },
+      ],
     };
     const stripped = stripEditRanges(raw) as { edits: Array<Record<string, unknown>> };
     expect(stripped.edits[0]).not.toHaveProperty("range");
@@ -245,7 +277,15 @@ describe("edit range evidence — admission, preview and render", () => {
     const tool = buildToolDef();
     const args = {
       file: TARGET,
-      edits: [{ anchor_from: "aA1x", anchor_to: "bB2y", text: "X", range: { from: 1, to: 2 } }],
+      edits: [
+        {
+          at: "in-place",
+          anchor_from: "aA1x",
+          anchor_to: "bB2y",
+          text: "X",
+          range: { from: 1, to: 2 },
+        },
+      ],
     };
     expect(() =>
       tool.renderCall!(
@@ -273,6 +313,7 @@ describe("edit range evidence — admission, preview and render", () => {
           file: "a.ts",
           edits: [
             {
+              at: "in-place",
               anchor_from: hashes[0]!,
               anchor_to: hashes[0]!,
               text: "AAA",
@@ -296,7 +337,7 @@ describe("edit range evidence — execution boundary", () => {
       const hashes = await lineHashes("aaa\nbbb\n", join(cwd, "a.ts"));
       const normalized = normReq({
         file: "a.ts",
-        edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "AAA" }],
+        edits: [{ at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "AAA" }],
       });
       const mutable = normalized as unknown as { edits: Array<Record<string, unknown>> };
       mutable.edits[0]!.range = { from: 1, to: 1 };
@@ -324,7 +365,7 @@ describe("edit range evidence — execution boundary", () => {
       const hashes = await lineHashes("aaa\nbbb\n", join(cwd, "a.ts"));
       const prepared = tool.prepareArguments({
         file: "a.ts",
-        edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "AAA" }],
+        edits: [{ at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "AAA" }],
       }) as { edits: Array<{ range?: unknown }> };
       expect(prepared.edits[0]!.range).toEqual({ from: 1, to: 1 });
 
@@ -344,6 +385,7 @@ describe("edit range evidence — execution boundary", () => {
         file: TARGET,
         edits: [
           {
+            at: "in-place",
             anchor_from: "aA1x",
             anchor_to: "bB2y",
             text: "X",
@@ -380,7 +422,7 @@ e2e("reports a range for a >3,000-line windowed read", async () => {
     const last = rows[rows.length - 1]!.split("│")[0]!;
     const prepared = tool.prepareArguments({
       file: "big.ts",
-      edits: [{ anchor_from: first, anchor_to: last, text: "changed" }],
+      edits: [{ at: "in-place", anchor_from: first, anchor_to: last, text: "changed" }],
     }) as { edits: Array<{ range?: unknown }> };
     expect(prepared.edits[0]!.range).toEqual({ from: 3000, to: 3002 });
   });

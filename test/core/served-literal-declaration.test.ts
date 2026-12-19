@@ -37,7 +37,7 @@ describe("literal declaration payload", () => {
   it("absent mode behaves as general and unknown root fields fail with mode in the hint", () => {
     const base = {
       file: "a.txt",
-      edits: [{ anchor_from: "AAA", anchor_to: "BBB", text: "x" }],
+      edits: [{ at: "in-place", anchor_from: "AAA", anchor_to: "BBB", text: "x" }],
     };
     expect(() => assertReq(normReq(base))).not.toThrow();
     expect(() => assertReq(normReq({ ...base, mode: "literal" }))).not.toThrow();
@@ -70,7 +70,14 @@ describe("edit served-row gate with declaration", () => {
           "e1",
           {
             file: "sample.txt",
-            edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: `${hashes[1]}│two` }],
+            edits: [
+              {
+                at: "in-place",
+                anchor_from: hashes[1]!,
+                anchor_to: hashes[1]!,
+                text: `${hashes[1]}│two`,
+              },
+            ],
           } as any,
           undefined,
           undefined,
@@ -84,6 +91,7 @@ describe("edit served-row gate with declaration", () => {
             file: "sample.txt",
             edits: [
               {
+                at: "in-place",
                 anchor_from: hashes[2]!,
                 anchor_to: hashes[2]!,
                 text: `${hashes[0]}│one\n${hashes[1]}│two`,
@@ -101,6 +109,7 @@ describe("edit served-row gate with declaration", () => {
           file: "sample.txt",
           edits: [
             {
+              at: "in-place",
               anchor_from: hashes[1]!,
               anchor_to: hashes[1]!,
               text: `${hashes[1]}│CHANGED`,
@@ -124,7 +133,14 @@ describe("edit served-row gate with declaration", () => {
       await readTool.execute("r1", { file: "sample.txt" }, undefined, undefined, ctx);
       const payload = {
         file: "sample.txt",
-        edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: `${hashes[1]}│two` }],
+        edits: [
+          {
+            at: "in-place",
+            anchor_from: hashes[1]!,
+            anchor_to: hashes[1]!,
+            text: `${hashes[1]}│two`,
+          },
+        ],
       } as any;
       const first = await editTool
         .execute("e1", payload, undefined, undefined, ctx)
@@ -162,7 +178,14 @@ describe("edit served-row gate with declaration", () => {
       const before = await readFsFile(path, "utf-8");
       const refusal = {
         file: "sample.txt",
-        edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: `${hashes[1]}│two` }],
+        edits: [
+          {
+            at: "in-place",
+            anchor_from: hashes[1]!,
+            anchor_to: hashes[1]!,
+            text: `${hashes[1]}│two`,
+          },
+        ],
       } as any;
       const first = await editTool
         .execute("e1", refusal, undefined, undefined, ctx)
@@ -177,6 +200,7 @@ describe("edit served-row gate with declaration", () => {
               file: "sample.txt",
               edits: [
                 {
+                  at: "in-place",
                   anchor_from: hashes[0]!,
                   anchor_to: hashes[0]!,
                   text: "changed-one",
@@ -209,7 +233,9 @@ describe("edit served-row gate with declaration", () => {
         "e1",
         {
           file: "sample.txt",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: verbatim }],
+          edits: [
+            { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: verbatim },
+          ],
           mode: "literal",
         } as any,
         undefined,

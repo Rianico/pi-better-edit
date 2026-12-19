@@ -51,7 +51,9 @@ describe("multi-session — lease isolation", () => {
           "b1",
           {
             file: "small.cpp",
-            edits: [{ anchor_from: line9, anchor_to: line9, text: "\tif (x > 999) {" }],
+            edits: [
+              { at: "in-place", anchor_from: line9, anchor_to: line9, text: "\tif (x > 999) {" },
+            ],
           },
           undefined,
           undefined,
@@ -71,7 +73,9 @@ describe("multi-session — lease isolation", () => {
           "b3",
           {
             file: "small.cpp",
-            edits: [{ anchor_from: line9, anchor_to: line9, text: "\tif (x > 999) {" }],
+            edits: [
+              { at: "in-place", anchor_from: line9, anchor_to: line9, text: "\tif (x > 999) {" },
+            ],
           },
           undefined,
           undefined,
@@ -109,7 +113,12 @@ describe("multi-session — lease isolation", () => {
         {
           file: "small.cpp",
           edits: [
-            { anchor_from: bRows[2]!.hash, anchor_to: bRows[2]!.hash, text: "\t\treturn 42;" },
+            {
+              at: "in-place",
+              anchor_from: bRows[2]!.hash,
+              anchor_to: bRows[2]!.hash,
+              text: "\t\treturn 42;",
+            },
           ],
         },
         undefined,
@@ -121,7 +130,12 @@ describe("multi-session — lease isolation", () => {
         {
           file: "small.cpp",
           edits: [
-            { anchor_from: aRows[8]!.hash, anchor_to: aRows[8]!.hash, text: "\tif (x > 999) {" },
+            {
+              at: "in-place",
+              anchor_from: aRows[8]!.hash,
+              anchor_to: aRows[8]!.hash,
+              text: "\tif (x > 999) {",
+            },
           ],
         },
         undefined,
@@ -159,7 +173,12 @@ describe("multi-session — concurrent edits are external changes", () => {
         {
           file: "small.cpp",
           edits: [
-            { anchor_from: bRows[8]!.hash, anchor_to: bRows[8]!.hash, text: "\tif (x > 111) {" },
+            {
+              at: "in-place",
+              anchor_from: bRows[8]!.hash,
+              anchor_to: bRows[8]!.hash,
+              text: "\tif (x > 111) {",
+            },
           ],
         },
         undefined,
@@ -173,7 +192,12 @@ describe("multi-session — concurrent edits are external changes", () => {
           {
             file: "small.cpp",
             edits: [
-              { anchor_from: aRows[8]!.hash, anchor_to: aRows[8]!.hash, text: "\tif (x > 222) {" },
+              {
+                at: "in-place",
+                anchor_from: aRows[8]!.hash,
+                anchor_to: aRows[8]!.hash,
+                text: "\tif (x > 222) {",
+              },
             ],
           },
           undefined,
@@ -207,7 +231,12 @@ describe("multi-session — restart semantics", () => {
           {
             file: "small.cpp",
             edits: [
-              { anchor_from: pre[8]!.hash, anchor_to: pre[8]!.hash, text: "\tif (x > 999) {" },
+              {
+                at: "in-place",
+                anchor_from: pre[8]!.hash,
+                anchor_to: pre[8]!.hash,
+                text: "\tif (x > 999) {",
+              },
             ],
           },
           undefined,
@@ -225,7 +254,12 @@ describe("multi-session — restart semantics", () => {
         {
           file: "small.cpp",
           edits: [
-            { anchor_from: post[8]!.hash, anchor_to: post[8]!.hash, text: "\tif (x > 999) {" },
+            {
+              at: "in-place",
+              anchor_from: post[8]!.hash,
+              anchor_to: post[8]!.hash,
+              text: "\tif (x > 999) {",
+            },
           ],
         },
         undefined,
@@ -262,7 +296,14 @@ describe("multi-session — path scoping", () => {
           "e1",
           {
             file: "one.txt.copy.txt",
-            edits: [{ anchor_from: oneRows[1]!.hash, anchor_to: oneRows[1]!.hash, text: "BRAVO" }],
+            edits: [
+              {
+                at: "in-place",
+                anchor_from: oneRows[1]!.hash,
+                anchor_to: oneRows[1]!.hash,
+                text: "BRAVO",
+              },
+            ],
           },
           undefined,
           undefined,
@@ -277,7 +318,12 @@ describe("multi-session — path scoping", () => {
           {
             file: "one.txt.copy.txt",
             edits: [
-              { anchor_from: copyRows[1]!.hash, anchor_to: copyRows[1]!.hash, text: "BRAVO" },
+              {
+                at: "in-place",
+                anchor_from: copyRows[1]!.hash,
+                anchor_to: copyRows[1]!.hash,
+                text: "BRAVO",
+              },
             ],
           },
           undefined,
@@ -294,7 +340,14 @@ describe("multi-session — path scoping", () => {
           "e2",
           {
             file: "one.txt.never-read.txt",
-            edits: [{ anchor_from: oneRows[1]!.hash, anchor_to: oneRows[1]!.hash, text: "BRAVO" }],
+            edits: [
+              {
+                at: "in-place",
+                anchor_from: oneRows[1]!.hash,
+                anchor_to: oneRows[1]!.hash,
+                text: "BRAVO",
+              },
+            ],
           },
           undefined,
           undefined,
@@ -322,7 +375,10 @@ describe("multi-session — churn does not poison a fresh session", () => {
         const victim = served[0]!.hash;
         await editTool.execute(
           `e${round}`,
-          { file: "churn.txt", edits: [{ anchor_from: victim, anchor_to: victim, text: "" }] },
+          {
+            file: "churn.txt",
+            edits: [{ at: "in-place", anchor_from: victim, anchor_to: victim, text: "" }],
+          },
           undefined,
           undefined,
           ctx,
@@ -341,7 +397,12 @@ describe("multi-session — churn does not poison a fresh session", () => {
         {
           file: "churn.txt",
           edits: [
-            { anchor_from: served[15]!.hash, anchor_to: served[15]!.hash, text: "row 24 final" },
+            {
+              at: "in-place",
+              anchor_from: served[15]!.hash,
+              anchor_to: served[15]!.hash,
+              text: "row 24 final",
+            },
           ],
         },
         undefined,

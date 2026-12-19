@@ -51,8 +51,13 @@ describe("batch rejection goldens (#334)", () => {
           {
             file: "sample.ts",
             edits: [
-              { anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ALPHA" },
-              { anchor_from: hashes[1]!, anchor_to: hashes[2]!, text: "BETA\ngamma" },
+              { at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ALPHA" },
+              {
+                at: "in-place",
+                anchor_from: hashes[1]!,
+                anchor_to: hashes[2]!,
+                text: "BETA\ngamma",
+              },
             ],
           },
           undefined,
@@ -100,8 +105,8 @@ describe("batch rejection goldens (#334)", () => {
             {
               file: "sample.txt",
               edits: [
-                { anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "L1" },
-                { anchor_from: hashes[2]!, anchor_to: hashes[6]!, text: "X" },
+                { at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "L1" },
+                { at: "in-place", anchor_from: hashes[2]!, anchor_to: hashes[6]!, text: "X" },
               ],
             },
             undefined,
@@ -130,9 +135,9 @@ describe("batch rejection goldens (#334)", () => {
           {
             file: "m.txt",
             edits: [
-              { anchor_from: "ZZ", anchor_to: "ZZ", text: "X" },
-              { anchor_from: "QQQ", anchor_to: "QQQ", text: "Y" },
-              { anchor_from: "WWWWW", anchor_to: "WWWWW", text: "Z" },
+              { at: "in-place", anchor_from: "ZZ", anchor_to: "ZZ", text: "X" },
+              { at: "in-place", anchor_from: "QQQ", anchor_to: "QQQ", text: "Y" },
+              { at: "in-place", anchor_from: "WWWWW", anchor_to: "WWWWW", text: "Z" },
             ],
           },
           undefined,
@@ -162,8 +167,8 @@ describe("batch rejection goldens (#334)", () => {
           {
             file: "sample.ts",
             edits: [
-              { anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" },
-              { anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "XX" },
+              { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" },
+              { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "XX" },
             ],
           },
           undefined,
@@ -190,7 +195,10 @@ describe("batch rejection goldens (#334)", () => {
       const error = await fails(
         editTool.execute(
           "e1",
-          { file: "q.txt", edits: [{ anchor_from: "ZZZZ", anchor_to: "ZZZZ", text: "NEW" }] },
+          {
+            file: "q.txt",
+            edits: [{ at: "in-place", anchor_from: "ZZZZ", anchor_to: "ZZZZ", text: "NEW" }],
+          },
           undefined,
           undefined,
           ctx,
@@ -218,8 +226,9 @@ describe("batch rejection goldens (#334)", () => {
           {
             file: "a.txt",
             edits: [
-              { anchor_from: "ZZ", anchor_to: "ZZ", text: "X" },
+              { at: "in-place", anchor_from: "ZZ", anchor_to: "ZZ", text: "X" },
               {
+                at: "in-place",
                 anchor_from: target[1]!,
                 anchor_to: target[1]!,
                 text_ref: {
@@ -259,8 +268,9 @@ describe("batch rejection goldens (#334)", () => {
           {
             file: "a.txt",
             edits: [
-              { anchor_from: "zzzz", anchor_to: "zzzz", text: "X" },
+              { at: "in-place", anchor_from: "zzzz", anchor_to: "zzzz", text: "X" },
               {
+                at: "in-place",
                 anchor_from: target[1]!,
                 anchor_to: target[1]!,
                 text_ref: {
@@ -301,9 +311,9 @@ describe("batch rejection goldens (#334)", () => {
           {
             file: "sample.ts",
             edits: [
-              { anchor_from: "ZZ", anchor_to: "ZZ", text: "X" },
-              { anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" },
-              { anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "XX" },
+              { at: "in-place", anchor_from: "ZZ", anchor_to: "ZZ", text: "X" },
+              { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" },
+              { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "XX" },
             ],
           },
           undefined,
@@ -338,9 +348,9 @@ describe("batch rejection goldens (#334)", () => {
           {
             file: "sample.ts",
             edits: [
-              { anchor_from: "zzzz", anchor_to: "zzzz", text: "X" },
-              { anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" },
-              { anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "XX" },
+              { at: "in-place", anchor_from: "zzzz", anchor_to: "zzzz", text: "X" },
+              { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" },
+              { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "XX" },
             ],
           },
           undefined,
@@ -372,8 +382,8 @@ describe("batch rejection goldens (#334)", () => {
           {
             file: "missing.txt",
             edits: [
-              { anchor_from: "ZZ", anchor_to: "ZZ", text: "X" },
-              { anchor_from: "abcd", anchor_to: "abcd", text: "Y" },
+              { at: "in-place", anchor_from: "ZZ", anchor_to: "ZZ", text: "X" },
+              { at: "in-place", anchor_from: "abcd", anchor_to: "abcd", text: "Y" },
             ],
           },
           undefined,

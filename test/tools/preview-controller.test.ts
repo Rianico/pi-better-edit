@@ -8,11 +8,11 @@ import type { RPreview, RRState } from "../../src/edit-render";
 
 const sampleArgs = {
   file: "sample.ts",
-  edits: [{ anchor_from: "AAA", anchor_to: "BBB", text: "x" }],
+  edits: [{ at: "in-place", anchor_from: "AAA", anchor_to: "BBB", text: "x" }],
 };
 const otherArgs = {
   file: "sample.ts",
-  edits: [{ anchor_from: "AAA", anchor_to: "BBB", text: "y" }],
+  edits: [{ at: "in-place", anchor_from: "AAA", anchor_to: "BBB", text: "y" }],
 };
 
 function makeHost(overrides: Partial<PreviewHost> = {}): {
@@ -58,13 +58,7 @@ describe("DebouncedPreview", () => {
       expect(state.argsKey).toBe(
         JSON.stringify({
           file: "sample.ts",
-          edits: [
-            {
-              anchor_from: "AAA",
-              anchor_to: "BBB",
-              text: "y",
-            },
-          ],
+          edits: [{ at: "in-place", anchor_from: "AAA", anchor_to: "BBB", text: "y" }],
         }),
       );
     } finally {

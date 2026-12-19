@@ -55,8 +55,8 @@ describe("edit tool_result handler", () => {
         {
           file: "a.txt",
           edits: [
-            { anchor_from: aHashes[1]!, anchor_to: aHashes[1]!, text: "BETA" },
-            { anchor_from: aHashes[2]!, anchor_to: aHashes[2]!, text: "GAMMA" },
+            { at: "in-place", anchor_from: aHashes[1]!, anchor_to: aHashes[1]!, text: "BETA" },
+            { at: "in-place", anchor_from: aHashes[2]!, anchor_to: aHashes[2]!, text: "GAMMA" },
           ],
         },
         undefined,
@@ -72,8 +72,8 @@ describe("edit tool_result handler", () => {
           input: {
             file: "a.txt",
             edits: [
-              { anchor_from: aHashes[1]!, anchor_to: aHashes[1]!, text: "BETA" },
-              { anchor_from: aHashes[2]!, anchor_to: aHashes[2]!, text: "GAMMA" },
+              { at: "in-place", anchor_from: aHashes[1]!, anchor_to: aHashes[1]!, text: "BETA" },
+              { at: "in-place", anchor_from: aHashes[2]!, anchor_to: aHashes[2]!, text: "GAMMA" },
             ],
           },
           details: result.details,
@@ -93,7 +93,10 @@ describe("edit tool_result handler", () => {
 
       const followUp = await editTool.execute(
         "e2",
-        { file: "a.txt", edits: [{ anchor_from: betaHash, anchor_to: betaHash, text: "BETA2" }] },
+        {
+          file: "a.txt",
+          edits: [{ at: "in-place", anchor_from: betaHash, anchor_to: betaHash, text: "BETA2" }],
+        },
         undefined,
         undefined,
         ctx,

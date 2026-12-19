@@ -10,6 +10,8 @@ Supercedes [0008. Read Expansion: Requested Window, Served Window, and Its Bound
 
 Amended by [ADR-0014. Anchor the Selection-Range Note on a Point, Not a Range](0014-anchor-the-selection-range-note-on-a-point-not-a-range.md)
 
+Amended in place by issue #414 (2026-12-18) — compact page header grammar
+
 ## Context
 
 [ADR-0008](0008-read-expansion-requested-window-and-bounds.md) made read expansion a built-in capability of `read`: the tool computed the structural block enclosing a requested window, served that block instead of the window, and stated what it had served. The rationale was that a model inspecting a file often needs two calls to understand one block, and that a widened serve could remove the second call. That record stands as written; this one records why it was reversed.
@@ -53,3 +55,7 @@ The retired widening gate was retargeted rather than rebuilt, because it was the
 Measured 2026-11-02 on the operator host over `~/.pi/agent/sessions`: **zero notes** in 31,185 served reads across 3,122 sessions, and zero correctness violations. The installed build is 2.16.0, whose dist predates this note, so no read could have carried one — a neighbouring census of the same 400-session sample found 6,869 served read headers and no clause in any of them. The note's effect on re-reads is therefore **unmeasured**, not zero: no recorded corpus exposes the treatment. At this corpus size a pair of corpora this large resolves a movement of about 0.7 pp (2,289 reads per side: about 2.3 pp). The number this ADR cannot yet cite is the one that matters, and the gate names exactly what to record to obtain it: a candidate corpus produced by a build that carries the note, compared against the pre-note corpus.
 
 Deep analysis: [read-expansion-final-report.md](../analysis/read-expansion-final-report.md) and [read-expansion-benchmark-evidence.md](../analysis/read-expansion-benchmark-evidence.md).
+
+## Amendment (issue #414, 2026-12-18)
+
+The compact header grammar supersedes the page-header example in Decision item 1: pages use `[file (N lines)]`, `[file (LX-Y of N)]`, or `[file (LX of N)]` with optional leading `verbatim` or `outline` markers; on single-window pages they also carry `; stopped at` and selection-range suffixes, while multi-window pages move those suffixes to section headers (`[LX-Y]` / `[LX]` with optional ` · ` descriptions). The selection-range clause renders `; <preposition> <breadcrumb> (L<start>-<end>)` (one-line `(L<start>)`) on the page header or as the section header's ` · ` description. The note's anchor, prepositions, multi-window placement rule and silence taxonomy are unchanged.

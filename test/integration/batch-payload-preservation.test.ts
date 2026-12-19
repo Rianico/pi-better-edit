@@ -81,7 +81,9 @@ describe("batch abort preserves the failing item payload (spec 6.2)", () => {
           "e1",
           {
             file: "single.txt",
-            edits: [{ anchor_from: single.beta, anchor_to: single.delta, text: "X" }],
+            edits: [
+              { at: "in-place", anchor_from: single.beta, anchor_to: single.delta, text: "X" },
+            ],
           },
           undefined,
           undefined,
@@ -97,8 +99,8 @@ describe("batch abort preserves the failing item payload (spec 6.2)", () => {
           {
             file: batchName,
             edits: [
-              { anchor_from: batch.alpha, anchor_to: batch.alpha, text: "ALPHA" },
-              { anchor_from: batch.beta, anchor_to: batch.delta, text: "X" },
+              { at: "in-place", anchor_from: batch.alpha, anchor_to: batch.alpha, text: "ALPHA" },
+              { at: "in-place", anchor_from: batch.beta, anchor_to: batch.delta, text: "X" },
             ],
           },
           undefined,

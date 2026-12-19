@@ -108,7 +108,7 @@ describe("edit dry_run — zero persistence", () => {
         {
           file: "sample.txt",
           dry_run: true,
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "B" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "B" }],
         },
         undefined,
         ctx,
@@ -145,7 +145,9 @@ describe("edit dry_run — zero persistence", () => {
         {
           file: "sample.txt",
           dry_run: true,
-          edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "a\nNEW" }],
+          edits: [
+            { at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "a\nNEW" },
+          ],
         },
         undefined,
         ctx,
@@ -173,7 +175,7 @@ describe("edit dry_run — zero persistence", () => {
         {
           file: "sample.txt",
           dry_run: true,
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "B" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "B" }],
         },
         undefined,
         ctx,
@@ -203,7 +205,7 @@ describe("edit dry_run — zero persistence", () => {
         {
           file: "sample.txt",
           dry_run: false,
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "B" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "B" }],
         },
         undefined,
         ctx,
@@ -239,7 +241,7 @@ describe("edit dry_run — fail-closed parity with the live path", () => {
         await writeFile(path, "a\nDRIFTED\nc\n", "utf-8");
         return {
           file: "sample.txt",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BB" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BB" }],
         };
       },
     });
@@ -258,7 +260,7 @@ describe("edit dry_run — fail-closed parity with the live path", () => {
         const hashes = await lineHashes("a\nb\nc\n", absolutePath);
         return {
           file: "sample.txt",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "B" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "B" }],
         };
       },
     });
@@ -275,7 +277,7 @@ describe("edit dry_run — fail-closed parity with the live path", () => {
       probe: "ghost.txt",
       build: async () => ({
         file: "ghost.txt",
-        edits: [{ anchor_from: "aaaa", anchor_to: "aaaa", text: "B" }],
+        edits: [{ at: "in-place", anchor_from: "aaaa", anchor_to: "aaaa", text: "B" }],
       }),
     });
     expect(dry.code).toBe("E_NOT_FOUND");
@@ -299,7 +301,7 @@ describe("edit dry_run — noop loop", () => {
       const noop = {
         file: "sample.ts",
         dry_run: true,
-        edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" }],
+        edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" }],
       };
 
       let last: { content: Array<{ text?: string }>; details: unknown } | undefined;
@@ -318,7 +320,7 @@ describe("edit dry_run — noop loop", () => {
         {
           file: "sample.ts",
           dry_run: false,
-          edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "AAA" }],
+          edits: [{ at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "AAA" }],
         },
         undefined,
         ctx,
@@ -341,7 +343,7 @@ describe("edit dry_run — engine and tool seams", () => {
       const request = admit({
         file: "sample.txt",
         dry_run: true,
-        edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "B" }],
+        edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "B" }],
       });
       const result = await execute(request, cwd, { sessionKey: TEST_SESSION_ID });
 
@@ -365,7 +367,7 @@ describe("edit dry_run — engine and tool seams", () => {
         {
           file: "sample.txt",
           dry_run: false,
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "B" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "B" }],
         },
         undefined,
         ctx,
@@ -391,8 +393,8 @@ describe("edit dry_run — response header (T3)", () => {
           file: "sample.txt",
           dry_run: true,
           edits: [
-            { anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ONE" },
-            { anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "TWO" },
+            { at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ONE" },
+            { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "TWO" },
           ],
         },
         undefined,
@@ -427,7 +429,7 @@ describe("edit dry_run — response header (T3)", () => {
         {
           file: "sample.txt",
           dry_run: true,
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "b" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "b" }],
         },
         undefined,
         ctx,
@@ -458,7 +460,7 @@ describe("edit dry_run — response header (T3)", () => {
       const live = await tool.execute(
         {
           file: "sample.txt",
-          edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ONE" }],
+          edits: [{ at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ONE" }],
         },
         undefined,
         ctx,
@@ -472,7 +474,7 @@ describe("edit dry_run — response header (T3)", () => {
       const noop = await tool.execute(
         {
           file: "sample.txt",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "two" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "two" }],
         },
         undefined,
         ctx,

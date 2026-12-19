@@ -451,6 +451,8 @@ describe("domain warning registry: applied tier, never a rejection", () => {
     "W_NOOP_INSERT",
     "W_EOL_REWRITTEN",
     "W_UNSERVED_INTERIOR",
+    "W_TEXT_REF_HINT",
+    "W_INSERT_PLACEMENT_HINT",
   ];
 
   const WARNING_EXAMPLES: { [K in DomainWarningCode]: WarningPayloadMap[K] } = {
@@ -473,9 +475,11 @@ describe("domain warning registry: applied tier, never a rejection", () => {
     },
     W_EOL_REWRITTEN: { target: "CRLF", source: "file", changed: 1 },
     W_UNSERVED_INTERIOR: { unservedLines: [4, 5, 6], replacedLineCount: 5 },
+    W_TEXT_REF_HINT: { file: "source.ts", lineCount: 3, anchorFrom: "abc1", anchorTo: "def2" },
+    W_INSERT_PLACEMENT_HINT: { placement: "after", lineCount: 2 },
   };
 
-  it("the warning union is exactly the nine W_* codes", () => {
+  it("the warning union is exactly the eleven W_* codes", () => {
     expect(warningUnionMembers().sort()).toEqual([...WARNING_CODES].sort());
   });
 

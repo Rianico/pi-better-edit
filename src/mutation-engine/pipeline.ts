@@ -3,6 +3,7 @@ import { reportDiagnostic } from "../diagnostics.js";
 
 import { constants } from "node:fs";
 import { randomUUID } from "node:crypto";
+import { relative } from "node:path";
 import { genDiff, restoreEndings } from "../edit-diff.js";
 import { resolveEffectiveEolFromCounts } from "../eol-config.js";
 import { abortIf, assertNever, splitLines } from "../utils.js";
@@ -10,8 +11,11 @@ import { loadHashStore } from "../hash-store.js";
 import { inStoreScope } from "../store-lifecycle.js";
 import { snapshotHashFor, upsertSnapshotFor } from "../snapshot-store";
 import { resEdit, type HEdit } from "../hashline/resolve.js";
+import { parseText } from "../hashline/parse.js";
+import { denseServeRows } from "../served-session/serve-render.js";
 import { resolveSpanMode } from "../span-mode-config.js";
-import { DomainError, formatWarning } from "../domain-errors.js";
+import { DomainError, buildTextRefHint, formatWarning } from "../domain-errors.js";
+import { findForeignServedSpan } from "../served-session/anchor-line-map.js";
 import { createSessionHandle } from "../served-session/session.js";
 import { clearNoopLoop } from "../noop-guard.js";
 import { refusalTally } from "../served-session/refusal-tally.js";
@@ -36,16 +40,33 @@ import { runMutateLoop } from "./mutate-loop.js";
 export type { PipelineOptions, ProcessedEditFile };
 
 /**
+ * Direct/untyped engine callers can bypass wire admission. A normalized reference payload never
+ * carries `mode` on its span (the type omits it), so reject a stray key before any phase runs.
+ */
+function assertNoStraySpanMode(request: NormalizedEditRequest): void {
+  for (let index = 0; index < request.edits.length; index++) {
+    const payload = request.edits[index]!.payload;
+    if (payload.kind !== "reference") continue;
+    if ("mode" in payload.span) {
+      throw new DomainError("E_BAD_PAYLOAD", {
+        message: `Edit request edits[${index}] reference "span" must not carry "mode"; reference mode belongs only on payload.mode. Nothing was written.`,
+      });
+    }
+  }
+}
+/**
  * Parse aggregates like the span gate: one malformed item must not mask another, so the model fixes every
  * malformed item in one resubmission. Parsing is pure, so atomicity is trivial here.
  *
  * The empty-`literal` guard lives at this seam because `execute()` never runs `assertReq`: a directly
- * constructed `{ kind: "literal", text: "" }` would otherwise delete the span and report success. The
- * mode travels twice (`payload.mode` and `span.mode`) and only the top-level one is consumed; a
- * disagreement is refused rather than silently resolved, because admission folds the wire `text_ref`.
+ * constructed `{ kind: "literal", text: "" }` would otherwise delete the span and report success.
+ * A reference item carries its mode only on `payload.mode`; `payload.span` has no `mode` by type.
+ * `assertReq` rejects a stray nested `span.mode` at the wire boundary, and `applyUnscoped` /
+ * `runMutations` re-check direct engine callers before any phase runs.
  */
 async function parseEdits(
   items: (NormalizedEditItem | null)[],
+  materializedReferenceIndices: ReadonlySet<number>,
 ): Promise<{ parsed: (ParsedItem | null)[]; failures: { error: Error; index: number }[] }> {
   const parsed: (ParsedItem | null)[] = [];
   const failures: { error: Error; index: number }[] = [];
@@ -71,12 +92,6 @@ async function parseEdits(
           text = payload.text;
           break;
         case "reference":
-          if (payload.span.mode !== payload.mode) {
-            throw new DomainError("E_INTERNAL_INVARIANT", {
-              message:
-                'The "text_ref" payload is inconsistent: its "mode" disagrees with the mode carried by the span it names. Nothing was written.',
-            });
-          }
           source = {
             anchor_from: payload.span.anchor_from,
             anchor_to: payload.span.anchor_to,
@@ -94,15 +109,17 @@ async function parseEdits(
         default:
           assertNever(payload);
       }
-      parsed.push({
-        edit: resEdit({
-          anchor_from: item.target.anchor_from,
-          anchor_to: item.target.anchor_to,
-          text,
-          ...(item.at !== "in-place" ? { placement: item.at } : {}),
-          ...(source ? { source } : {}),
-        }),
+      const edit = resEdit({
+        anchor_from: item.target.anchor_from,
+        anchor_to: item.target.anchor_to,
+        text,
+        ...(item.at !== "in-place" ? { placement: item.at } : {}),
+        ...(source ? { source } : {}),
       });
+      if (item.payload.kind === "reference" || materializedReferenceIndices.has(index)) {
+        edit.suppressPlacementHint = true;
+      }
+      parsed.push({ edit });
     } catch (error) {
       failures.push({ error: error instanceof Error ? error : new Error(String(error)), index });
       parsed.push(null);
@@ -135,6 +152,7 @@ async function runMutations(
   cwd: string,
   options?: PipelineOptions,
 ): Promise<ProcessedEditFile> {
+  assertNoStraySpanMode(request);
   const path = request.file;
   const mode = request.mode ?? "general";
   const spanMode = resolveSpanMode(cwd);
@@ -192,7 +210,10 @@ async function runMutations(
     usePositionsByIdentity: request.edits.length > 1,
   });
 
-  const { parsed: rawParsed, failures: parseFailures } = await parseEdits(materialization.items);
+  const { parsed: rawParsed, failures: parseFailures } = await parseEdits(
+    materialization.items,
+    materialization.materializedReferenceIndices,
+  );
 
   const gateEntries: { edit: HEdit; itemIndex: number }[] = [];
   for (let itemIndex = 0; itemIndex < rawParsed.length; itemIndex++) {
@@ -252,6 +273,27 @@ async function runMutations(
     turn,
     ...(options?.signal !== undefined ? { signal: options.signal } : {}),
   });
+  if (!isPreview && state.appliedCount > 0) {
+    for (let index = 0; index < request.edits.length; index++) {
+      if (!state.appliedIndices.has(index)) continue;
+      const item = request.edits[index]!;
+      if (item.payload.kind !== "literal") continue;
+      const textLines = parseText(item.payload.text);
+      if (textLines.length < 2) continue;
+      const match = findForeignServedSpan(sessionKey, absolutePath, textLines);
+      if (match === undefined) continue;
+      const rel = relative(cwd, match.path);
+      state.warnings.push(
+        buildTextRefHint({
+          file: rel !== "" && !rel.startsWith("..") ? rel : match.path,
+          lineCount: match.lineCount,
+          anchorFrom: match.anchorFrom,
+          anchorTo: match.anchorTo,
+        }),
+      );
+      break;
+    }
+  }
 
   return finalizeMutation({
     state,
@@ -585,6 +627,7 @@ async function applyUnscoped(
   cwd: string,
   options?: PipelineOptions,
 ): Promise<ApplyOutcome> {
+  assertNoStraySpanMode(request);
   const isDryRun = request.dry_run === true || options?.dryRun === true;
   const isPreview = options?.noPersist === true || isDryRun;
   if (isPreview) {

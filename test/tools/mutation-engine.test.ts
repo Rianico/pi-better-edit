@@ -37,7 +37,7 @@ describe("MutationEngine — deep seam", () => {
       const result = await execute(
         req({
           file: "sample.txt",
-          edits: [{ anchor_from: from, anchor_to: to, text: "x\ny" }],
+          edits: [{ at: "in-place", anchor_from: from, anchor_to: to, text: "x\ny" }],
         }),
         cwd,
         { sessionKey: TEST_SESSION_ID },
@@ -61,7 +61,7 @@ describe("MutationEngine — deep seam", () => {
       const result = await preview(
         req({
           file: "sample.txt",
-          edits: [{ anchor_from: from, anchor_to: from, text: "replaced" }],
+          edits: [{ at: "in-place", anchor_from: from, anchor_to: from, text: "replaced" }],
         }),
         cwd,
         { sessionKey: TEST_SESSION_ID },
@@ -84,7 +84,7 @@ describe("MutationEngine — deep seam", () => {
       const result = await preview(
         req({
           file: "sample.txt",
-          edits: [{ anchor_from: from, anchor_to: from, text: "replaced" }],
+          edits: [{ at: "in-place", anchor_from: from, anchor_to: from, text: "replaced" }],
         }),
         cwd,
         { sessionKey: TEST_SESSION_ID },
@@ -113,7 +113,7 @@ describe("MutationEngine — deep seam", () => {
       const result = await execute(
         req({
           file: "sample.txt",
-          edits: [{ anchor_from: "AAA", anchor_to: "BBB", text: "x" }],
+          edits: [{ at: "in-place", anchor_from: "AAA", anchor_to: "BBB", text: "x" }],
         }),
         cwd,
         { sessionKey: TEST_SESSION_ID },
@@ -138,8 +138,8 @@ describe("MutationEngine — deep seam", () => {
         req({
           file: "sample.txt",
           edits: [
-            { anchor_from: h0, anchor_to: h0, text: "A" },
-            { anchor_from: h2, anchor_to: h3, text: "C" },
+            { at: "in-place", anchor_from: h0, anchor_to: h0, text: "A" },
+            { at: "in-place", anchor_from: h2, anchor_to: h3, text: "C" },
           ],
         }),
         cwd,

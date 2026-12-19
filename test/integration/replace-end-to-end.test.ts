@@ -26,7 +26,10 @@ describe("edit tool — end-to-end", () => {
 
       const editResult = await editTool.execute(
         "e1",
-        { file: "sample.ts", edits: [{ anchor_from: betaHash, anchor_to: betaHash, text: "BBB" }] },
+        {
+          file: "sample.ts",
+          edits: [{ at: "in-place", anchor_from: betaHash, anchor_to: betaHash, text: "BBB" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -57,7 +60,10 @@ describe("edit tool — end-to-end", () => {
 
       const editResult = await editTool.execute(
         "e1",
-        { file: "sample.ts", edits: [{ anchor_from: bHash, anchor_to: cHash, text: "B\nC" }] },
+        {
+          file: "sample.ts",
+          edits: [{ at: "in-place", anchor_from: bHash, anchor_to: cHash, text: "B\nC" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -88,7 +94,10 @@ describe("edit tool — end-to-end", () => {
 
       const editResult = await editTool.execute(
         "e1",
-        { file: "sample.ts", edits: [{ anchor_from: bHash, anchor_to: cHash, text: "" }] },
+        {
+          file: "sample.ts",
+          edits: [{ at: "in-place", anchor_from: bHash, anchor_to: cHash, text: "" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -121,7 +130,10 @@ describe("edit tool — end-to-end", () => {
 
       await editTool.execute(
         "e1",
-        { file: "sample.ts", edits: [{ anchor_from: betaRef, anchor_to: betaRef, text: "BBB" }] },
+        {
+          file: "sample.ts",
+          edits: [{ at: "in-place", anchor_from: betaRef, anchor_to: betaRef, text: "BBB" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -132,7 +144,9 @@ describe("edit tool — end-to-end", () => {
           "e2",
           {
             file: "sample.ts",
-            edits: [{ anchor_from: betaRef, anchor_to: betaRef, text: "BBB-AGAIN" }],
+            edits: [
+              { at: "in-place", anchor_from: betaRef, anchor_to: betaRef, text: "BBB-AGAIN" },
+            ],
           },
           undefined,
           undefined,
@@ -160,7 +174,9 @@ describe("edit tool — end-to-end", () => {
         "e1",
         {
           file: "empty.ts",
-          edits: [{ anchor_from: emptyHash, anchor_to: emptyHash, text: "first\nsecond" }],
+          edits: [
+            { at: "in-place", anchor_from: emptyHash, anchor_to: emptyHash, text: "first\nsecond" },
+          ],
         },
         undefined,
         undefined,
@@ -190,7 +206,10 @@ describe("edit tool — end-to-end", () => {
 
       await editTool.execute(
         "e1",
-        { file: "crlf.ts", edits: [{ anchor_from: betaRef, anchor_to: betaRef, text: "BETA" }] },
+        {
+          file: "crlf.ts",
+          edits: [{ at: "in-place", anchor_from: betaRef, anchor_to: betaRef, text: "BETA" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -214,7 +233,10 @@ describe("edit tool — end-to-end", () => {
 
       await editTool.execute(
         "e1",
-        { file: "cr.ts", edits: [{ anchor_from: betaRef, anchor_to: betaRef, text: "BETA" }] },
+        {
+          file: "cr.ts",
+          edits: [{ at: "in-place", anchor_from: betaRef, anchor_to: betaRef, text: "BETA" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -264,7 +286,10 @@ describe("edit tool — end-to-end", () => {
             .split("│")[0]!;
           await editTool.execute(
             "e1",
-            { file: c.fileName, edits: [{ anchor_from: betaRef, anchor_to: betaRef, text: "" }] },
+            {
+              file: c.fileName,
+              edits: [{ at: "in-place", anchor_from: betaRef, anchor_to: betaRef, text: "" }],
+            },
             undefined,
             undefined,
             ctx,
@@ -292,7 +317,7 @@ describe("edit tool — end-to-end", () => {
             "e1",
             {
               file: c.fileName,
-              edits: [{ anchor_from: betaRef, anchor_to: betaRef, text: "beta" }],
+              edits: [{ at: "in-place", anchor_from: betaRef, anchor_to: betaRef, text: "beta" }],
             },
             undefined,
             undefined,

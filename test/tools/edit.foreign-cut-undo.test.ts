@@ -52,6 +52,7 @@ async function cutThrough(cwd: string, session?: unknown) {
       file: "target.txt",
       edits: [
         {
+          at: "in-place",
           anchor_from: ht[0]!,
           anchor_to: ht[0]!,
           text_ref: { anchor_from: hs[1]!, anchor_to: hs[2]!, file: "source.txt", mode: "cut" },
@@ -160,7 +161,7 @@ describe("correlated undo of a cut transaction (ticket-04b §4)", () => {
       const trigger = await execute(
         admit({
           file: "misc.txt",
-          edits: [{ anchor_from: hm[1]!, anchor_to: hm[1]!, text: "N" }],
+          edits: [{ at: "in-place", anchor_from: hm[1]!, anchor_to: hm[1]!, text: "N" }],
         }),
         cwd,
         { sessionKey: TEST_SESSION_ID },
@@ -270,7 +271,7 @@ describe("cut transactions are scoped to the cutter (#367)", () => {
         "e2",
         {
           file: "target.txt",
-          edits: [{ anchor_from: hb[2]!, anchor_to: hb[2]!, text: "TWO" }],
+          edits: [{ at: "in-place", anchor_from: hb[2]!, anchor_to: hb[2]!, text: "TWO" }],
         },
         undefined,
         undefined,
