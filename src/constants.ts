@@ -19,9 +19,9 @@ export const SERVED_MAX_LINES = 200_000;
 export const MAX_READ_WINDOWS = 16;
 
 /**
- * The ONE wording of the window-cap refusal (spec §4.2). Three points enforce the same cap — the
- * schema's per-array `maxItems`, `admitReadRequest`'s call-wide total and the preview's runtime
- * mirror — and a message per point made one refusal read three ways.
+ * The ONE wording of the window-cap refusal (spec §4.2). Two points enforce the same cap —
+ * `admitReadRequest`'s call-wide total and the preview's runtime mirror — so a message per point
+ * would make one refusal read two ways.
  */
 export const MAX_READ_WINDOWS_MESSAGE = `Read request accepts at most ${MAX_READ_WINDOWS} windows.`;
 

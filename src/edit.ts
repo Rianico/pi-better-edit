@@ -134,7 +134,7 @@ export function applyEditRanges(
   return { ...prepared, edits: ranged };
 }
 
-/** The wire item (ticket-04): exactly one payload — `text` or `text_ref` — plus optional `at`. */
+/** The wire item (ticket-04): exactly one payload — `text` or `text_ref` — plus required `at`. */
 export type EditParams = EditItem;
 
 export type EditRequest = NormalizedEditRequest;

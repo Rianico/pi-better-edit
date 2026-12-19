@@ -141,10 +141,7 @@ const readAnchorWindowSchema = Type.Object(
   { additionalProperties: false },
 );
 
-/**
- * The union's two members must stay disjoint: both offset properties are optional, so an
- * `{ around_anchor }` window would satisfy the offset member and skip the anchor's length check.
- */
+/** Disjoint by each member's `additionalProperties: false`: each rejects the other's keys. */
 const readWindowSchema = Type.Union([readAnchorWindowSchema, readOffsetWindowSchema]);
 
 // Ref: docs/.archive_adrs/0041-read-payload-flat-file-target-with-windows-and-top-level-mode.md
