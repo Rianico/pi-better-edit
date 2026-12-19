@@ -143,7 +143,9 @@ function buildVacuumStmts(db: DatabaseSync): VacuumStmts {
         try {
           // pi-lens-ignore: sql-injection -- the table name is a module-level literal constant; no external input
           const statement = db.prepare(
-            `UPDATE ${SNAPSHOT_COMMITTED_BYTES_TABLE} SET bytes = ? WHERE id = 1`,
+            `UPDATE ${SNAPSHOT_COMMITTED_BYTES_TABLE} SET bytes = COALESCE(` +
+              "(SELECT SUM(CASE WHEN committed = 1 THEN COALESCE(length(lineage), 0) ELSE 0 END) " +
+              "FROM file_snapshots), 0) WHERE id = 1",
           );
           stmt = statement;
           setCommittedBytesStmt = statement;
@@ -158,7 +160,7 @@ function buildVacuumStmts(db: DatabaseSync): VacuumStmts {
       }
       const writeStmt = stmt;
       try {
-        withBusyRetry(() => writeStmt.run(totalBytes));
+        withBusyRetry(() => writeStmt.run());
       } catch (error) {
         reportDiagnostic(
           "snapshot-store",

@@ -360,6 +360,55 @@ describe("vacuum committed-byte counter and fast path (#396)", () => {
     });
   });
 
+  it("orders newest lineage bytes by created_at and snapshot_id for retention", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      const large = 3_670_016;
+      for (let index = 0; index < 3; index++) {
+        seedRow(db, "/order.ts", `order-${index}`, 1, 1000 + index, 16);
+      }
+      const newestId = seedRow(db, "/order.ts", "order-3", large / 16, 1003, large);
+
+      const result = vacuumSnapshots(db, { protectSnapshotIds: [newestId] });
+
+      expect(result.evicted).toBe(2);
+      expect(result.totalBytes).toBe(large + 16);
+      const remaining = (
+        db
+          .prepare("SELECT snapshot_hash FROM file_snapshots WHERE path = ? ORDER BY created_at")
+          .all("/order.ts") as { snapshot_hash: string }[]
+      ).map((row) => row.snapshot_hash);
+      expect(remaining).toEqual(["order-2", "order-3"]);
+    });
+  });
+
+  it("takes no write transaction on a healthy reopen", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      seedRow(store.db, "/healthy.ts", "healthy", 1, 1000, 48);
+      shutdownHashStore();
+      const recorded: string[] = [];
+      const proto = DatabaseSync.prototype as unknown as { exec: (sql: string) => unknown };
+      const originalExec = proto.exec;
+      proto.exec = function patchedExec(this: unknown, sql: string) {
+        recorded.push(sql);
+        return originalExec.call(this, sql);
+      };
+      try {
+        const reopened = await loadHashStore();
+        expect(counterBytes(reopened.db)).toBe(48);
+      } finally {
+        proto.exec = originalExec;
+      }
+      expect(
+        recorded.some((sql) =>
+          /BEGIN IMMEDIATE|DROP TRIGGER|CREATE TRIGGER|UPDATE snapshot_committed_bytes/i.test(sql),
+        ),
+      ).toBe(false);
+    });
+  });
+
   it("defers the pin probe in a full sweep when the store is under budget and within retention", async () => {
     await withTempHome(async () => {
       await withSqlTrace(async (events) => {
