@@ -21,7 +21,10 @@ describe("strict hashline tool loop", () => {
 
       await editTool.execute(
         "e1",
-        { file: "sample.ts", edits: [{ anchor_from: betaRef, anchor_to: betaRef, text: "BETA" }] },
+        {
+          file: "sample.ts",
+          edits: [{ at: "in-place", anchor_from: betaRef, anchor_to: betaRef, text: "BETA" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -32,7 +35,9 @@ describe("strict hashline tool loop", () => {
           "e2",
           {
             file: "sample.ts",
-            edits: [{ anchor_from: betaRef, anchor_to: betaRef, text: "BETA-AGAIN" }],
+            edits: [
+              { at: "in-place", anchor_from: betaRef, anchor_to: betaRef, text: "BETA-AGAIN" },
+            ],
           },
           undefined,
           undefined,
@@ -57,7 +62,9 @@ describe("strict hashline tool loop", () => {
         "e3",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: freshRef, anchor_to: freshRef, text: "BETA-AGAIN" }],
+          edits: [
+            { at: "in-place", anchor_from: freshRef, anchor_to: freshRef, text: "BETA-AGAIN" },
+          ],
         },
         undefined,
         undefined,
@@ -84,7 +91,9 @@ describe("strict hashline tool loop", () => {
         "e1",
         {
           file: "empty.ts",
-          edits: [{ anchor_from: emptyHash, anchor_to: emptyHash, text: "first\nsecond" }],
+          edits: [
+            { at: "in-place", anchor_from: emptyHash, anchor_to: emptyHash, text: "first\nsecond" },
+          ],
         },
         undefined,
         undefined,
@@ -116,7 +125,10 @@ describe("CRLF line ending preservation", () => {
 
       await editTool.execute(
         "e1",
-        { file: "crlf.ts", edits: [{ anchor_from: betaRef, anchor_to: betaRef, text: "BETA" }] },
+        {
+          file: "crlf.ts",
+          edits: [{ at: "in-place", anchor_from: betaRef, anchor_to: betaRef, text: "BETA" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -142,7 +154,10 @@ describe("CRLF line ending preservation", () => {
 
       await editTool.execute(
         "e1",
-        { file: "lf.ts", edits: [{ anchor_from: betaRef, anchor_to: betaRef, text: "BETA" }] },
+        {
+          file: "lf.ts",
+          edits: [{ at: "in-place", anchor_from: betaRef, anchor_to: betaRef, text: "BETA" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -179,7 +194,10 @@ describe("UTF-8 BOM handling", () => {
 
       await editTool.execute(
         "e1",
-        { file: "bom.ts", edits: [{ anchor_from: betaRef, anchor_to: betaRef, text: "BETA" }] },
+        {
+          file: "bom.ts",
+          edits: [{ at: "in-place", anchor_from: betaRef, anchor_to: betaRef, text: "BETA" }],
+        },
         undefined,
         undefined,
         ctx,

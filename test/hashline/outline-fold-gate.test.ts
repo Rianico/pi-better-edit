@@ -103,7 +103,9 @@ describe("outline fold gate (acceptance for #263)", () => {
           "e1",
           {
             file: "sample.ts",
-            edits: [{ anchor_from: from, anchor_to: to, text: "const REPLACED = 1;" }],
+            edits: [
+              { at: "in-place", anchor_from: from, anchor_to: to, text: "const REPLACED = 1;" },
+            ],
           },
           undefined,
           undefined,
@@ -144,7 +146,7 @@ describe("outline fold gate (acceptance for #263)", () => {
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: version, anchor_to: version, text: replacement }],
+          edits: [{ at: "in-place", anchor_from: version, anchor_to: version, text: replacement }],
         },
         undefined,
         undefined,
@@ -259,7 +261,7 @@ describe("outline fold gate (acceptance for #263)", () => {
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: from, anchor_to: to, text: replacement }],
+          edits: [{ at: "in-place", anchor_from: from, anchor_to: to, text: replacement }],
         },
         undefined,
         undefined,

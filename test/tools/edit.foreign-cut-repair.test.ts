@@ -59,6 +59,7 @@ function cutRequest(ht: string[], hs: string[]): NormalizedEditRequest {
     file: "target.txt",
     edits: [
       {
+        at: "in-place",
         anchor_from: ht[0]!,
         anchor_to: ht[0]!,
         text_ref: { anchor_from: hs[1]!, anchor_to: hs[2]!, file: "source.txt", mode: "cut" },
@@ -76,7 +77,10 @@ async function triggerRepair(
   await readTool.execute("r9", { file: "misc.txt" }, undefined, undefined, ctx);
   const hm = await lineHashes("m\nn\n", join(cwd, "misc.txt"));
   const result = await execute(
-    admit({ file: "misc.txt", edits: [{ anchor_from: hm[1]!, anchor_to: hm[1]!, text: "N" }] }),
+    admit({
+      file: "misc.txt",
+      edits: [{ at: "in-place", anchor_from: hm[1]!, anchor_to: hm[1]!, text: "N" }],
+    }),
     cwd,
     { sessionKey: TEST_SESSION_ID },
   );
@@ -373,7 +377,7 @@ describe("foreign-cut durability: window state, intent record, next-run repair (
       const later = await execute(
         admit({
           file: "target.txt",
-          edits: [{ anchor_from: htPost[0]!, anchor_to: htPost[0]!, text: "B" }],
+          edits: [{ at: "in-place", anchor_from: htPost[0]!, anchor_to: htPost[0]!, text: "B" }],
         }),
         cwd,
         { sessionKey: TEST_SESSION_ID },

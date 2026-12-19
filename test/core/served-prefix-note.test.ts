@@ -218,7 +218,9 @@ describe("edit result content carries the note", () => {
         "e1",
         {
           file: "sample.txt",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: ambiguous }],
+          edits: [
+            { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: ambiguous },
+          ],
         } as any,
         undefined,
         undefined,
@@ -245,7 +247,9 @@ describe("edit result content carries the note", () => {
         "e1",
         {
           file: "sample.txt",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "plain" }],
+          edits: [
+            { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "plain" },
+          ],
         } as any,
         undefined,
         undefined,

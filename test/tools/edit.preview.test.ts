@@ -27,7 +27,7 @@ describe("compPreview", () => {
       const preview = await compPreview(
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
         },
         cwd,
         ctx,
@@ -46,7 +46,7 @@ describe("compPreview", () => {
       const preview = await compPreview(
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BETA" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BETA" }],
         },
         cwd,
         ctx,
@@ -65,7 +65,7 @@ describe("compPreview", () => {
       const preview = await compPreview(
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
         },
         cwd,
         ctx,
@@ -83,7 +83,7 @@ describe("compPreview", () => {
       const preview = await compPreview(
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
         },
         cwd,
         ctx,
@@ -101,7 +101,7 @@ describe("compPreview", () => {
       const preview = await compPreview(
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
         },
         cwd,
         ctx,
@@ -136,7 +136,7 @@ describe("compPreview", () => {
       const preview = await compPreview(
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
         },
         cwd,
         ctx,
@@ -157,7 +157,7 @@ describe("issue #165 — session-backed preview", () => {
       const preview = await compPreview(
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
         },
         cwd,
         ctx,
@@ -174,7 +174,7 @@ describe("issue #165 — session-backed preview", () => {
       const preview = await compPreview(
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
         },
         cwd,
         {
@@ -209,7 +209,10 @@ describe("compPreview — served-state staleness surfacing", () => {
       await writeFile(path, "alpha\nBETA\ngamma\n", "utf-8");
 
       const preview = await compPreview(
-        { file: "sample.ts", edits: [{ anchor_from: alphaRef, anchor_to: gammaRef, text: "X" }] },
+        {
+          file: "sample.ts",
+          edits: [{ at: "in-place", anchor_from: alphaRef, anchor_to: gammaRef, text: "X" }],
+        },
         cwd,
         ctx,
       );
@@ -244,7 +247,7 @@ describe("compPreview — served-state staleness surfacing", () => {
       const preview = await compPreview(
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[3]!, text: "X" }],
+          edits: [{ at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[3]!, text: "X" }],
         },
         cwd,
         ctx,
@@ -261,7 +264,7 @@ describe("compPreview — served-state staleness surfacing", () => {
       const preview = await compPreview(
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[2]!, text: "X" }],
+          edits: [{ at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[2]!, text: "X" }],
         },
         cwd,
         ctx,
@@ -282,7 +285,7 @@ describe("compPreview — served-state staleness surfacing", () => {
       const preview = await compPreview(
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[2]!, text: "BBB" }],
+          edits: [{ at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[2]!, text: "BBB" }],
         },
         cwd,
         ctx,
@@ -339,7 +342,7 @@ describe("renderCall preview", () => {
       tool.renderCall(
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
         },
         harness.theme,
         harness.context,
@@ -366,7 +369,7 @@ describe("renderCall preview", () => {
       tool.renderCall(
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[2]!, text: "X" }],
+          edits: [{ at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[2]!, text: "X" }],
         },
         harness.theme,
         harness.context,
@@ -422,7 +425,9 @@ describe("renderCall preview", () => {
         tool.renderCall(
           {
             file: "sample.ts",
-            edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
+            edits: [
+              { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" },
+            ],
           },
           harness.theme,
           harness.context,
@@ -458,7 +463,9 @@ describe("renderCall preview", () => {
         tool.renderCall(
           {
             file: "sample.ts",
-            edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
+            edits: [
+              { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" },
+            ],
           },
           harness.theme,
           harness.context,
@@ -467,7 +474,9 @@ describe("renderCall preview", () => {
         tool.renderCall(
           {
             file: "sample.ts",
-            edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "CCC" }],
+            edits: [
+              { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "CCC" },
+            ],
           },
           harness.theme,
           harness.context,
@@ -495,7 +504,7 @@ describe("compPreview — noop", () => {
       const preview = await compPreview(
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" }],
         },
         cwd,
         ctx,

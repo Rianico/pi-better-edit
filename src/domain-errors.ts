@@ -71,7 +71,9 @@ export type DomainWarningCode =
   | "W_NOOP"
   | "W_NOOP_INSERT"
   | "W_EOL_REWRITTEN"
-  | "W_UNSERVED_INTERIOR";
+  | "W_UNSERVED_INTERIOR"
+  | "W_TEXT_REF_HINT"
+  | "W_INSERT_PLACEMENT_HINT";
 
 /**
  * SAFETY: one served row — position is 0-based, hash is the anchor string. Canon evidence is not a
@@ -563,6 +565,16 @@ export interface WarningPayloadMap {
     unservedLines: readonly number[];
     replacedLineCount: number;
   };
+  W_TEXT_REF_HINT: {
+    file: string;
+    lineCount: number;
+    anchorFrom: string;
+    anchorTo: string;
+  };
+  W_INSERT_PLACEMENT_HINT: {
+    placement: "before" | "after";
+    lineCount: number;
+  };
 }
 
 function neverServedShapeFormat(payload: WarningPayloadMap["W_NEVER_SERVED_SHAPE"]): string {
@@ -680,6 +692,16 @@ export const WARNING_REGISTRY: {
     format: ({ unservedLines, replacedLineCount }) =>
       formatUnservedSpanMessage({ voice: "hint", unservedLines, replacedLineCount }),
   },
+  W_TEXT_REF_HINT: {
+    audience: "MODEL",
+    format: ({ file, lineCount, anchorFrom, anchorTo }) =>
+      `Replacement text repeats ${lineCount} served line${lineCount === 1 ? "" : "s"} from ${file} (anchors ${anchorFrom}–${anchorTo}).`,
+  },
+  W_INSERT_PLACEMENT_HINT: {
+    audience: "MODEL",
+    format: ({ placement, lineCount }) =>
+      `In-place replacement repeats the anchor line as its ${placement === "after" ? "first" : "last"} line and adds ${lineCount} new line${lineCount === 1 ? "" : "s"}.`,
+  },
 };
 
 /**
@@ -698,6 +720,22 @@ export function formatWarning<K extends DomainWarningCode>(
 ): string {
   const spec = WARNING_REGISTRY[code] as CodeSpec<WarningPayloadMap[K]>;
   return `[${spec.audience}] [${code}] ${spec.format(payload)}`;
+}
+
+export function buildTextRefHint(args: {
+  file: string;
+  lineCount: number;
+  anchorFrom: string;
+  anchorTo: string;
+}): string {
+  return `${formatWarning("W_TEXT_REF_HINT", args)} If the bytes were copied or moved from that file, use "text_ref": { "file": ${JSON.stringify(args.file)}, "anchor_from": ${JSON.stringify(args.anchorFrom)}, "anchor_to": ${JSON.stringify(args.anchorTo)}, "mode": "copy" } ("cut" also removes the source span).`;
+}
+
+export function buildInsertPlacementHint(args: {
+  placement: "before" | "after";
+  lineCount: number;
+}): string {
+  return `${formatWarning("W_INSERT_PLACEMENT_HINT", args)} If the anchor line is unchanged, use "at": "${args.placement}" with only the ${args.lineCount} new line${args.lineCount === 1 ? "" : "s"}.`;
 }
 
 /** The read tier's registry: the body only — `formatReadWarning` adds the bare `[<CODE>]` header. */

@@ -49,7 +49,7 @@ describe("regEdit", () => {
         "e1",
         {
           file: "sample.txt",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
         },
         undefined,
         undefined,
@@ -74,7 +74,9 @@ describe("regEdit", () => {
         "e1",
         {
           file: "sample.txt",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[2]!, text: "BBB\nCCC" }],
+          edits: [
+            { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[2]!, text: "BBB\nCCC" },
+          ],
         },
         undefined,
         undefined,
@@ -99,7 +101,7 @@ describe("regEdit", () => {
         "e1",
         {
           file: "sample.txt",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "" }],
         },
         undefined,
         undefined,
@@ -124,7 +126,7 @@ describe("regEdit", () => {
         "e1",
         {
           file: "sample.txt",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" }],
         },
         undefined,
         undefined,
@@ -143,7 +145,10 @@ describe("regEdit", () => {
       await expect(
         editTool.execute(
           "e1",
-          { file: "sample.txt", edits: [{ anchor_from: "ZZZZ", anchor_to: "ZZZZ", text: "x" }] },
+          {
+            file: "sample.txt",
+            edits: [{ at: "in-place", anchor_from: "ZZZZ", anchor_to: "ZZZZ", text: "x" }],
+          },
           undefined,
           undefined,
           { cwd, sessionManager: testSessionManager } as any,
@@ -166,7 +171,7 @@ describe("regEdit", () => {
           "e1",
           {
             file: "sample.txt",
-            edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[1]!, text: "" }],
+            edits: [{ at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[1]!, text: "" }],
           },
           undefined,
           undefined,
@@ -189,6 +194,7 @@ describe("regEdit", () => {
         editTool.execute(
           "e1",
           {
+            at: "in-place",
             path: "sample.txt",
             anchor_from: hashes[1]!,
             anchor_to: hashes[1]!,
@@ -216,7 +222,7 @@ describe("regEdit", () => {
         "e1",
         {
           file: "sample.txt",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
         },
         undefined,
         undefined,
@@ -241,7 +247,7 @@ describe("regEdit", () => {
         "e1",
         {
           file: "crlf.txt",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BETA" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BETA" }],
         },
         undefined,
         undefined,

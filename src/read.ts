@@ -838,6 +838,7 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
                   row.hash,
                   row.position + 1,
                   snapshot,
+                  entry.prepared.normalized,
                 );
               }
             }

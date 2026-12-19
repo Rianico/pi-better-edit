@@ -228,7 +228,7 @@ edit({
       anchor_from: "szJx",
       anchor_to: "szJx",
       text: "  const maxRetries = 5;\n",
-      at?: "in-place"   // "in-place" (default) | "before" | "after"
+      at: "in-place",      // required: "in-place" | "before" | "after"
     }
   ],
   mode?: "general"      // "general" (default) | "literal" (declares served-row bytes as intended content)
@@ -241,8 +241,8 @@ An edit item carries **flat, discriminator-free semantics**: exactly one payload
 | Item key | Values | Meaning |
 | :--- | :--- | :--- |
 | `anchor_from` / `anchor_to` | bare 4-char hash anchors | Inclusive target range — both boundary lines are touched. |
-| `at` (optional) | `"in-place"` \| `"before"` \| `"after"` | Placement relative to the resolved range. **Omitted means `"in-place"`.** `"before"`/`"after"` insert at the range boundary and require a single-line resolved target; the underscore spelling `"in_place"` is refused — the canonical spelling is `"in-place"`. |
-| `text` | string | By-value payload — bare file content (`\n` joins lines). **`""` deletes the range when placed in-place** (no `at`). With `"before"`/`"after"` an empty `text` does NOT delete: it writes nothing and the call narrates `[W_NOOP_INSERT]` as a no-op. |
+| `at` (required) | `"in-place"` \| `"before"` \| `"after"` | **Required placement** relative to the resolved range — omitted or null is refused. `"before"`/`"after"` insert at the range boundary and require a single-line resolved target; the underscore spelling `"in_place"` is refused — the canonical spelling is `"in-place"`. |
+| `text` | string | By-value payload — bare file content (`\n` joins lines). **`""` deletes the range when `at` is `"in-place"`**. With `"before"`/`"after"` an empty `text` does NOT delete: it writes nothing and the call narrates `[W_NOOP_INSERT]` as a no-op. |
 | `text_ref` | `{ anchor_from, anchor_to, file?, mode }` | By-reference payload — the bytes of a `served span` bounded by two anchors of the file it names. `mode` is **required** (never inferred): `"copy"` re-inserts the span and keeps the source; `"cut"` additionally retires it. `file` may name another served file — a **foreign-source copy** (never called "cross-file" here; that word named a dropped multi-file batching idea). Both modes apply to a foreign file, and a foreign `cut` commits insert and retirement as one correlated transaction. |
 
 The EOF rule: `at: "after"` on the final anchor splices after the last line's content, before the file's existing trailing newline (if any) — it never adds or removes a terminator of its own. `text` splits literally on `\n`, so a trailing newline is one more (empty) line, never a terminator:
@@ -257,12 +257,12 @@ The EOF rule: `at: "after"` on the final anchor splices after the last line's co
 Before it writes, every `edit` verifies the span's **interior** rows against the served record — the two boundary anchors do not prove the lines between them reached your context. The effective [`edit.span_mode`](#span-mode) decides what an unserved interior row means: `hint` (the default) applies the edit and discloses the gap, while `strict` refuses before the write with rowless `[E_UNSERVED_RANGE]`.
 
 ##### Example Items
-- **In-place replacement**: `{ anchor_from: "a1bX", anchor_to: "c3dX", text: "new code\n" }`
-- **In-place deletion**: `{ anchor_from: "a1bX", anchor_to: "c3dX", text: "" }`
+- **In-place replacement**: `{ anchor_from: "a1bX", anchor_to: "c3dX", at: "in-place", text: "new code\n" }`
+- **In-place deletion**: `{ anchor_from: "a1bX", anchor_to: "c3dX", at: "in-place", text: "" }`
 - **Before / After insertion**: `{ anchor_from: "kQmx", anchor_to: "kQmx", at: "after", text: "// note\n" }`
-- **By-reference copy**: `{ anchor_from: "m2zX", anchor_to: "m2zX", text_ref: { anchor_from: "d2xX", anchor_to: "d2xX", mode: "copy" } }`
-- **By-reference cut**: `{ anchor_from: "m2zX", anchor_to: "m2zX", text_ref: { anchor_from: "d2xX", anchor_to: "e5vX", mode: "cut" } }`
-- **Foreign-source cut**: `{ anchor_from: "m2zX", anchor_to: "m2zX", text_ref: { anchor_from: "g7tX", anchor_to: "h3sX", file: "src/helper.ts", mode: "cut" } }`
+- **By-reference copy**: `{ anchor_from: "m2zX", anchor_to: "m2zX", at: "in-place", text_ref: { anchor_from: "d2xX", anchor_to: "d2xX", mode: "copy" } }`
+- **By-reference cut**: `{ anchor_from: "m2zX", anchor_to: "m2zX", at: "in-place", text_ref: { anchor_from: "d2xX", anchor_to: "e5vX", mode: "cut" } }`
+- **Foreign-source cut**: `{ anchor_from: "m2zX", anchor_to: "m2zX", at: "in-place", text_ref: { anchor_from: "g7tX", anchor_to: "h3sX", file: "src/helper.ts", mode: "cut" } }`
 
 ### 3. `undo_last_edit`
 Restores the previous content at the effective EOL recorded by the edit, plus the original anchors. A pre-edit line-ending mixture is not restored; the read warning disclosed it and the edit warning reports the rewrite. Correlated cut transactions still revert byte-exactly.
@@ -462,6 +462,8 @@ A host that calls raw `AgentSession.dispose()` emits no `session_shutdown`, so i
 | `[W_NOOP_INSERT]` | `[MODEL]` | Empty insertion with `before`/`after` writes zero bytes. |
 | `[W_EOL_REWRITTEN]` | `[MODEL]` | EOL normalized to the effective EOL; names the target, source, number of pre-image terminators changed, and the normalized-undo consequence. |
 | `[W_UNSERVED_INTERIOR]` | `[MODEL]` | Hint mode replaced interior lines this session never served; names the replaced file-line count, the unserved count, and the exact unserved file lines. Strict mode refuses such spans instead. |
+| `[W_TEXT_REF_HINT]` | `[MODEL]` | Replacement text repeats served lines from another file served this session; names the source, anchors, and equivalent `text_ref` payload. Applied verbatim. |
+| `[W_INSERT_PLACEMENT_HINT]` | `[MODEL]` | An `in-place` single-line replacement repeats the anchor line and adds lines; names `at: "after"` or `"before"` with only the new lines. Applied verbatim. |
 
 
 ### Read Warnings (`[W_*]`)

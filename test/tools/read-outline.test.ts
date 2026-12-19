@@ -135,6 +135,7 @@ describe("read mode outline", () => {
           file: "sample.ts",
           edits: [
             {
+              at: "in-place",
               anchor_from: extractHash(first!),
               anchor_to: extractHash(first!),
               text: 'const VERSION = "2.0";',

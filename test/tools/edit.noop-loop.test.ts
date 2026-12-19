@@ -21,7 +21,9 @@ describe("edit tool noop-loop guard", () => {
       const hashes = await readSample(ctx, readTool);
       const payload = {
         file: "sample.ts",
-        edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: NOOP_LINE_1 }],
+        edits: [
+          { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: NOOP_LINE_1 },
+        ],
       };
 
       const first = await editTool.execute("e1", payload, undefined, undefined, ctx);
@@ -52,7 +54,9 @@ describe("edit tool noop-loop guard", () => {
       const hashes = await readSample(ctx, readTool);
       const noopPayload = {
         file: "sample.ts",
-        edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: NOOP_LINE_1 }],
+        edits: [
+          { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: NOOP_LINE_1 },
+        ],
       };
 
       await editTool.execute("e1", noopPayload, undefined, undefined, ctx);
@@ -61,7 +65,7 @@ describe("edit tool noop-loop guard", () => {
         "e2",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "AAA" }],
+          edits: [{ at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "AAA" }],
         },
         undefined,
         undefined,
@@ -84,7 +88,9 @@ describe("edit tool noop-loop guard", () => {
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: NOOP_LINE_1 }],
+          edits: [
+            { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: NOOP_LINE_1 },
+          ],
         },
         undefined,
         undefined,
@@ -94,7 +100,7 @@ describe("edit tool noop-loop guard", () => {
         "e2",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[2]!, anchor_to: hashes[2]!, text: "ccc" }],
+          edits: [{ at: "in-place", anchor_from: hashes[2]!, anchor_to: hashes[2]!, text: "ccc" }],
         },
         undefined,
         undefined,
@@ -105,7 +111,9 @@ describe("edit tool noop-loop guard", () => {
         "e3",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: NOOP_LINE_1 }],
+          edits: [
+            { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: NOOP_LINE_1 },
+          ],
         },
         undefined,
         undefined,
@@ -130,7 +138,9 @@ describe("edit tool noop-loop guard", () => {
         .map((line) => extractHash(line));
       const payloadA = {
         file: "sample.ts",
-        edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: NOOP_LINE_1 }],
+        edits: [
+          { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: NOOP_LINE_1 },
+        ],
       };
       await editTool.execute("a1", payloadA, undefined, undefined, ctx);
       await editTool.execute("a2", payloadA, undefined, undefined, ctx);
@@ -139,7 +149,14 @@ describe("edit tool noop-loop guard", () => {
         "b1",
         {
           file: "other.ts",
-          edits: [{ anchor_from: otherHashes[1]!, anchor_to: otherHashes[1]!, text: NOOP_LINE_1 }],
+          edits: [
+            {
+              at: "in-place",
+              anchor_from: otherHashes[1]!,
+              anchor_to: otherHashes[1]!,
+              text: NOOP_LINE_1,
+            },
+          ],
         },
         undefined,
         undefined,
@@ -164,7 +181,9 @@ describe("edit tool noop-loop guard", () => {
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: NOOP_LINE_1 }],
+          edits: [
+            { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: NOOP_LINE_1 },
+          ],
         },
         undefined,
         undefined,
@@ -175,7 +194,9 @@ describe("edit tool noop-loop guard", () => {
         "e2",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: NOOP_LINE_1 }],
+          edits: [
+            { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: NOOP_LINE_1 },
+          ],
         },
         undefined,
         undefined,
@@ -190,7 +211,9 @@ describe("edit tool noop-loop guard", () => {
           "e3",
           {
             file: "sample.ts",
-            edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: NOOP_LINE_1 }],
+            edits: [
+              { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: NOOP_LINE_1 },
+            ],
           },
           undefined,
           undefined,
@@ -208,7 +231,9 @@ describe("edit tool noop-loop guard", () => {
       const hashes = await readSample(ctx, readTool);
       const payload = {
         file: "sample.ts",
-        edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: NOOP_LINE_1 }],
+        edits: [
+          { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: NOOP_LINE_1 },
+        ],
       };
 
       await editTool.execute("e1", payload, undefined, undefined, ctx);
@@ -225,7 +250,7 @@ describe("edit tool noop-loop guard", () => {
         "e4",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: servedHash, anchor_to: servedHash, text: "BBB" }],
+          edits: [{ at: "in-place", anchor_from: servedHash, anchor_to: servedHash, text: "BBB" }],
         },
         undefined,
         undefined,
@@ -245,7 +270,9 @@ describe("edit tool noop-loop guard", () => {
         const preview = await compPreview(
           {
             file: "sample.ts",
-            edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: NOOP_LINE_1 }],
+            edits: [
+              { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: NOOP_LINE_1 },
+            ],
           },
           cwd,
           ctx,
@@ -257,7 +284,9 @@ describe("edit tool noop-loop guard", () => {
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: NOOP_LINE_1 }],
+          edits: [
+            { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: NOOP_LINE_1 },
+          ],
         },
         undefined,
         undefined,

@@ -37,8 +37,13 @@ describe("multi-item edit error propagation", () => {
           {
             file: "bad-anchor.txt",
             edits: [
-              { anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ALPHA" },
-              { anchor_from: `${hashes[1]}│beta`, anchor_to: hashes[1]!, text: "BETA" },
+              { at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ALPHA" },
+              {
+                at: "in-place",
+                anchor_from: `${hashes[1]}│beta`,
+                anchor_to: hashes[1]!,
+                text: "BETA",
+              },
             ],
           },
           undefined,
@@ -67,8 +72,13 @@ describe("multi-item edit error propagation", () => {
           {
             file: "apply-loop.txt",
             edits: [
-              { anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ALPHA" },
-              { anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: `${hashes[1]}│beta` },
+              { at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ALPHA" },
+              {
+                at: "in-place",
+                anchor_from: hashes[1]!,
+                anchor_to: hashes[1]!,
+                text: `${hashes[1]}│beta`,
+              },
             ],
           },
           undefined,
@@ -100,8 +110,8 @@ describe("multi-item edit error propagation", () => {
           {
             file: "apply-failure.txt",
             edits: [
-              { anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ALPHA" },
-              { anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "beta" },
+              { at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ALPHA" },
+              { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "beta" },
             ],
           },
           undefined,
@@ -129,7 +139,7 @@ describe("multi-item edit error propagation", () => {
           {
             file: "apply-payload.txt",
             edits: [
-              { anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ALPHA" },
+              { at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ALPHA" },
               { anchor_from: hashes[1]!, anchor_to: hashes[3]!, text: "X", at: "before" },
             ],
           },
@@ -185,8 +195,8 @@ describe("batch abort serve-block preservation and isolation (spec D2, section 3
           {
             file: "batch-serve.txt",
             edits: [
-              { anchor_from: l1Ref, anchor_to: l1Ref, text: "L1" },
-              { anchor_from: l3Ref, anchor_to: l7Ref, text: "X" },
+              { at: "in-place", anchor_from: l1Ref, anchor_to: l1Ref, text: "L1" },
+              { at: "in-place", anchor_from: l3Ref, anchor_to: l7Ref, text: "X" },
             ],
           },
           undefined,
@@ -232,8 +242,8 @@ describe("batch abort serve-block preservation and isolation (spec D2, section 3
           {
             file: "batch-isolated.txt",
             edits: [
-              { anchor_from: l1Ref, anchor_to: l1Ref, text: "L1" },
-              { anchor_from: l3Ref, anchor_to: l7Ref, text: "X" },
+              { at: "in-place", anchor_from: l1Ref, anchor_to: l1Ref, text: "L1" },
+              { at: "in-place", anchor_from: l3Ref, anchor_to: l7Ref, text: "X" },
             ],
           },
           undefined,

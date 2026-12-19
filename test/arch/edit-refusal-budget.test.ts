@@ -56,15 +56,15 @@ const MALFORMED_INPUTS: unknown[] = [
   "bare-string",
   123,
   ["an", "array"],
-  { edits: [{ anchor_from: "aB3x", anchor_to: "cD4y", text: "x" }] },
-  { file: null, edits: [{ anchor_from: "aB3x", anchor_to: "cD4y", text: "x" }] },
+  { edits: [{ at: "in-place", anchor_from: "aB3x", anchor_to: "cD4y", text: "x" }] },
+  { file: null, edits: [{ at: "in-place", anchor_from: "aB3x", anchor_to: "cD4y", text: "x" }] },
   { file: "s.txt", edits: "nope" },
   { file: "s.txt", edits: [] },
-  { file: "s.txt", edits: [{ anchor_from: "aB3x", anchor_to: "cD4y" }] },
+  { file: "s.txt", edits: [{ at: "in-place", anchor_from: "aB3x", anchor_to: "cD4y" }] },
   { file: "s.txt", edits: [["aB3x", "cD4y", "x"]] },
   {
     file: "s.txt",
-    edits: [{ anchor_from: "aB3x", anchor_to: "cD4y", text: "x" }],
+    edits: [{ at: "in-place", anchor_from: "aB3x", anchor_to: "cD4y", text: "x" }],
     bogus: true,
   },
 ];
@@ -220,6 +220,13 @@ describe("edit refusal budget — deleted request bytes never render (T2 #327)",
       }),
       formatWarning("W_EOL_REWRITTEN", { target: "LF", source: "env", changed: 2 }),
       formatWarning("W_UNSERVED_INTERIOR", { unservedLines: [2], replacedLineCount: 3 }),
+      formatWarning("W_TEXT_REF_HINT", {
+        file: "source.ts",
+        lineCount: 2,
+        anchorFrom: "abcd",
+        anchorTo: "efgh",
+      }),
+      formatWarning("W_INSERT_PLACEMENT_HINT", { placement: "after", lineCount: 1 }),
       formatReadWarning("W_MIXED_EOL", {
         crlf: 1,
         lf: 2,
@@ -251,7 +258,7 @@ describe("edit refusal budget — deleted request bytes never render (T2 #327)",
   });
 
   it("non-row │-suffix probe joins the registry terminator exactly once", () => {
-    const probe = { anchor_from: "x│", anchor_to: "x│", text: "x" };
+    const probe = { at: "in-place", anchor_from: "x│", anchor_to: "x│", text: "x" };
     let direct: unknown;
     try {
       resEdit(probe);

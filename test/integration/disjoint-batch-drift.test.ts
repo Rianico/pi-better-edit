@@ -24,8 +24,8 @@ describe("disjoint batch drift gap", () => {
         {
           file: "sample.ts",
           edits: [
-            { anchor_from: bRef, anchor_to: bRef, text: "B" },
-            { anchor_from: hRef, anchor_to: hRef, text: "H" },
+            { at: "in-place", anchor_from: bRef, anchor_to: bRef, text: "B" },
+            { at: "in-place", anchor_from: hRef, anchor_to: hRef, text: "H" },
           ],
         },
         undefined,
@@ -61,7 +61,10 @@ describe("disjoint batch drift gap", () => {
       await writeFile(path, "a\nb\nc\nd\nE\n", "utf-8");
       const result = await editTool.execute(
         "e1",
-        { file: "sample.ts", edits: [{ anchor_from: bRef, anchor_to: bRef, text: "B" }] },
+        {
+          file: "sample.ts",
+          edits: [{ at: "in-place", anchor_from: bRef, anchor_to: bRef, text: "B" }],
+        },
         undefined,
         undefined,
         ctx,

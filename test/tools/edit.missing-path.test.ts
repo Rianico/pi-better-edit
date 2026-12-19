@@ -16,7 +16,9 @@ describe("edit — missing file fails closed", () => {
         .execute(
           {
             file: null,
-            edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
+            edits: [
+              { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" },
+            ],
           },
           undefined,
           ctx,
@@ -46,7 +48,7 @@ describe("edit — missing file fails closed", () => {
       const result = await tool.preview(
         {
           file: null,
-          edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "AAA" }],
+          edits: [{ at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "AAA" }],
         },
         cwd,
         ctx,
@@ -73,11 +75,7 @@ describe("edit — missing file fails closed", () => {
           "e1",
           {
             edits: [
-              {
-                anchor_from: hashes[1]!,
-                anchor_to: hashes[1]!,
-                text: "BBB",
-              },
+              { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" },
             ],
           },
           undefined,
@@ -99,7 +97,7 @@ describe("edit — missing file fails closed", () => {
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
         },
         undefined,
         undefined,

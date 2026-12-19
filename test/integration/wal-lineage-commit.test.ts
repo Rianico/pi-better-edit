@@ -91,7 +91,10 @@ describe("WAL lineage commit from the working buffer", () => {
 
       await editTool.execute(
         "e1",
-        { file: "dup.txt", edits: [{ anchor_from: first, anchor_to: first, text: "" }] },
+        {
+          file: "dup.txt",
+          edits: [{ at: "in-place", anchor_from: first, anchor_to: first, text: "" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -131,7 +134,10 @@ describe("WAL lineage commit from the working buffer", () => {
 
       await editTool.execute(
         "e1",
-        { file: "insert.txt", edits: [{ anchor_from: b, anchor_to: b, text: "b1\nb2" }] },
+        {
+          file: "insert.txt",
+          edits: [{ at: "in-place", anchor_from: b, anchor_to: b, text: "b1\nb2" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -160,7 +166,10 @@ describe("WAL lineage commit from the working buffer", () => {
 
       await editTool.execute(
         "e1",
-        { file: "revert.txt", edits: [{ anchor_from: bravo, anchor_to: bravo, text: "BRAVO" }] },
+        {
+          file: "revert.txt",
+          edits: [{ at: "in-place", anchor_from: bravo, anchor_to: bravo, text: "BRAVO" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -177,7 +186,9 @@ describe("WAL lineage commit from the working buffer", () => {
         "e2",
         {
           file: "revert.txt",
-          edits: [{ anchor_from: bravoUpper, anchor_to: bravoUpper, text: "bravo" }],
+          edits: [
+            { at: "in-place", anchor_from: bravoUpper, anchor_to: bravoUpper, text: "bravo" },
+          ],
         },
         undefined,
         undefined,

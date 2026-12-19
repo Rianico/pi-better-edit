@@ -191,6 +191,8 @@ export type HEdit = {
   hash_bounds: [Anchor, Anchor];
   placement?: EditPlacement;
   source?: SpanSourceRef;
+  /** Internal: suppresses applied placement hints for materialized references. */
+  suppressPlacementHint?: boolean;
 };
 export type RHEdit = {
   content_lines: string[];

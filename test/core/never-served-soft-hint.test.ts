@@ -158,7 +158,9 @@ describe("edit tool never-served success plus hint", () => {
         "e1",
         {
           file: "sample.txt",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: submitted }],
+          edits: [
+            { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: submitted },
+          ],
         } as any,
         undefined,
         undefined,
@@ -192,8 +194,8 @@ describe("edit tool never-served success plus hint", () => {
         {
           file: "sample.txt",
           edits: [
-            { anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: first },
-            { anchor_from: hashes[2]!, anchor_to: hashes[2]!, text: second },
+            { at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: first },
+            { at: "in-place", anchor_from: hashes[2]!, anchor_to: hashes[2]!, text: second },
           ],
         } as any,
         undefined,
@@ -286,7 +288,7 @@ describe("noop edit carries no never-served hint", () => {
         "e1",
         {
           file: "sample.txt",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "two" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "two" }],
         } as any,
         undefined,
         undefined,

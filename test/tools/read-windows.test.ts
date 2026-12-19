@@ -247,7 +247,12 @@ describe("read tool — windows", () => {
         {
           file: "windows.ts",
           edits: [
-            { anchor_from: byLine.get("line 1")!, anchor_to: byLine.get("line 12")!, text: "X" },
+            {
+              at: "in-place",
+              anchor_from: byLine.get("line 1")!,
+              anchor_to: byLine.get("line 12")!,
+              text: "X",
+            },
           ],
         },
         undefined,
@@ -282,7 +287,12 @@ describe("read tool — windows", () => {
         {
           file: "overlap.ts",
           edits: [
-            { anchor_from: byLine.get("line 2")!, anchor_to: byLine.get("line 3")!, text: "X" },
+            {
+              at: "in-place",
+              anchor_from: byLine.get("line 2")!,
+              anchor_to: byLine.get("line 3")!,
+              text: "X",
+            },
           ],
         },
         undefined,
@@ -475,7 +485,7 @@ describe("read tool — multi-window budget vs intrinsic line cap", () => {
           "e1",
           {
             file: "huge.txt",
-            edits: [{ anchor_from: omitted, anchor_to: omitted, text: "replaced" }],
+            edits: [{ at: "in-place", anchor_from: omitted, anchor_to: omitted, text: "replaced" }],
           },
           undefined,
           undefined,
@@ -504,7 +514,7 @@ describe("read tool — multi-window budget vs intrinsic line cap", () => {
         "e3",
         {
           file: "huge.txt",
-          edits: [{ anchor_from: anchor, anchor_to: anchor, text: "replaced" }],
+          edits: [{ at: "in-place", anchor_from: anchor, anchor_to: anchor, text: "replaced" }],
         },
         undefined,
         undefined,

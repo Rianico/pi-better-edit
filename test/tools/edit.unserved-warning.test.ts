@@ -74,7 +74,7 @@ describe("unserved interior replaced under hint mode", () => {
       const result = await applied(
         admit({
           file: "sample.txt",
-          edits: [{ anchor_from: h[2]!, anchor_to: h[6]!, text: "X\nY\nZ\nW\nV" }],
+          edits: [{ at: "in-place", anchor_from: h[2]!, anchor_to: h[6]!, text: "X\nY\nZ\nW\nV" }],
         }),
         cwd,
       );
@@ -98,7 +98,7 @@ describe("unserved interior replaced under hint mode", () => {
       const result = await applied(
         admit({
           file: "sample.txt",
-          edits: [{ anchor_from: h[1]!, anchor_to: h[3]!, text: "M" }],
+          edits: [{ at: "in-place", anchor_from: h[1]!, anchor_to: h[3]!, text: "M" }],
         }),
         cwd,
       );
@@ -123,7 +123,7 @@ describe("unserved interior replaced under hint mode", () => {
       const result = await applied(
         admit({
           file: "sample.txt",
-          edits: [{ anchor_from: h[1]!, anchor_to: h[8]!, text: "R" }],
+          edits: [{ at: "in-place", anchor_from: h[1]!, anchor_to: h[8]!, text: "R" }],
         }),
         cwd,
       );
@@ -150,8 +150,8 @@ describe("unserved interior replaced under hint mode", () => {
         admit({
           file: "sample.txt",
           edits: [
-            { anchor_from: h[1]!, anchor_to: h[3]!, text: "A1\nA2\nA3" },
-            { anchor_from: h[5]!, anchor_to: h[7]!, text: "B1\nB2\nB3" },
+            { at: "in-place", anchor_from: h[1]!, anchor_to: h[3]!, text: "A1\nA2\nA3" },
+            { at: "in-place", anchor_from: h[5]!, anchor_to: h[7]!, text: "B1\nB2\nB3" },
           ],
         }),
         cwd,
@@ -174,7 +174,7 @@ describe("unserved interior replaced under hint mode", () => {
       const result = await applied(
         admit({
           file: "sample.txt",
-          edits: [{ anchor_from: h[1]!, anchor_to: h[1]!, text: "two" }],
+          edits: [{ at: "in-place", anchor_from: h[1]!, anchor_to: h[1]!, text: "two" }],
         }),
         cwd,
       );
@@ -195,7 +195,7 @@ describe("unserved interior replaced under hint mode", () => {
       const result = await applied(
         admit({
           file: "sample.txt",
-          edits: [{ anchor_from: h[2]!, anchor_to: h[49]!, text: "blind" }],
+          edits: [{ at: "in-place", anchor_from: h[2]!, anchor_to: h[49]!, text: "blind" }],
         }),
         cwd,
       );
@@ -218,7 +218,7 @@ describe("unserved interior replaced under hint mode", () => {
       const hinted = await applied(
         admit({
           file: "sample.txt",
-          edits: [{ anchor_from: h[1]!, anchor_to: h[3]!, text: "M" }],
+          edits: [{ at: "in-place", anchor_from: h[1]!, anchor_to: h[3]!, text: "M" }],
         }),
         cwd,
       );
@@ -233,7 +233,7 @@ describe("unserved interior replaced under hint mode", () => {
       const refused = await execute(
         admit({
           file: "sample.txt",
-          edits: [{ anchor_from: h[1]!, anchor_to: h[3]!, text: "M" }],
+          edits: [{ at: "in-place", anchor_from: h[1]!, anchor_to: h[3]!, text: "M" }],
         }),
         cwd,
         { sessionKey: TEST_SESSION_ID },

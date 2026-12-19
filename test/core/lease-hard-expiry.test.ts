@@ -243,7 +243,10 @@ describe("the grant path treats an expired active lease as absent", () => {
         await expect(
           editTool.execute(
             "e1",
-            { file, edits: [{ anchor_from: expired, anchor_to: expired, text: "ALPHA" }] },
+            {
+              file,
+              edits: [{ at: "in-place", anchor_from: expired, anchor_to: expired, text: "ALPHA" }],
+            },
             undefined,
             undefined,
             ctx,

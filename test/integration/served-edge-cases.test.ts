@@ -39,7 +39,10 @@ describe("served-state edge cases for edit", () => {
 
       const applied = await editTool.execute(
         "e1",
-        { file: "sample.ts", edits: [{ anchor_from: l3Ref, anchor_to: l7Ref, text: "X" }] },
+        {
+          file: "sample.ts",
+          edits: [{ at: "in-place", anchor_from: l3Ref, anchor_to: l7Ref, text: "X" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -64,7 +67,10 @@ describe("served-state edge cases for edit", () => {
       try {
         await editTool.execute(
           "e1",
-          { file: "sample.ts", edits: [{ anchor_from: aRef, anchor_to: dRef, text: "X" }] },
+          {
+            file: "sample.ts",
+            edits: [{ at: "in-place", anchor_from: aRef, anchor_to: dRef, text: "X" }],
+          },
           undefined,
           undefined,
           ctx,
@@ -103,7 +109,10 @@ describe("served-state edge cases for edit", () => {
 
       const result = await editTool.execute(
         "e1",
-        { file: "sample.ts", edits: [{ anchor_from: aRef, anchor_to: aRef, text: "X" }] },
+        {
+          file: "sample.ts",
+          edits: [{ at: "in-place", anchor_from: aRef, anchor_to: aRef, text: "X" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -134,7 +143,7 @@ describe("served-state edge cases for edit", () => {
           "e1",
           {
             file: "sample.ts",
-            edits: [{ anchor_from: hashes[3]!, anchor_to: hashes[4]!, text: "X" }],
+            edits: [{ at: "in-place", anchor_from: hashes[3]!, anchor_to: hashes[4]!, text: "X" }],
           },
           undefined,
           undefined,
@@ -159,7 +168,9 @@ describe("served-state edge cases for edit", () => {
         "e2",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: servedFor("l4"), anchor_to: servedFor("l5"), text: "X" }],
+          edits: [
+            { at: "in-place", anchor_from: servedFor("l4"), anchor_to: servedFor("l5"), text: "X" },
+          ],
         },
         undefined,
         undefined,
@@ -189,7 +200,10 @@ describe("served-state edge cases for edit", () => {
       try {
         await editTool.execute(
           "e1",
-          { file: "sample.ts", edits: [{ anchor_from: firstRef, anchor_to: lastRef, text: "X" }] },
+          {
+            file: "sample.ts",
+            edits: [{ at: "in-place", anchor_from: firstRef, anchor_to: lastRef, text: "X" }],
+          },
           undefined,
           undefined,
           ctx,

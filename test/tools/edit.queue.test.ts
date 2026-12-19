@@ -21,7 +21,9 @@ describe("edit tool file mutation queue", () => {
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ALPHA" }],
+          edits: [
+            { at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ALPHA" },
+          ],
         },
         undefined,
         undefined,
@@ -33,7 +35,7 @@ describe("edit tool file mutation queue", () => {
         "e2",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BETA" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BETA" }],
         },
         undefined,
         undefined,
@@ -58,7 +60,9 @@ describe("edit tool file mutation queue", () => {
           "e1",
           {
             file: "target.ts",
-            edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ALPHA" }],
+            edits: [
+              { at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ALPHA" },
+            ],
           },
           undefined,
           undefined,
@@ -70,7 +74,9 @@ describe("edit tool file mutation queue", () => {
           "e2",
           {
             file: "link.ts",
-            edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BETA" }],
+            edits: [
+              { at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BETA" },
+            ],
           },
           undefined,
           undefined,
@@ -104,7 +110,9 @@ describe("edit tool file mutation queue", () => {
         "e1",
         {
           file: "sub/target.ts",
-          edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ALPHA" }],
+          edits: [
+            { at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "ALPHA" },
+          ],
         },
         undefined,
         undefined,
@@ -116,7 +124,7 @@ describe("edit tool file mutation queue", () => {
         "e2",
         {
           file: "linkdir/sub/target.ts",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BETA" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BETA" }],
         },
         undefined,
         undefined,

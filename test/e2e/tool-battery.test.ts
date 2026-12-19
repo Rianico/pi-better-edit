@@ -201,7 +201,10 @@ describe("tool battery (deterministic edit scenarios)", () => {
         rec,
         getTool("edit"),
         "edit",
-        { file: "b1.ts", edits: [{ anchor_from: anchor, anchor_to: anchor, text: "BBB" }] },
+        {
+          file: "b1.ts",
+          edits: [{ at: "in-place", anchor_from: anchor, anchor_to: anchor, text: "BBB" }],
+        },
         ctx,
       );
       rec.outcome = e1.ok ? "success" : "rejected";
@@ -224,7 +227,7 @@ describe("tool battery (deterministic edit scenarios)", () => {
         rec,
         getTool("edit"),
         "edit",
-        { file: "b2.ts", edits: [{ anchor_from: a, anchor_to: b, text: "X\nY" }] },
+        { file: "b2.ts", edits: [{ at: "in-place", anchor_from: a, anchor_to: b, text: "X\nY" }] },
         ctx,
       );
       rec.outcome = e1.ok ? "success" : "rejected";
@@ -248,7 +251,10 @@ describe("tool battery (deterministic edit scenarios)", () => {
         rec,
         getTool("edit"),
         "edit",
-        { file: "b3.ts", edits: [{ anchor_from: a, anchor_to: b, text: "X\nY\nZ" }] },
+        {
+          file: "b3.ts",
+          edits: [{ at: "in-place", anchor_from: a, anchor_to: b, text: "X\nY\nZ" }],
+        },
         ctx,
       );
       rec.outcome = e1.ok ? "success" : "rejected";
@@ -273,7 +279,7 @@ describe("tool battery (deterministic edit scenarios)", () => {
         rec,
         getTool("edit"),
         "edit",
-        { file: "b4.ts", edits: [{ anchor_from: a, anchor_to: b, text: "X\nY" }] },
+        { file: "b4.ts", edits: [{ at: "in-place", anchor_from: a, anchor_to: b, text: "X\nY" }] },
         ctx,
       );
       rec.outcome = e1.ok ? "success" : "rejected";
@@ -297,7 +303,7 @@ describe("tool battery (deterministic edit scenarios)", () => {
         rec,
         getTool("edit"),
         "edit",
-        { file: "b5.ts", edits: [{ anchor_from: a, anchor_to: b, text: "X\nY" }] },
+        { file: "b5.ts", edits: [{ at: "in-place", anchor_from: a, anchor_to: b, text: "X\nY" }] },
         ctx,
       );
       rec.outcome = e1.ok ? "success" : "rejected";
@@ -323,7 +329,7 @@ describe("tool battery (deterministic edit scenarios)", () => {
         rec,
         getTool("edit"),
         "edit",
-        { file: "b6.ts", edits: [{ anchor_from: a, anchor_to: b, text: "X\nY" }] },
+        { file: "b6.ts", edits: [{ at: "in-place", anchor_from: a, anchor_to: b, text: "X\nY" }] },
         ctx,
       );
       rec.outcome = e1.ok ? "success" : "rejected";
@@ -363,7 +369,10 @@ describe("tool battery (deterministic edit scenarios)", () => {
           rec,
           getTool("edit"),
           "edit",
-          { file: "b7.ts", edits: [{ anchor_from: a, anchor_to: b, text: "X\nY\nZ\nW\nV" }] },
+          {
+            file: "b7.ts",
+            edits: [{ at: "in-place", anchor_from: a, anchor_to: b, text: "X\nY\nZ\nW\nV" }],
+          },
           ctx,
         );
         rec.outcome = e1.ok ? "success" : "rejected";
@@ -386,7 +395,10 @@ describe("tool battery (deterministic edit scenarios)", () => {
         rec,
         getTool("edit"),
         "edit",
-        { file: "b8.ts", edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }] },
+        {
+          file: "b8.ts",
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "BBB" }],
+        },
         ctx,
       );
       rec.outcome = e1.ok ? "success" : "rejected";
@@ -410,7 +422,7 @@ describe("tool battery (deterministic edit scenarios)", () => {
         rec,
         getTool("edit"),
         "edit",
-        { file: "b9.ts", edits: [{ anchor_from: a, anchor_to: a, text: "X" }] },
+        { file: "b9.ts", edits: [{ at: "in-place", anchor_from: a, anchor_to: a, text: "X" }] },
         ctx,
       );
       rec.outcome = e1.ok ? "success" : "rejected";
@@ -435,7 +447,10 @@ describe("tool battery (deterministic edit scenarios)", () => {
         rec,
         getTool("edit"),
         "edit",
-        { file: "b10.ts", edits: [{ anchor_from: a, anchor_to: b, text: "X\nY\nZ\nW" }] },
+        {
+          file: "b10.ts",
+          edits: [{ at: "in-place", anchor_from: a, anchor_to: b, text: "X\nY\nZ\nW" }],
+        },
         ctx,
       );
       rec.outcome = e1.ok ? "success" : "rejected";
@@ -459,7 +474,7 @@ describe("tool battery (deterministic edit scenarios)", () => {
         rec,
         getTool("edit"),
         "edit",
-        { file: "b11.ts", edits: [{ anchor_from: a, anchor_to: a, text: "bbb" }] },
+        { file: "b11.ts", edits: [{ at: "in-place", anchor_from: a, anchor_to: a, text: "bbb" }] },
         ctx,
       );
       rec.outcome = e1.ok ? (e1.text.includes("noop") ? "success" : "error") : "rejected";
@@ -483,7 +498,7 @@ describe("tool battery (deterministic edit scenarios)", () => {
         rec,
         getTool("edit"),
         "edit",
-        { file: "b12.ts", edits: [{ anchor_from: a, anchor_to: a, text: "a" }] },
+        { file: "b12.ts", edits: [{ at: "in-place", anchor_from: a, anchor_to: a, text: "a" }] },
         ctx,
       );
       rec.outcome = e1.ok ? (e1.text.includes("noop") ? "success" : "error") : "rejected";
@@ -505,7 +520,7 @@ describe("tool battery (deterministic edit scenarios)", () => {
         rec,
         getTool("edit"),
         "edit",
-        { file: "b13.ts", edits: [{ anchor_from: a, anchor_to: a, text: "B" }] },
+        { file: "b13.ts", edits: [{ at: "in-place", anchor_from: a, anchor_to: a, text: "B" }] },
         ctx,
       );
       const diff = await deliverDiff(handlers, ctx, {
@@ -522,7 +537,10 @@ describe("tool battery (deterministic edit scenarios)", () => {
           rec,
           getTool("edit"),
           "edit",
-          { file: "b13.ts", edits: [{ anchor_from: plusHash, anchor_to: plusHash, text: "B2" }] },
+          {
+            file: "b13.ts",
+            edits: [{ at: "in-place", anchor_from: plusHash, anchor_to: plusHash, text: "B2" }],
+          },
           ctx,
         );
         if (!e2.ok) {
@@ -553,7 +571,9 @@ describe("tool battery (deterministic edit scenarios)", () => {
         "edit",
         {
           file: "b14.ts",
-          edits: [{ anchor_from: emptyHash, anchor_to: emptyHash, text: "first\nsecond" }],
+          edits: [
+            { at: "in-place", anchor_from: emptyHash, anchor_to: emptyHash, text: "first\nsecond" },
+          ],
         },
         ctx,
       );
@@ -588,7 +608,10 @@ describe("tool battery (deterministic edit scenarios)", () => {
           rec,
           getTool("edit"),
           "edit",
-          { file: "b15.ts", edits: [{ anchor_from: a, anchor_to: b, text: "replacement" }] },
+          {
+            file: "b15.ts",
+            edits: [{ at: "in-place", anchor_from: a, anchor_to: b, text: "replacement" }],
+          },
           ctx,
         );
         rec.outcome = e1.ok ? "success" : "rejected";
@@ -612,7 +635,7 @@ describe("tool battery (deterministic edit scenarios)", () => {
         rec,
         getTool("edit"),
         "edit",
-        { file: "b16.ts", edits: [{ anchor_from: a, anchor_to: a, text: "BBB" }] },
+        { file: "b16.ts", edits: [{ at: "in-place", anchor_from: a, anchor_to: a, text: "BBB" }] },
         ctx,
       );
       const u1 = await call(rec, getTool("undo_last_edit"), "undo", { path: "b16.ts" }, ctx);
@@ -636,7 +659,7 @@ describe("tool battery (deterministic edit scenarios)", () => {
         rec,
         getTool("edit"),
         "edit",
-        { file: "b16b.ts", edits: [{ anchor_from: a, anchor_to: a, text: "BBB" }] },
+        { file: "b16b.ts", edits: [{ at: "in-place", anchor_from: a, anchor_to: a, text: "BBB" }] },
         ctx,
       );
       await writeFile(path, "AAA\nBBB\nccc\n", "utf-8");
@@ -662,7 +685,7 @@ describe("tool battery (deterministic edit scenarios)", () => {
         rec,
         getTool("edit"),
         "edit",
-        { file: "b17.ts", edits: [{ anchor_from: b, anchor_to: a, text: "X\nY" }] },
+        { file: "b17.ts", edits: [{ at: "in-place", anchor_from: b, anchor_to: a, text: "X\nY" }] },
         ctx,
       );
       rec.outcome = e1.ok ? "success" : "rejected";
@@ -685,7 +708,7 @@ describe("tool battery (deterministic edit scenarios)", () => {
         rec,
         getTool("edit"),
         "edit",
-        { file: "b18.ts", edits: [{ anchor_from: a, anchor_to: a, text: "a\nX" }] },
+        { file: "b18.ts", edits: [{ at: "in-place", anchor_from: a, anchor_to: a, text: "a\nX" }] },
         ctx,
       );
       rec.outcome = e1.ok ? "success" : "rejected";
@@ -711,7 +734,7 @@ describe("tool battery (deterministic edit scenarios)", () => {
         rec,
         getTool("edit"),
         "edit",
-        { file: "b19.ts", edits: [{ anchor_from: a, anchor_to: a, text: "BBB" }] },
+        { file: "b19.ts", edits: [{ at: "in-place", anchor_from: a, anchor_to: a, text: "BBB" }] },
         mainCtx,
       );
       rec.outcome = e1.ok ? "success" : "rejected";
@@ -745,7 +768,7 @@ describe("tool battery (deterministic edit scenarios)", () => {
         rec,
         getTool("edit"),
         "edit",
-        { file: "b20.ts", edits: [{ anchor_from: sB, anchor_to: sB, text: "B" }] },
+        { file: "b20.ts", edits: [{ at: "in-place", anchor_from: sB, anchor_to: sB, text: "B" }] },
         subCtx,
       );
       if (se.ok) {
@@ -761,7 +784,7 @@ describe("tool battery (deterministic edit scenarios)", () => {
         rec,
         getTool("edit"),
         "edit",
-        { file: "b20.ts", edits: [{ anchor_from: aC, anchor_to: aC, text: "C" }] },
+        { file: "b20.ts", edits: [{ at: "in-place", anchor_from: aC, anchor_to: aC, text: "C" }] },
         mainCtx,
       );
       rec.outcome = se.ok ? (e1.ok ? "success" : "rejected") : "error";
@@ -788,7 +811,7 @@ describe("tool battery (deterministic edit scenarios)", () => {
         rec,
         getTool("edit"),
         "edit",
-        { file: "b21.ts", edits: [{ anchor_from: a, anchor_to: a, text: "BBB" }] },
+        { file: "b21.ts", edits: [{ at: "in-place", anchor_from: a, anchor_to: a, text: "BBB" }] },
         mainCtx,
       );
       rec.outcome = e1.ok ? "success" : "rejected";
@@ -813,7 +836,10 @@ describe("tool battery (deterministic edit scenarios)", () => {
         rec,
         getTool("edit"),
         "edit",
-        { file: "b22.ts", edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "B" }] },
+        {
+          file: "b22.ts",
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "B" }],
+        },
         mainCtx,
       );
       rec.outcome = e1.ok ? "success" : "rejected";
@@ -843,7 +869,14 @@ describe("tool battery (deterministic edit scenarios)", () => {
         "edit",
         {
           file: "b23.cpp",
-          edits: [{ anchor_from: line2Hash, anchor_to: line2Hash, text: "\tif (x > 100) {" }],
+          edits: [
+            {
+              at: "in-place",
+              anchor_from: line2Hash,
+              anchor_to: line2Hash,
+              text: "\tif (x > 100) {",
+            },
+          ],
         },
         ctx,
       );
@@ -878,6 +911,7 @@ describe("tool battery (deterministic edit scenarios)", () => {
           file: "b24.js",
           edits: [
             {
+              at: "in-place",
               anchor_from: a,
               anchor_to: b,
               text: "function alpha() {\n  return 'alpha-modified';\n} // end alpha",
@@ -910,7 +944,9 @@ describe("tool battery (deterministic edit scenarios)", () => {
         "edit",
         {
           file: "b25b.ts",
-          edits: [{ anchor_from: anchorBravo, anchor_to: anchorBravo, text: "MODIFIED" }],
+          edits: [
+            { at: "in-place", anchor_from: anchorBravo, anchor_to: anchorBravo, text: "MODIFIED" },
+          ],
         },
         ctx,
       );
@@ -934,7 +970,10 @@ describe("tool battery (deterministic edit scenarios)", () => {
         rec,
         getTool("edit"),
         "edit",
-        { file: "b26.txt", edits: [{ anchor_from: anchor, anchor_to: anchor, text: "SECOND" }] },
+        {
+          file: "b26.txt",
+          edits: [{ at: "in-place", anchor_from: anchor, anchor_to: anchor, text: "SECOND" }],
+        },
         ctx,
       );
       rec.outcome = e1.ok ? "success" : "rejected";

@@ -64,6 +64,7 @@ async function foreignLeasedFailure(
         file: "target.txt",
         edits: [
           {
+            at: "in-place",
             anchor_from: ht[0]!,
             anchor_to: ht[0]!,
             text_ref: {
@@ -95,7 +96,7 @@ async function retireByEdit(cwd: string, edit: { from: string; to: string; text:
   const retired = await execute(
     admit({
       file: "source.txt",
-      edits: [{ anchor_from: edit.from, anchor_to: edit.to, text: edit.text }],
+      edits: [{ at: "in-place", anchor_from: edit.from, anchor_to: edit.to, text: edit.text }],
     }),
     cwd,
     { sessionKey: TEST_SESSION_ID },
@@ -190,6 +191,7 @@ async function foreignUnleasedFailure(
         file: "target.txt",
         edits: [
           {
+            at: "in-place",
             anchor_from: ht[0]!,
             anchor_to: ht[0]!,
             text_ref: {

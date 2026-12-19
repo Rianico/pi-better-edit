@@ -348,7 +348,10 @@ describe("bash inert count tail rendering (#185)", () => {
         const anchor = rows.find((line) => line.endsWith(`\u2502${row}`))!.split("\u2502")[0]!;
         return getTool("edit").execute(
           id,
-          { file, edits: [{ anchor_from: anchor, anchor_to: anchor, text: `X-${row}` }] },
+          {
+            file,
+            edits: [{ at: "in-place", anchor_from: anchor, anchor_to: anchor, text: `X-${row}` }],
+          },
           undefined,
           undefined,
           ctx,

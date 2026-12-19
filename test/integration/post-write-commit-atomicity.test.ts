@@ -104,7 +104,14 @@ describe("CAND-3 unified post-write commit transaction", () => {
           "e1",
           {
             file: "cand3_edit_mirror_fail.txt",
-            edits: [{ anchor_from: bravoHash, anchor_to: bravoHash, text: "bravo edited" }],
+            edits: [
+              {
+                at: "in-place",
+                anchor_from: bravoHash,
+                anchor_to: bravoHash,
+                text: "bravo edited",
+              },
+            ],
           },
           undefined,
           undefined,
@@ -150,7 +157,14 @@ describe("CAND-3 unified post-write commit transaction", () => {
           "e1",
           {
             file: "cand3_edit_lease_fail.txt",
-            edits: [{ anchor_from: bravoHash, anchor_to: bravoHash, text: "bravo edited" }],
+            edits: [
+              {
+                at: "in-place",
+                anchor_from: bravoHash,
+                anchor_to: bravoHash,
+                text: "bravo edited",
+              },
+            ],
           },
           undefined,
           undefined,
@@ -183,7 +197,9 @@ describe("CAND-3 unified post-write commit transaction", () => {
         "e1",
         {
           file: "cand3_undo_mirror_fail.txt",
-          edits: [{ anchor_from: bravoHash, anchor_to: bravoHash, text: "bravo edited" }],
+          edits: [
+            { at: "in-place", anchor_from: bravoHash, anchor_to: bravoHash, text: "bravo edited" },
+          ],
         },
         undefined,
         undefined,
@@ -249,7 +265,9 @@ describe("CAND-3 unified post-write commit transaction", () => {
         "e1",
         {
           file: "cand3_undo_ordering.txt",
-          edits: [{ anchor_from: bravoHash, anchor_to: bravoHash, text: "bravo edited" }],
+          edits: [
+            { at: "in-place", anchor_from: bravoHash, anchor_to: bravoHash, text: "bravo edited" },
+          ],
         },
         undefined,
         undefined,
@@ -297,7 +315,9 @@ describe("CAND-3 unified post-write commit transaction", () => {
         "e1",
         {
           file: "cand3_undo_text.txt",
-          edits: [{ anchor_from: bravoHash, anchor_to: bravoHash, text: "bravo edited" }],
+          edits: [
+            { at: "in-place", anchor_from: bravoHash, anchor_to: bravoHash, text: "bravo edited" },
+          ],
         },
         undefined,
         undefined,
@@ -344,7 +364,9 @@ describe("CAND-3 unified post-write commit transaction", () => {
         "e1",
         {
           file: "cand3_undo_success.txt",
-          edits: [{ anchor_from: bravoHash, anchor_to: bravoHash, text: "bravo edited" }],
+          edits: [
+            { at: "in-place", anchor_from: bravoHash, anchor_to: bravoHash, text: "bravo edited" },
+          ],
         },
         undefined,
         undefined,

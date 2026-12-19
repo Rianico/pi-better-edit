@@ -73,7 +73,14 @@ describe("undo_last_edit restore transaction atomicity", () => {
         "e1",
         {
           file: "undo_atomicity.txt",
-          edits: [{ anchor_from: line2Hash, anchor_to: line2Hash, text: "second line edited" }],
+          edits: [
+            {
+              at: "in-place",
+              anchor_from: line2Hash,
+              anchor_to: line2Hash,
+              text: "second line edited",
+            },
+          ],
         },
         undefined,
         undefined,

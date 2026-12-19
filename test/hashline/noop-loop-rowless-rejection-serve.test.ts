@@ -53,8 +53,8 @@ describe("noop-loop rejection inside a changed batch buffer (served-or-absent)",
       const batch = {
         file: "sample.ts",
         edits: [
-          { anchor_from: at(1), anchor_to: at(1), text: "AAA\nBBB" },
-          { anchor_from: at(3), anchor_to: at(3), text: "ccc" },
+          { at: "in-place", anchor_from: at(1), anchor_to: at(1), text: "AAA\nBBB" },
+          { at: "in-place", anchor_from: at(3), anchor_to: at(3), text: "ccc" },
           { anchor_from: at(4), anchor_to: at(5), at: "before", text: "X" },
         ],
       };
@@ -88,7 +88,10 @@ describe("noop-loop rejection inside a changed batch buffer (served-or-absent)",
 
       const result = await editTool.execute(
         "e4",
-        { file: "sample.ts", edits: [{ anchor_from: at(3), anchor_to: at(3), text: "CCC" }] },
+        {
+          file: "sample.ts",
+          edits: [{ at: "in-place", anchor_from: at(3), anchor_to: at(3), text: "CCC" }],
+        },
         undefined,
         undefined,
         ctx,

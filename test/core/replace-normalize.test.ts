@@ -12,7 +12,7 @@ describe("normReq", () => {
     expect(
       normReq({
         file: "src/main.ts",
-        edits: [{ anchor_from: "aB3", anchor_to: "cD4", text: "new" }],
+        edits: [{ at: "in-place", anchor_from: "aB3", anchor_to: "cD4", text: "new" }],
       }),
     ).toMatchObject({
       file: "src/main.ts",
@@ -28,7 +28,10 @@ describe("normReq", () => {
 
   it("folds an empty text to an empty payload", () => {
     expect(
-      normReq({ file: "src/main.ts", edits: [{ anchor_from: "aB3", anchor_to: "cD4", text: "" }] }),
+      normReq({
+        file: "src/main.ts",
+        edits: [{ at: "in-place", anchor_from: "aB3", anchor_to: "cD4", text: "" }],
+      }),
     ).toMatchObject({
       file: "src/main.ts",
       edits: [
@@ -42,7 +45,10 @@ describe("normReq", () => {
   });
 
   it("rejects a null file fail-closed", () => {
-    const input = { file: null, edits: [{ anchor_from: "aB3", anchor_to: "cD4", text: "new" }] };
+    const input = {
+      file: null,
+      edits: [{ at: "in-place", anchor_from: "aB3", anchor_to: "cD4", text: "new" }],
+    };
     expect(normReq(input)).toBe(input);
   });
 
@@ -58,12 +64,12 @@ describe("normReq", () => {
   it("does not mutate input", () => {
     const input = {
       file: "test.txt",
-      edits: [{ anchor_from: "aB3", anchor_to: "cD4", text: "new" }],
+      edits: [{ at: "in-place", anchor_from: "aB3", anchor_to: "cD4", text: "new" }],
     };
     normReq(input);
     expect(input).toEqual({
       file: "test.txt",
-      edits: [{ anchor_from: "aB3", anchor_to: "cD4", text: "new" }],
+      edits: [{ at: "in-place", anchor_from: "aB3", anchor_to: "cD4", text: "new" }],
     });
   });
 });

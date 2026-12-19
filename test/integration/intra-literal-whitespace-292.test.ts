@@ -32,7 +32,14 @@ describe("issue #292 — intra-line whitespace is significant; edges stay canon-
           "e1",
           {
             file: "sample.ts",
-            edits: [{ anchor_from: anchor, anchor_to: anchor, text: '    String s = "c d";' }],
+            edits: [
+              {
+                at: "in-place",
+                anchor_from: anchor,
+                anchor_to: anchor,
+                text: '    String s = "c d";',
+              },
+            ],
           },
           undefined,
           undefined,
@@ -68,7 +75,14 @@ describe("issue #292 — intra-line whitespace is significant; edges stay canon-
           "e1",
           {
             file: "sample.ts",
-            edits: [{ anchor_from: anchor, anchor_to: anchor, text: '\tString s = "c d";' }],
+            edits: [
+              {
+                at: "in-place",
+                anchor_from: anchor,
+                anchor_to: anchor,
+                text: '\tString s = "c d";',
+              },
+            ],
           },
           undefined,
           undefined,
@@ -99,7 +113,7 @@ describe("issue #292 — intra-line whitespace is significant; edges stay canon-
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: anchor, anchor_to: anchor, text: "let x = 2;" }],
+          edits: [{ at: "in-place", anchor_from: anchor, anchor_to: anchor, text: "let x = 2;" }],
         },
         undefined,
         undefined,

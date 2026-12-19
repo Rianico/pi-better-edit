@@ -76,7 +76,10 @@ describe("served-rows tool_result handler", () => {
 
       const editResult = await editTool.execute(
         "e1",
-        { file: "sample.txt", edits: [{ anchor_from: betaRef, anchor_to: betaRef, text: "BETA" }] },
+        {
+          file: "sample.txt",
+          edits: [{ at: "in-place", anchor_from: betaRef, anchor_to: betaRef, text: "BETA" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -137,7 +140,14 @@ describe("served-rows tool_result handler", () => {
         "e1",
         {
           file: "sample.txt",
-          edits: [{ anchor_from: originalHashes[1]!, anchor_to: originalHashes[1]!, text: "BETA" }],
+          edits: [
+            {
+              at: "in-place",
+              anchor_from: originalHashes[1]!,
+              anchor_to: originalHashes[1]!,
+              text: "BETA",
+            },
+          ],
         },
         undefined,
         undefined,

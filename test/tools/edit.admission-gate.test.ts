@@ -16,7 +16,7 @@ async function executeWithFile(cwd: string, fileValue: unknown): Promise<Error> 
   await readTool.execute("r1", { file: "sample.ts" }, undefined, undefined, ctx);
   const tool = createEditTool();
   const payload: Record<string, unknown> = {
-    edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "AAA" }],
+    edits: [{ at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "AAA" }],
   };
   if (fileValue !== undefined) payload.file = fileValue;
   return tool.execute(payload, undefined, ctx).then(
@@ -91,7 +91,7 @@ describe("edit admission gate — shared payload hint", () => {
       const result = await tool.preview(
         {
           file: null,
-          edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "AAA" }],
+          edits: [{ at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "AAA" }],
         },
         cwd,
         ctx,
@@ -107,11 +107,11 @@ describe("edit admission gate — shared payload hint", () => {
 
   it("assertReq names every invalid class with the payload hint", () => {
     const shapes: unknown[] = [
-      { edits: [{ anchor_from: "aB3", anchor_to: "cD4", text: "x" }] },
-      { file: null, edits: [{ anchor_from: "aB3", anchor_to: "cD4", text: "x" }] },
-      { file: 123, edits: [{ anchor_from: "aB3", anchor_to: "cD4", text: "x" }] },
-      { file: "", edits: [{ anchor_from: "aB3", anchor_to: "cD4", text: "x" }] },
-      { file: "   ", edits: [{ anchor_from: "aB3", anchor_to: "cD4", text: "x" }] },
+      { edits: [{ at: "in-place", anchor_from: "aB3", anchor_to: "cD4", text: "x" }] },
+      { file: null, edits: [{ at: "in-place", anchor_from: "aB3", anchor_to: "cD4", text: "x" }] },
+      { file: 123, edits: [{ at: "in-place", anchor_from: "aB3", anchor_to: "cD4", text: "x" }] },
+      { file: "", edits: [{ at: "in-place", anchor_from: "aB3", anchor_to: "cD4", text: "x" }] },
+      { file: "   ", edits: [{ at: "in-place", anchor_from: "aB3", anchor_to: "cD4", text: "x" }] },
       "bare-string",
     ];
     const messages = shapes.map((shape) => messageOf(shape));
@@ -120,14 +120,17 @@ describe("edit admission gate — shared payload hint", () => {
       expect(message).toContain(PAYLOAD_HINT);
     }
     expect(
-      messageOf({ file: "sample.ts", edits: [{ anchor_from: "aB3", anchor_to: "cD4" }] }),
+      messageOf({
+        file: "sample.ts",
+        edits: [{ at: "in-place", anchor_from: "aB3", anchor_to: "cD4" }],
+      }),
     ).toContain("carries no payload");
   });
 
   it("fails closed for a valid file with malformed edits and for a non-object", () => {
     const badEdits = messageOf({
       file: "sample.ts",
-      edits: [{ anchor_from: "aB3", anchor_to: "cD4" }],
+      edits: [{ at: "in-place", anchor_from: "aB3", anchor_to: "cD4" }],
     });
     expect(badEdits).toContain("[E_BAD_PAYLOAD]");
     expect(badEdits).toContain("carries no payload");
@@ -139,7 +142,7 @@ describe("edit admission gate — shared payload hint", () => {
   it("the narrowed request carries a string file (null is unrepresentable)", () => {
     const wire = {
       file: "sample.ts",
-      edits: [{ anchor_from: "aB3", anchor_to: "cD4", text: "x" }],
+      edits: [{ at: "in-place", anchor_from: "aB3", anchor_to: "cD4", text: "x" }],
     };
     const narrowed = normReq(wire);
     assertReq(narrowed);

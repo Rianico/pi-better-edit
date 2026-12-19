@@ -115,7 +115,12 @@ async function encounter(
     admit({
       file,
       edits: [
-        { anchor_from: anchors[edit.index]!, anchor_to: anchors[edit.index]!, text: edit.text },
+        {
+          at: "in-place",
+          anchor_from: anchors[edit.index]!,
+          anchor_to: anchors[edit.index]!,
+          text: edit.text,
+        },
       ],
     }),
     cwd,

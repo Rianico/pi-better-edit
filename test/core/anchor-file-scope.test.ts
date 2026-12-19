@@ -128,7 +128,7 @@ describe("anchor file scope", () => {
         "e1",
         {
           file: "gull-b.txt",
-          edits: [{ anchor_from: shared, anchor_to: shared, text: "RESOLVED" }],
+          edits: [{ at: "in-place", anchor_from: shared, anchor_to: shared, text: "RESOLVED" }],
         },
         undefined,
         undefined,
@@ -163,7 +163,14 @@ describe("anchor file scope", () => {
           "e1",
           {
             file: "a.txt.b.txt",
-            edits: [{ anchor_from: aRows[1]!.hash, anchor_to: aRows[1]!.hash, text: "BRAVO" }],
+            edits: [
+              {
+                at: "in-place",
+                anchor_from: aRows[1]!.hash,
+                anchor_to: aRows[1]!.hash,
+                text: "BRAVO",
+              },
+            ],
           },
           undefined,
           undefined,
@@ -175,7 +182,14 @@ describe("anchor file scope", () => {
         "e2",
         {
           file: "a.txt",
-          edits: [{ anchor_from: aRows[1]!.hash, anchor_to: aRows[1]!.hash, text: "BRAVO" }],
+          edits: [
+            {
+              at: "in-place",
+              anchor_from: aRows[1]!.hash,
+              anchor_to: aRows[1]!.hash,
+              text: "BRAVO",
+            },
+          ],
         },
         undefined,
         undefined,
@@ -198,7 +212,14 @@ describe("anchor file scope", () => {
         "e1",
         {
           file: "c3.txt",
-          edits: [{ anchor_from: before[0]!.hash, anchor_to: before[0]!.hash, text: "ONE" }],
+          edits: [
+            {
+              at: "in-place",
+              anchor_from: before[0]!.hash,
+              anchor_to: before[0]!.hash,
+              text: "ONE",
+            },
+          ],
         },
         undefined,
         undefined,

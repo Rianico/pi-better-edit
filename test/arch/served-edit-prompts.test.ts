@@ -172,7 +172,10 @@ describe("served edit prompts name the emitted shapes (T3 #328)", () => {
       const error = await fails(
         editTool.execute(
           "e1",
-          { file: name, edits: [{ anchor_from: fromHash, anchor_to: toHash, text: "REPLACED" }] },
+          {
+            file: name,
+            edits: [{ at: "in-place", anchor_from: fromHash, anchor_to: toHash, text: "REPLACED" }],
+          },
           undefined,
           undefined,
           ctx,
@@ -204,8 +207,8 @@ describe("served edit prompts name the emitted shapes (T3 #328)", () => {
           {
             file: name,
             edits: [
-              { anchor_from: h1, anchor_to: h1, text: "X" },
-              { anchor_from: h1, anchor_to: h4, text: "Y" },
+              { at: "in-place", anchor_from: h1, anchor_to: h1, text: "X" },
+              { at: "in-place", anchor_from: h1, anchor_to: h4, text: "Y" },
             ],
           },
           undefined,
@@ -247,8 +250,8 @@ describe("served edit prompts name the emitted shapes (T3 #328)", () => {
           {
             file: name,
             edits: [
-              { anchor_from: h1, anchor_to: h1, text: "X" },
-              { anchor_from: h1, anchor_to: h4, text: "Y" },
+              { at: "in-place", anchor_from: h1, anchor_to: h1, text: "X" },
+              { at: "in-place", anchor_from: h1, anchor_to: h4, text: "Y" },
             ],
           },
           undefined,
@@ -263,7 +266,10 @@ describe("served edit prompts name the emitted shapes (T3 #328)", () => {
       expect(before).not.toContain(h2);
       const ok = await editTool.execute(
         "e2",
-        { file: name, edits: [{ anchor_from: h2, anchor_to: h2, text: "CHARLIE!" }] },
+        {
+          file: name,
+          edits: [{ at: "in-place", anchor_from: h2, anchor_to: h2, text: "CHARLIE!" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -282,8 +288,8 @@ describe("served edit prompts name the emitted shapes (T3 #328)", () => {
         {
           file: name,
           edits: [
-            { anchor_from: h1, anchor_to: h1, text: "X" },
-            { anchor_from: h1, anchor_to: h4, text: "Y" },
+            { at: "in-place", anchor_from: h1, anchor_to: h1, text: "X" },
+            { at: "in-place", anchor_from: h1, anchor_to: h4, text: "Y" },
           ],
         },
         cwd,
@@ -310,7 +316,7 @@ describe("served edit prompts name the emitted shapes (T3 #328)", () => {
       const error = await fails(
         editTool.execute(
           "e1",
-          { file: name, edits: [{ anchor_from: h2, anchor_to: h2, text: "X" }] },
+          { file: name, edits: [{ at: "in-place", anchor_from: h2, anchor_to: h2, text: "X" }] },
           undefined,
           undefined,
           ctx,
@@ -339,8 +345,9 @@ describe("served edit prompts name the emitted shapes (T3 #328)", () => {
         );
         const t = rows.map(extractHash);
         const s = await contentOnlyHashes("x\ny\nz\n");
-        const validEdit = { anchor_from: t[0]!, anchor_to: t[0]!, text: "ONE" };
+        const validEdit = { at: "in-place", anchor_from: t[0]!, anchor_to: t[0]!, text: "ONE" };
         const foreignEdit = {
+          at: "in-place",
           anchor_from: t[1]!,
           anchor_to: t[1]!,
           text_ref: { anchor_from: s[0]!, anchor_to: s[1]!, file: "b.txt", mode: "copy" as const },
@@ -385,11 +392,13 @@ describe("served edit prompts name the emitted shapes (T3 #328)", () => {
             file: "a.txt",
             edits: [
               {
+                at: "in-place",
                 anchor_from: t[0]!,
                 anchor_to: t[0]!,
                 text_ref: { anchor_from: s[0]!, anchor_to: s[0]!, file: "b.txt", mode: "copy" },
               },
               {
+                at: "in-place",
                 anchor_from: t[1]!,
                 anchor_to: t[1]!,
                 text_ref: { anchor_from: s[1]!, anchor_to: s[2]!, file: "b.txt", mode: "copy" },
@@ -429,6 +438,7 @@ describe("served edit prompts name the emitted shapes (T3 #328)", () => {
             file: "a.txt",
             edits: [
               {
+                at: "in-place",
                 anchor_from: t[1]!,
                 anchor_to: t[1]!,
                 text_ref: { anchor_from: s[0]!, anchor_to: s[1]!, file: "b.txt", mode: "copy" },
@@ -459,7 +469,10 @@ describe("served edit prompts name the emitted shapes (T3 #328)", () => {
       ).map(extractHash);
       const retired = await editTool.execute(
         "e-retire",
-        { file: "source.txt", edits: [{ anchor_from: hs[0]!, anchor_to: hs[0]!, text: "B" }] },
+        {
+          file: "source.txt",
+          edits: [{ at: "in-place", anchor_from: hs[0]!, anchor_to: hs[0]!, text: "B" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -471,8 +484,9 @@ describe("served edit prompts name the emitted shapes (T3 #328)", () => {
           {
             file: "target.txt",
             edits: [
-              { anchor_from: ht[0]!, anchor_to: ht[0]!, text: "ONE" },
+              { at: "in-place", anchor_from: ht[0]!, anchor_to: ht[0]!, text: "ONE" },
               {
+                at: "in-place",
                 anchor_from: ht[1]!,
                 anchor_to: ht[1]!,
                 text_ref: {
@@ -519,8 +533,9 @@ describe("served edit prompts name the emitted shapes (T3 #328)", () => {
           {
             file: "a.txt",
             edits: [
-              { anchor_from: "ZZ", anchor_to: "ZZ", text: "X" },
+              { at: "in-place", anchor_from: "ZZ", anchor_to: "ZZ", text: "X" },
               {
+                at: "in-place",
                 anchor_from: t[1]!,
                 anchor_to: t[1]!,
                 text_ref: {
@@ -565,6 +580,7 @@ describe("served edit prompts name the emitted shapes (T3 #328)", () => {
             file: "a.txt",
             edits: [
               {
+                at: "in-place",
                 anchor_from: t[0]!,
                 anchor_to: t[0]!,
                 text_ref: {
@@ -574,7 +590,7 @@ describe("served edit prompts name the emitted shapes (T3 #328)", () => {
                   mode: "copy" as const,
                 },
               },
-              { anchor_from: "ZZ", anchor_to: "ZZ", text: "Y" },
+              { at: "in-place", anchor_from: "ZZ", anchor_to: "ZZ", text: "Y" },
             ],
           },
           undefined,
@@ -606,8 +622,8 @@ describe("served edit prompts name the emitted shapes (T3 #328)", () => {
           {
             file: "a.txt",
             edits: [
-              { anchor_from: t[0]!, anchor_to: t[0]!, text: "ONE" },
-              { anchor_from: "ZZ", anchor_to: "ZZ", text: "Y" },
+              { at: "in-place", anchor_from: t[0]!, anchor_to: t[0]!, text: "ONE" },
+              { at: "in-place", anchor_from: "ZZ", anchor_to: "ZZ", text: "Y" },
             ],
           },
           undefined,
@@ -631,7 +647,10 @@ describe("served edit prompts name the emitted shapes (T3 #328)", () => {
       const error = await fails(
         editTool.execute(
           "e1",
-          { file: "a.txt", edits: [{ anchor_from: "ZZ", anchor_to: "ZZ", text: "Y" }] },
+          {
+            file: "a.txt",
+            edits: [{ at: "in-place", anchor_from: "ZZ", anchor_to: "ZZ", text: "Y" }],
+          },
           undefined,
           undefined,
           ctx,
@@ -653,7 +672,10 @@ describe("served edit prompts name the emitted shapes (T3 #328)", () => {
       const error = await fails(
         editTool.execute(
           "e1",
-          { file: "a.txt", edits: [{ anchor_from: "ZZ", anchor_to: "ZZ", text: "Y" }] },
+          {
+            file: "a.txt",
+            edits: [{ at: "in-place", anchor_from: "ZZ", anchor_to: "ZZ", text: "Y" }],
+          },
           undefined,
           undefined,
           ctx,

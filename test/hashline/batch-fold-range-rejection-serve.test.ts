@@ -99,8 +99,9 @@ describe("fold-range rejection inside a changed batch buffer (range-end relabel)
           {
             file: "sample.ts",
             edits: [
-              { anchor_from: at(1), anchor_to: at(1), text: GROWN },
+              { at: "in-place", anchor_from: at(1), anchor_to: at(1), text: GROWN },
               {
+                at: "in-place",
                 anchor_from: at(14),
                 anchor_to: at(14),
                 text_ref: { anchor_from: at(9), anchor_to: at(14), mode: "copy" },
@@ -129,7 +130,7 @@ describe("fold-range rejection inside a changed batch buffer (range-end relabel)
         "e2",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: at(1), anchor_to: at(1), text: "const A = 42;" }],
+          edits: [{ at: "in-place", anchor_from: at(1), anchor_to: at(1), text: "const A = 42;" }],
         },
         undefined,
         undefined,

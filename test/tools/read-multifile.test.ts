@@ -68,7 +68,12 @@ describe("read tool — single file", () => {
         {
           file: "b.ts",
           edits: [
-            { anchor_from: byLine.get("beta 3")!, anchor_to: byLine.get("beta 4")!, text: "X" },
+            {
+              at: "in-place",
+              anchor_from: byLine.get("beta 3")!,
+              anchor_to: byLine.get("beta 4")!,
+              text: "X",
+            },
           ],
         },
         undefined,

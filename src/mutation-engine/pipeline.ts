@@ -3,6 +3,7 @@ import { reportDiagnostic } from "../diagnostics.js";
 
 import { constants } from "node:fs";
 import { randomUUID } from "node:crypto";
+import { relative } from "node:path";
 import { genDiff, restoreEndings } from "../edit-diff.js";
 import { resolveEffectiveEolFromCounts } from "../eol-config.js";
 import { abortIf, assertNever, splitLines, visLines } from "../utils.js";
@@ -10,9 +11,11 @@ import { loadHashStore } from "../hash-store.js";
 import { inStoreScope } from "../store-lifecycle.js";
 import { snapshotHashFor, upsertSnapshotFor } from "../snapshot-store";
 import { resEdit, type HEdit } from "../hashline/resolve.js";
+import { parseText } from "../hashline/parse.js";
 import { denseServeRows } from "../served-session/serve-render.js";
 import { resolveSpanMode } from "../span-mode-config.js";
-import { DomainError, formatWarning } from "../domain-errors.js";
+import { DomainError, buildTextRefHint, formatWarning } from "../domain-errors.js";
+import { findForeignServedSpan } from "../served-session/anchor-line-map.js";
 import { createSessionHandle } from "../served-session/session.js";
 import { clearNoopLoop } from "../noop-guard.js";
 import { refusalTally } from "../served-session/refusal-tally.js";
@@ -46,6 +49,7 @@ export type { PipelineOptions, ProcessedEditFile };
  */
 async function parseEdits(
   items: (NormalizedEditItem | null)[],
+  materializedReferenceIndices: ReadonlySet<number>,
 ): Promise<{ parsed: (ParsedItem | null)[]; failures: { error: Error; index: number }[] }> {
   const parsed: (ParsedItem | null)[] = [];
   const failures: { error: Error; index: number }[] = [];
@@ -94,15 +98,17 @@ async function parseEdits(
         default:
           assertNever(payload);
       }
-      parsed.push({
-        edit: resEdit({
-          anchor_from: item.target.anchor_from,
-          anchor_to: item.target.anchor_to,
-          text,
-          ...(item.at !== "in-place" ? { placement: item.at } : {}),
-          ...(source ? { source } : {}),
-        }),
+      const edit = resEdit({
+        anchor_from: item.target.anchor_from,
+        anchor_to: item.target.anchor_to,
+        text,
+        ...(item.at !== "in-place" ? { placement: item.at } : {}),
+        ...(source ? { source } : {}),
       });
+      if (item.payload.kind === "reference" || materializedReferenceIndices.has(index)) {
+        edit.suppressPlacementHint = true;
+      }
+      parsed.push({ edit });
     } catch (error) {
       failures.push({ error: error instanceof Error ? error : new Error(String(error)), index });
       parsed.push(null);
@@ -175,7 +181,10 @@ async function runMutations(
     throw new DomainError("E_LOSSY_TEXT", { path });
   }
 
-  const { parsed: rawParsed, failures: parseFailures } = await parseEdits(materialization.items);
+  const { parsed: rawParsed, failures: parseFailures } = await parseEdits(
+    materialization.items,
+    materialization.materializedReferenceIndices,
+  );
 
   const gateEntries: { edit: HEdit; itemIndex: number }[] = [];
   for (let itemIndex = 0; itemIndex < rawParsed.length; itemIndex++) {
@@ -236,6 +245,27 @@ async function runMutations(
     isPreview,
     ...(options?.signal !== undefined ? { signal: options.signal } : {}),
   });
+  if (!isPreview && state.appliedCount > 0) {
+    for (let index = 0; index < request.edits.length; index++) {
+      if (!state.appliedIndices.has(index)) continue;
+      const item = request.edits[index]!;
+      if (item.payload.kind !== "literal") continue;
+      const textLines = parseText(item.payload.text);
+      if (textLines.length < 2) continue;
+      const match = findForeignServedSpan(sessionKey, absolutePath, textLines);
+      if (match === undefined) continue;
+      const rel = relative(cwd, match.path);
+      state.warnings.push(
+        buildTextRefHint({
+          file: rel !== "" && !rel.startsWith("..") ? rel : match.path,
+          lineCount: match.lineCount,
+          anchorFrom: match.anchorFrom,
+          anchorTo: match.anchorTo,
+        }),
+      );
+      break;
+    }
+  }
 
   return finalizeMutation({
     state,

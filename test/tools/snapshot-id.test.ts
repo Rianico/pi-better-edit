@@ -24,7 +24,10 @@ describe("snapshotId surface (details-only after W2)", () => {
       await expect(
         editTool.execute(
           "e1",
-          { file: "sample.ts", edits: [{ anchor_from: alphaRef, anchor_to: gammaRef, text: "X" }] },
+          {
+            file: "sample.ts",
+            edits: [{ at: "in-place", anchor_from: alphaRef, anchor_to: gammaRef, text: "X" }],
+          },
           undefined,
           undefined,
           ctx,
@@ -54,7 +57,10 @@ describe("snapshotId surface (details-only after W2)", () => {
 
       const result = await editTool.execute(
         "e1",
-        { file: "sample.ts", edits: [{ anchor_from: betaRef, anchor_to: betaRef, text: "BETA" }] },
+        {
+          file: "sample.ts",
+          edits: [{ at: "in-place", anchor_from: betaRef, anchor_to: betaRef, text: "BETA" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -82,7 +88,10 @@ describe("snapshotId surface (details-only after W2)", () => {
 
       await editTool.execute(
         "e1",
-        { file: "sample.ts", edits: [{ anchor_from: betaRef, anchor_to: betaRef, text: "BETA" }] },
+        {
+          file: "sample.ts",
+          edits: [{ at: "in-place", anchor_from: betaRef, anchor_to: betaRef, text: "BETA" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -93,7 +102,9 @@ describe("snapshotId surface (details-only after W2)", () => {
           "e2",
           {
             file: "sample.ts",
-            edits: [{ anchor_from: betaRef, anchor_to: betaRef, text: "BETA-AGAIN" }],
+            edits: [
+              { at: "in-place", anchor_from: betaRef, anchor_to: betaRef, text: "BETA-AGAIN" },
+            ],
           },
           undefined,
           undefined,

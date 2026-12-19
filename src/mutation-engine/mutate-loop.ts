@@ -47,6 +47,7 @@ export interface MutateLoopState {
   lineIds: (number | null)[];
   warnings: string[];
   appliedCount: number;
+  appliedIndices: Set<number>;
   noopCount: number;
   totalAddedLines: number;
   totalRemovedLines: number;
@@ -194,6 +195,7 @@ async function applyOneEdit(input: ApplyOneEditInput): Promise<ApplyOneEditOutco
       identity,
       ...(input.mode !== undefined ? { mode: input.mode } : {}),
       spanMode: input.spanMode,
+      isPreview: input.isPreview,
     });
   } catch (error) {
     if (error instanceof DomainError) {
@@ -407,6 +409,7 @@ export async function runMutateLoop(input: MutateLoopInput): Promise<MutateLoopS
     return id === null || id === undefined ? undefined : baselineLineById.get(id);
   };
   let appliedCount = 0;
+  const appliedIndices = new Set<number>();
   let noopCount = 0;
   let totalAddedLines = 0;
   let totalRemovedLines = 0;
@@ -544,6 +547,7 @@ export async function runMutateLoop(input: MutateLoopInput): Promise<MutateLoopS
       continue;
     }
     appliedCount += 1;
+    appliedIndices.add(index);
     if (outcome.literalBypass) literalDeclarations += 1;
     const stats = outcome.mutationStats;
     const { totalAddedLines: added, totalRemovedLines: removed } = stats
@@ -611,6 +615,7 @@ export async function runMutateLoop(input: MutateLoopInput): Promise<MutateLoopS
     hashes: currentHashes,
     lineIds: currentIds,
     warnings,
+    appliedIndices,
     appliedCount,
     noopCount,
     totalAddedLines,

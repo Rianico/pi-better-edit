@@ -74,7 +74,7 @@ describe("served-state truncation keeps chained edits verifiable", () => {
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: refs["a"]!, anchor_to: refs["c"]!, text: "" }],
+          edits: [{ at: "in-place", anchor_from: refs["a"]!, anchor_to: refs["c"]!, text: "" }],
         },
         undefined,
         undefined,
@@ -100,7 +100,7 @@ describe("served-state truncation keeps chained edits verifiable", () => {
         "e2",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: refs["d"]!, anchor_to: refs["e"]!, text: "" }],
+          edits: [{ at: "in-place", anchor_from: refs["d"]!, anchor_to: refs["e"]!, text: "" }],
         },
         undefined,
         undefined,
@@ -133,7 +133,7 @@ describe("served-state truncation keeps chained edits verifiable", () => {
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: refs["d"]!, anchor_to: refs["e"]!, text: "" }],
+          edits: [{ at: "in-place", anchor_from: refs["d"]!, anchor_to: refs["e"]!, text: "" }],
         },
         undefined,
         undefined,
@@ -162,7 +162,7 @@ describe("served-state truncation keeps chained edits verifiable", () => {
         "b1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: refs["a"]!, anchor_to: refs["c"]!, text: "" }],
+          edits: [{ at: "in-place", anchor_from: refs["a"]!, anchor_to: refs["c"]!, text: "" }],
         },
         undefined,
         undefined,
@@ -176,7 +176,7 @@ describe("served-state truncation keeps chained edits verifiable", () => {
           isError: false,
           input: {
             file: "sample.ts",
-            edits: [{ anchor_from: refs["a"]!, anchor_to: refs["c"]!, text: "" }],
+            edits: [{ at: "in-place", anchor_from: refs["a"]!, anchor_to: refs["c"]!, text: "" }],
           },
           details: batchResult.details,
           content: batchResult.content,
@@ -191,7 +191,7 @@ describe("served-state truncation keeps chained edits verifiable", () => {
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: refs["d"]!, anchor_to: refs["e"]!, text: "" }],
+          edits: [{ at: "in-place", anchor_from: refs["d"]!, anchor_to: refs["e"]!, text: "" }],
         },
         undefined,
         undefined,

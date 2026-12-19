@@ -259,7 +259,9 @@ describe("stat-identity snapshot adoption (ADR-0043)", () => {
         "e0",
         {
           file: "stat-edit.txt",
-          edits: [{ anchor_from: anchors[1], anchor_to: anchors[1], text: "BRAVO" }],
+          edits: [
+            { at: "in-place", anchor_from: anchors[1], anchor_to: anchors[1], text: "BRAVO" },
+          ],
         },
         undefined,
         undefined,

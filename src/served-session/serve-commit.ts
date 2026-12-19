@@ -107,6 +107,7 @@ export async function commitServe(input: ServeCommitInput): Promise<void> {
               row.hash,
               row.position + 1,
               input.contentHash,
+              input.content,
             );
           }
         }

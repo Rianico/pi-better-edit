@@ -28,7 +28,9 @@ describe("stale-identity target-lost rejection (spec stale-identity-reject-and-s
           "e1",
           {
             file: "sample.ts",
-            edits: [{ anchor_from: gammaRef, anchor_to: gammaRef, text: "GAMMA_NEW" }],
+            edits: [
+              { at: "in-place", anchor_from: gammaRef, anchor_to: gammaRef, text: "GAMMA_NEW" },
+            ],
           },
           undefined,
           undefined,
@@ -66,7 +68,9 @@ describe("stale-identity target-lost rejection (spec stale-identity-reject-and-s
           "e1",
           {
             file: "sample.ts",
-            edits: [{ anchor_from: gammaRef, anchor_to: gammaRef, text: "GAMMA_NEW" }],
+            edits: [
+              { at: "in-place", anchor_from: gammaRef, anchor_to: gammaRef, text: "GAMMA_NEW" },
+            ],
           },
           undefined,
           undefined,
@@ -80,7 +84,9 @@ describe("stale-identity target-lost rejection (spec stale-identity-reject-and-s
           "e2",
           {
             file: "sample.ts",
-            edits: [{ anchor_from: gammaRef, anchor_to: gammaRef, text: "GAMMA_NEW" }],
+            edits: [
+              { at: "in-place", anchor_from: gammaRef, anchor_to: gammaRef, text: "GAMMA_NEW" },
+            ],
           },
           undefined,
           undefined,
@@ -112,7 +118,9 @@ describe("stale-identity target-lost rejection (spec stale-identity-reject-and-s
           "e1",
           {
             file: "sample.ts",
-            edits: [{ anchor_from: gammaRef, anchor_to: gammaRef, text: "GAMMA_NEW" }],
+            edits: [
+              { at: "in-place", anchor_from: gammaRef, anchor_to: gammaRef, text: "GAMMA_NEW" },
+            ],
           },
           undefined,
           undefined,
@@ -128,7 +136,7 @@ describe("stale-identity target-lost rejection (spec stale-identity-reject-and-s
         "e2",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: deltaRef, anchor_to: deltaRef, text: "DELTA2" }],
+          edits: [{ at: "in-place", anchor_from: deltaRef, anchor_to: deltaRef, text: "DELTA2" }],
         },
         undefined,
         undefined,
@@ -159,7 +167,7 @@ describe("stale-identity target-lost rejection (spec stale-identity-reject-and-s
           "e1",
           {
             file: "sample.ts",
-            edits: [{ anchor_from: betaRef, anchor_to: betaRef, text: "X" }],
+            edits: [{ at: "in-place", anchor_from: betaRef, anchor_to: betaRef, text: "X" }],
           },
           undefined,
           undefined,
@@ -200,7 +208,9 @@ describe("target-lost leases nothing (D2 seam)", () => {
           "e1",
           {
             file: "sample.ts",
-            edits: [{ anchor_from: gammaRef, anchor_to: gammaRef, text: "GAMMA_NEW" }],
+            edits: [
+              { at: "in-place", anchor_from: gammaRef, anchor_to: gammaRef, text: "GAMMA_NEW" },
+            ],
           },
           undefined,
           undefined,
@@ -213,7 +223,7 @@ describe("target-lost leases nothing (D2 seam)", () => {
         "e2",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: deltaRef, anchor_to: deltaRef, text: "DELTA2" }],
+          edits: [{ at: "in-place", anchor_from: deltaRef, anchor_to: deltaRef, text: "DELTA2" }],
         },
         undefined,
         undefined,

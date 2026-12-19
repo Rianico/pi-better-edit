@@ -90,7 +90,7 @@ describe("unverified-range rejection inside a changed batch buffer (served-or-ab
         await readTool.execute("r", { file: "sample.ts" }, undefined, undefined, ctx),
       );
       const at = (n: number) => extractHash(anchorRows(text)[n - 1]!);
-      const deleteRender = { anchor_from: at(5), anchor_to: at(8), text: "" };
+      const deleteRender = { at: "in-place", anchor_from: at(5), anchor_to: at(8), text: "" };
 
       let caught: unknown;
       try {
@@ -100,6 +100,7 @@ describe("unverified-range rejection inside a changed batch buffer (served-or-ab
             file: "sample.ts",
             edits: [
               {
+                at: "in-place",
                 anchor_from: at(1),
                 anchor_to: at(1),
                 text: "const A = 1;\n// a\n// b\n// c\n// d",

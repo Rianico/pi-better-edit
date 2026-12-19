@@ -66,7 +66,9 @@ describe.skipIf(isRoot || isWindows)("permission errors", () => {
             "e1",
             {
               file: filePath,
-              edits: [{ anchor_from: "abcc", anchor_to: "abcc", text: "new content" }],
+              edits: [
+                { at: "in-place", anchor_from: "abcc", anchor_to: "abcc", text: "new content" },
+              ],
             },
             undefined,
             undefined,

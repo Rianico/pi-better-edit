@@ -188,7 +188,10 @@ async function probeLease(
     try {
       const out = await editTool.execute(
         "e0",
-        { file, edits: [{ anchor_from: anchor, anchor_to: anchor, text: "ATTR175PROBE" }] },
+        {
+          file,
+          edits: [{ at: "in-place", anchor_from: anchor, anchor_to: anchor, text: "ATTR175PROBE" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -786,7 +789,10 @@ describe("bash serve attribution invariant (#175)", () => {
       const anchorA = hashesA[0]!;
       const ok = await editTool.execute(
         "e1",
-        { file: "a.txt", edits: [{ anchor_from: anchorA, anchor_to: anchorA, text: "A" }] },
+        {
+          file: "a.txt",
+          edits: [{ at: "in-place", anchor_from: anchorA, anchor_to: anchorA, text: "A" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -804,7 +810,10 @@ describe("bash serve attribution invariant (#175)", () => {
       await expect(
         editTool.execute(
           "e0",
-          { file: "b.txt", edits: [{ anchor_from: anchorA, anchor_to: anchorA, text: "B" }] },
+          {
+            file: "b.txt",
+            edits: [{ at: "in-place", anchor_from: anchorA, anchor_to: anchorA, text: "B" }],
+          },
           undefined,
           undefined,
           ctx,

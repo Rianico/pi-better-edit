@@ -119,7 +119,14 @@ describe("downstream #61 — no silent miswrite on canon-repeated lines", () => 
           "e1",
           {
             file: "small.cpp",
-            edits: [{ anchor_from: line9Hash, anchor_to: line9Hash, text: "\tif (x > 999) {" }],
+            edits: [
+              {
+                at: "in-place",
+                anchor_from: line9Hash,
+                anchor_to: line9Hash,
+                text: "\tif (x > 999) {",
+              },
+            ],
           },
           undefined,
           undefined,
@@ -151,7 +158,14 @@ describe("downstream #61 — no silent miswrite on canon-repeated lines", () => 
         "e1",
         {
           file: "small.cpp",
-          edits: [{ anchor_from: line9Hash, anchor_to: line9Hash, text: "\tif (x > 999) {" }],
+          edits: [
+            {
+              at: "in-place",
+              anchor_from: line9Hash,
+              anchor_to: line9Hash,
+              text: "\tif (x > 999) {",
+            },
+          ],
         },
         undefined,
         undefined,
@@ -177,7 +191,14 @@ describe("downstream #63 — literal HASH│ content in text", () => {
         "e1",
         {
           file: "sample.txt",
-          edits: [{ anchor_from: line2Hash, anchor_to: line2Hash, text: "abc│text\nKEY│value" }],
+          edits: [
+            {
+              at: "in-place",
+              anchor_from: line2Hash,
+              anchor_to: line2Hash,
+              text: "abc│text\nKEY│value",
+            },
+          ],
         },
         undefined,
         undefined,
@@ -201,7 +222,7 @@ describe("downstream #63 — literal HASH│ content in text", () => {
           "e1",
           {
             file: "sample.txt",
-            edits: [{ anchor_from: line2Hash, anchor_to: line2Hash, text: echo }],
+            edits: [{ at: "in-place", anchor_from: line2Hash, anchor_to: line2Hash, text: echo }],
           },
           undefined,
           undefined,
@@ -254,8 +275,18 @@ describe("downstream #145 — read-only edit preview (dry_run)", () => {
       const served = rows(await read(readTool, ctx, "r1", 1, 3, "sample.txt"));
 
       const edits = [
-        { anchor_from: served[0]!.hash, anchor_to: served[0]!.hash, text: "line1-modified" },
-        { anchor_from: served[2]!.hash, anchor_to: served[2]!.hash, text: "line3-modified" },
+        {
+          at: "in-place",
+          anchor_from: served[0]!.hash,
+          anchor_to: served[0]!.hash,
+          text: "line1-modified",
+        },
+        {
+          at: "in-place",
+          anchor_from: served[2]!.hash,
+          anchor_to: served[2]!.hash,
+          text: "line3-modified",
+        },
       ];
       const mtimeBefore = (await stat(path)).mtimeMs;
       const undoBefore = await undoRowCount();
@@ -298,8 +329,13 @@ describe("downstream #145 — read-only edit preview (dry_run)", () => {
       const mtimeBefore = (await stat(path)).mtimeMs;
 
       const edits = [
-        { anchor_from: served[0]!.hash, anchor_to: served[0]!.hash, text: "ALPHA" },
-        { anchor_from: served[2]!.hash, anchor_to: served[2]!.hash, text: "GAMMA-2" },
+        { at: "in-place", anchor_from: served[0]!.hash, anchor_to: served[0]!.hash, text: "ALPHA" },
+        {
+          at: "in-place",
+          anchor_from: served[2]!.hash,
+          anchor_to: served[2]!.hash,
+          text: "GAMMA-2",
+        },
       ];
       const dryCode = await rejectionCode(() =>
         editTool.execute(
@@ -332,7 +368,14 @@ describe("downstream #145 — read-only edit preview (dry_run)", () => {
       const served = rows(await read(readTool, ctx, "r1", 1, 3, "sample.txt"));
       const staleEdit = {
         file: "sample.txt",
-        edits: [{ anchor_from: served[1]!.hash, anchor_to: served[1]!.hash, text: "SECOND" }],
+        edits: [
+          {
+            at: "in-place",
+            anchor_from: served[1]!.hash,
+            anchor_to: served[1]!.hash,
+            text: "SECOND",
+          },
+        ],
       };
 
       await editTool.execute("e1", { ...staleEdit, dry_run: true }, undefined, undefined, ctx);
@@ -351,7 +394,14 @@ describe("downstream #145 — read-only edit preview (dry_run)", () => {
         "e3",
         {
           file: "sample.txt",
-          edits: [{ anchor_from: fresh[1]!.hash, anchor_to: fresh[1]!.hash, text: "written" }],
+          edits: [
+            {
+              at: "in-place",
+              anchor_from: fresh[1]!.hash,
+              anchor_to: fresh[1]!.hash,
+              text: "written",
+            },
+          ],
         },
         undefined,
         undefined,
@@ -368,7 +418,9 @@ describe("downstream #145 — read-only edit preview (dry_run)", () => {
     await withTempFile("sample.txt", content, async ({ cwd, path }) => {
       const { ctx, readTool, editTool } = setupIntegrationTest(cwd);
       const served = rows(await read(readTool, ctx, "r1", 1, 3, "sample.txt"));
-      const noopEdit = [{ anchor_from: served[1]!.hash, anchor_to: served[1]!.hash, text: "bbb" }];
+      const noopEdit = [
+        { at: "in-place", anchor_from: served[1]!.hash, anchor_to: served[1]!.hash, text: "bbb" },
+      ];
 
       for (let attempt = 0; attempt < NOOP_LOOP_THRESHOLD + 2; attempt++) {
         const result = await editTool.execute(
@@ -401,7 +453,14 @@ describe("downstream #145 — read-only edit preview (dry_run)", () => {
         "e3",
         {
           file: "sample.txt",
-          edits: [{ anchor_from: served[0]!.hash, anchor_to: served[0]!.hash, text: "AAA" }],
+          edits: [
+            {
+              at: "in-place",
+              anchor_from: served[0]!.hash,
+              anchor_to: served[0]!.hash,
+              text: "AAA",
+            },
+          ],
         },
         undefined,
         undefined,

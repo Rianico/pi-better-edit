@@ -44,7 +44,7 @@ describe("edit invisible-code-point sub-rows", () => {
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "a b" }],
+          edits: [{ at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "a b" }],
         },
         undefined,
         undefined,
@@ -118,7 +118,14 @@ describe("edit invisible-code-point sub-rows", () => {
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[1]!, text: "c\u2000\nd\u0080" }],
+          edits: [
+            {
+              at: "in-place",
+              anchor_from: hashes[0]!,
+              anchor_to: hashes[1]!,
+              text: "c\u2000\nd\u0080",
+            },
+          ],
         },
         undefined,
         undefined,
@@ -183,7 +190,7 @@ describe("edit invisible-code-point sub-rows", () => {
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "bbb" }],
         },
         undefined,
         undefined,
@@ -207,7 +214,7 @@ describe("edit invisible-code-point sub-rows", () => {
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "AAA" }],
+          edits: [{ at: "in-place", anchor_from: hashes[1]!, anchor_to: hashes[1]!, text: "AAA" }],
         },
         undefined,
         undefined,
@@ -232,7 +239,7 @@ describe("edit invisible-code-point sub-rows", () => {
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "a b" }],
+          edits: [{ at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "a b" }],
         },
         undefined,
         undefined,
@@ -259,7 +266,7 @@ describe("edit invisible-code-point sub-rows", () => {
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "a b" }],
+          edits: [{ at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "a b" }],
         },
         undefined,
         undefined,
@@ -284,7 +291,7 @@ describe("edit invisible-code-point sub-rows", () => {
         "e1",
         {
           file: "sample.ts",
-          edits: [{ anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "a b" }],
+          edits: [{ at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "a b" }],
         },
         undefined,
         undefined,
@@ -311,8 +318,8 @@ describe("edit invisible-code-point sub-rows", () => {
         {
           file: "sample.ts",
           edits: [
-            { anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "a" },
-            { anchor_from: hashes[2]!, anchor_to: hashes[2]!, text: "c" },
+            { at: "in-place", anchor_from: hashes[0]!, anchor_to: hashes[0]!, text: "a" },
+            { at: "in-place", anchor_from: hashes[2]!, anchor_to: hashes[2]!, text: "c" },
           ],
         },
         undefined,

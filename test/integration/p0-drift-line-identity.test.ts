@@ -55,7 +55,14 @@ describe("p0-drift-line-identity probes", () => {
         "e1",
         {
           file: "small.cpp",
-          edits: [{ anchor_from: line2Hash, anchor_to: line2Hash, text: "\tif (x > 100) {" }],
+          edits: [
+            {
+              at: "in-place",
+              anchor_from: line2Hash,
+              anchor_to: line2Hash,
+              text: "\tif (x > 100) {",
+            },
+          ],
         },
         undefined,
         undefined,
@@ -86,7 +93,14 @@ describe("p0-drift-line-identity probes", () => {
         "e1",
         {
           file: "small.cpp",
-          edits: [{ anchor_from: line2Hash, anchor_to: line2Hash, text: "\tif (x > 100) {" }],
+          edits: [
+            {
+              at: "in-place",
+              anchor_from: line2Hash,
+              anchor_to: line2Hash,
+              text: "\tif (x > 100) {",
+            },
+          ],
         },
         undefined,
         undefined,
@@ -117,7 +131,14 @@ describe("p0-drift-line-identity probes", () => {
         "e1",
         {
           file: "small.cpp",
-          edits: [{ anchor_from: line9Hash, anchor_to: line9Hash, text: "\tif (x > 200) {" }],
+          edits: [
+            {
+              at: "in-place",
+              anchor_from: line9Hash,
+              anchor_to: line9Hash,
+              text: "\tif (x > 200) {",
+            },
+          ],
         },
         undefined,
         undefined,
@@ -150,7 +171,14 @@ describe("p0-drift-line-identity probes", () => {
         "e1",
         {
           file: "small.cpp",
-          edits: [{ anchor_from: line9Hash, anchor_to: line9Hash, text: "\tif (x > 300) {" }],
+          edits: [
+            {
+              at: "in-place",
+              anchor_from: line9Hash,
+              anchor_to: line9Hash,
+              text: "\tif (x > 300) {",
+            },
+          ],
         },
         undefined,
         undefined,
@@ -185,7 +213,14 @@ describe("p0-drift-line-identity probes", () => {
         "e1",
         {
           file: "small.cpp",
-          edits: [{ anchor_from: line9Hash, anchor_to: line9Hash, text: "\tif (x > 400) {" }],
+          edits: [
+            {
+              at: "in-place",
+              anchor_from: line9Hash,
+              anchor_to: line9Hash,
+              text: "\tif (x > 400) {",
+            },
+          ],
         },
         undefined,
         undefined,
@@ -212,7 +247,7 @@ describe("p0-drift-line-identity probes", () => {
         "e1",
         {
           file: "dup.txt",
-          edits: [{ anchor_from: line3Hash, anchor_to: line3Hash, text: "mod" }],
+          edits: [{ at: "in-place", anchor_from: line3Hash, anchor_to: line3Hash, text: "mod" }],
         },
         undefined,
         undefined,
@@ -246,11 +281,17 @@ describe("p0-drift-line-identity probes", () => {
           file: "batch.txt",
           edits: [
             {
+              at: "in-place",
               anchor_from: line50Hash,
               anchor_to: line50Hash,
               text: "line 50 inserted\nline 50.1\nline 50.2\nline 50.3\nline 50.4\nline 50.5",
             },
-            { anchor_from: line10Hash, anchor_to: line10Hash, text: "line 10 modified" },
+            {
+              at: "in-place",
+              anchor_from: line10Hash,
+              anchor_to: line10Hash,
+              text: "line 10 modified",
+            },
           ],
         },
         undefined,
@@ -291,7 +332,12 @@ describe("p0-drift-line-identity probes", () => {
         {
           file: "tear.txt",
           edits: [
-            { anchor_from: line10Hash, anchor_to: line20Hash, text: "replaced span 10 to 20" },
+            {
+              at: "in-place",
+              anchor_from: line10Hash,
+              anchor_to: line20Hash,
+              text: "replaced span 10 to 20",
+            },
           ],
         },
         undefined,
@@ -336,6 +382,7 @@ function alpha() {
           file: "swap.js",
           edits: [
             {
+              at: "in-place",
               anchor_from: alphaStartHash,
               anchor_to: alphaEndHash,
               text: "function alpha() {\n  return 'alpha-modified';\n} // end alpha",
@@ -376,7 +423,12 @@ function alpha() {
         {
           file: "large.txt",
           edits: [
-            { anchor_from: line25000Hash, anchor_to: line25000Hash, text: "item_25000_edited" },
+            {
+              at: "in-place",
+              anchor_from: line25000Hash,
+              anchor_to: line25000Hash,
+              text: "item_25000_edited",
+            },
           ],
         },
         undefined,
@@ -416,11 +468,17 @@ function alpha() {
           file: "batch_drift.txt",
           edits: [
             {
+              at: "in-place",
               anchor_from: line10Hash,
               anchor_to: line10Hash,
               text: "base_10_ext1\next2\next3\next4\next5\next6",
             },
-            { anchor_from: line15Hash, anchor_to: line15Hash, text: "base_15_modified" },
+            {
+              at: "in-place",
+              anchor_from: line15Hash,
+              anchor_to: line15Hash,
+              text: "base_15_modified",
+            },
           ],
         },
         undefined,
@@ -460,7 +518,12 @@ function alpha() {
         {
           file: "boilerplate.txt",
           edits: [
-            { anchor_from: line1500Hash, anchor_to: line1500Hash, text: "  // edited line 1500" },
+            {
+              at: "in-place",
+              anchor_from: line1500Hash,
+              anchor_to: line1500Hash,
+              text: "  // edited line 1500",
+            },
           ],
         },
         undefined,
@@ -493,7 +556,14 @@ function alpha() {
         "e1",
         {
           file: "reserve.txt",
-          edits: [{ anchor_from: bravoHash2, anchor_to: bravoHash2, text: "bravo-modified" }],
+          edits: [
+            {
+              at: "in-place",
+              anchor_from: bravoHash2,
+              anchor_to: bravoHash2,
+              text: "bravo-modified",
+            },
+          ],
         },
         undefined,
         undefined,
@@ -519,7 +589,9 @@ function alpha() {
         "e1",
         {
           file: "recover.txt",
-          edits: [{ anchor_from: row2Hash, anchor_to: row2Hash, text: "row 2 updated" }],
+          edits: [
+            { at: "in-place", anchor_from: row2Hash, anchor_to: row2Hash, text: "row 2 updated" },
+          ],
         },
         undefined,
         undefined,
@@ -536,7 +608,14 @@ function alpha() {
         "e2",
         {
           file: "recover.txt",
-          edits: [{ anchor_from: row2HashAfter, anchor_to: row2HashAfter, text: "row 2 final" }],
+          edits: [
+            {
+              at: "in-place",
+              anchor_from: row2HashAfter,
+              anchor_to: row2HashAfter,
+              text: "row 2 final",
+            },
+          ],
         },
         undefined,
         undefined,
@@ -560,7 +639,14 @@ function alpha() {
         "e1",
         {
           file: "undo_flow.txt",
-          edits: [{ anchor_from: line2Hash, anchor_to: line2Hash, text: "second line edited" }],
+          edits: [
+            {
+              at: "in-place",
+              anchor_from: line2Hash,
+              anchor_to: line2Hash,
+              text: "second line edited",
+            },
+          ],
         },
         undefined,
         undefined,
@@ -589,6 +675,7 @@ function alpha() {
           file: "undo_flow.txt",
           edits: [
             {
+              at: "in-place",
               anchor_from: restoredLine2Hash,
               anchor_to: restoredLine2Hash,
               text: "second line modified after undo",
@@ -634,7 +721,14 @@ describe("T3 — homogeneous lineage carry, tombstones, and driftNotice shape (#
         "e1",
         {
           file: "run-shrink.txt",
-          edits: [{ anchor_from: firstBrace, anchor_to: firstBrace, text: "  } // edited" }],
+          edits: [
+            {
+              at: "in-place",
+              anchor_from: firstBrace,
+              anchor_to: firstBrace,
+              text: "  } // edited",
+            },
+          ],
         },
         undefined,
         undefined,
@@ -664,7 +758,14 @@ describe("T3 — homogeneous lineage carry, tombstones, and driftNotice shape (#
         "e1",
         {
           file: "run-shrink-overflow.txt",
-          edits: [{ anchor_from: fourthBrace, anchor_to: fourthBrace, text: "  } // edited" }],
+          edits: [
+            {
+              at: "in-place",
+              anchor_from: fourthBrace,
+              anchor_to: fourthBrace,
+              text: "  } // edited",
+            },
+          ],
         },
         undefined,
         undefined,
@@ -694,7 +795,14 @@ describe("T3 — homogeneous lineage carry, tombstones, and driftNotice shape (#
         "e1",
         {
           file: "run-grow.txt",
-          edits: [{ anchor_from: secondBrace, anchor_to: secondBrace, text: "  } // second" }],
+          edits: [
+            {
+              at: "in-place",
+              anchor_from: secondBrace,
+              anchor_to: secondBrace,
+              text: "  } // second",
+            },
+          ],
         },
         undefined,
         undefined,
@@ -745,7 +853,10 @@ describe("T3 — homogeneous lineage carry, tombstones, and driftNotice shape (#
 
       const editRes = await editTool.execute(
         "e1",
-        { file: "clean.txt", edits: [{ anchor_from: beta, anchor_to: beta, text: "BETA" }] },
+        {
+          file: "clean.txt",
+          edits: [{ at: "in-place", anchor_from: beta, anchor_to: beta, text: "BETA" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -768,7 +879,10 @@ describe("T3 — homogeneous lineage carry, tombstones, and driftNotice shape (#
 
       const editRes = await editTool.execute(
         "e1",
-        { file: "zone3.txt", edits: [{ anchor_from: alpha, anchor_to: alpha, text: "ALPHA" }] },
+        {
+          file: "zone3.txt",
+          edits: [{ at: "in-place", anchor_from: alpha, anchor_to: alpha, text: "ALPHA" }],
+        },
         undefined,
         undefined,
         ctx,
@@ -800,7 +914,7 @@ describe("T3 — homogeneous lineage carry, tombstones, and driftNotice shape (#
         "e1",
         {
           file: "survivor-twin.txt",
-          edits: [{ anchor_from: survivor, anchor_to: survivor, text: "A" }],
+          edits: [{ at: "in-place", anchor_from: survivor, anchor_to: survivor, text: "A" }],
         },
         undefined,
         undefined,
@@ -823,7 +937,7 @@ describe("T3 — homogeneous lineage carry, tombstones, and driftNotice shape (#
         "e2",
         {
           file: "survivor-twin.txt",
-          edits: [{ anchor_from: aAnchor, anchor_to: aAnchor, text: "A2" }],
+          edits: [{ at: "in-place", anchor_from: aAnchor, anchor_to: aAnchor, text: "A2" }],
         },
         undefined,
         undefined,
@@ -853,7 +967,7 @@ describe("T3 — homogeneous lineage carry, tombstones, and driftNotice shape (#
           "e1",
           {
             file: "deleted-twin.txt",
-            edits: [{ anchor_from: deleted, anchor_to: deleted, text: "A" }],
+            edits: [{ at: "in-place", anchor_from: deleted, anchor_to: deleted, text: "A" }],
           },
           undefined,
           undefined,
@@ -884,7 +998,14 @@ describe("T3 — homogeneous lineage carry, tombstones, and driftNotice shape (#
         "e1",
         {
           file: "run-shrink-turns.txt",
-          edits: [{ anchor_from: firstBrace, anchor_to: firstBrace, text: "  } // first" }],
+          edits: [
+            {
+              at: "in-place",
+              anchor_from: firstBrace,
+              anchor_to: firstBrace,
+              text: "  } // first",
+            },
+          ],
         },
         undefined,
         undefined,
@@ -905,7 +1026,14 @@ describe("T3 — homogeneous lineage carry, tombstones, and driftNotice shape (#
         "e2",
         {
           file: "run-shrink-turns.txt",
-          edits: [{ anchor_from: secondBrace, anchor_to: secondBrace, text: "  } // second" }],
+          edits: [
+            {
+              at: "in-place",
+              anchor_from: secondBrace,
+              anchor_to: secondBrace,
+              text: "  } // second",
+            },
+          ],
         },
         undefined,
         undefined,
@@ -993,7 +1121,7 @@ describe("aligned identities carried into snapshot materialization (#408)", () =
         "e1",
         {
           file: "edit-drift-ids.txt",
-          edits: [{ anchor_from: survivor, anchor_to: survivor, text: "A" }],
+          edits: [{ at: "in-place", anchor_from: survivor, anchor_to: survivor, text: "A" }],
         },
         undefined,
         undefined,

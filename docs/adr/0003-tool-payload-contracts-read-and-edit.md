@@ -57,8 +57,8 @@ We will standardize on two primary tool schemas featuring hoisted file targets, 
    - Arity: Length 1 is a single edit; length > 1 is an atomic batch (maximum `EDITS_MAX_ITEMS = 32`), applied in memory with cumulative preceding-delta shifts.
    - Content: Exactly one of `text` (literal payload) XOR `text_ref` (span reference).
    - Cross-File Operations: `text_ref.file` allows referencing spans across files for atomic cut operations.
-   - Placement: Optional `at` defaults to `"in-place"` when omitted or `null`.
-   - Nullability: Optional edit fields (`at`, `text`, `text_ref`, `text_ref.file`, root `mode`) accept `null` to accommodate model emission patterns.
+   - Placement: Required `at` on every item: `"in-place"` rewrites the resolved span, `"before"`/`"after"` insert at its boundary and require a single-line resolved target; omitted or `null` is refused.
+   - Nullability: Optional edit fields (`text`, `text_ref`, `text_ref.file`, root `mode`) accept `null` to accommodate model emission patterns; required `at` does not.
    - Durability: Multi-file cut operations are supported via correlated transaction commits with CAS undo snapshots.
 
 ### Considered Options
@@ -66,7 +66,7 @@ We will standardize on two primary tool schemas featuring hoisted file targets, 
 - **Positional tuple arrays (`[from, to, text]`, [`docs/.archive_adrs/0006-compact-json-edit-payload.md`](../.archive_adrs/0006-compact-json-edit-payload.md))** — rejected: OpenAI and Gemini transports refuse array-root parameter schemas; drops top-level file parameter required by permission systems.
 - **Separate `replace` and `batch_edit` tools** — rejected: causes agent decision friction; arity is naturally expressed by the `edits` array length in a single tool.
 - **Tuple window arrays `[[start, end]]` ([`docs/.archive_adrs/0040-read-payload-single-shape.md`](../.archive_adrs/0040-read-payload-single-shape.md))** — rejected: replaced by object windows `{ offset, limit }` and `{ around_anchor, radius }` in [`docs/.archive_adrs/0041-read-payload-flat-file-target-with-windows-and-top-level-mode.md`](../.archive_adrs/0041-read-payload-flat-file-target-with-windows-and-top-level-mode.md) to support anchor-centered inspection.
-- **Strict non-nullable optional fields ([`docs/.archive_adrs/0032-flat-wire-item-contract.md`](../.archive_adrs/0032-flat-wire-item-contract.md))** — rejected: frontier LLMs frequently emit explicit `null` values for unset options; declaring them nullable prevents spurious schema validation errors.
+- **Strict non-nullable optional fields ([`docs/.archive_adrs/0032-flat-wire-item-contract.md`](../.archive_adrs/0032-flat-wire-item-contract.md))** — rejected: frontier LLMs frequently emit explicit `null` values for unset options such as `text_ref`; declaring them nullable prevents spurious schema validation errors.
 
 ## Consequences
 

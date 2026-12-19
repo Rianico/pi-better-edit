@@ -114,6 +114,7 @@ describe("bash display-tail serve seam (ADR-0048 D2)", () => {
           file: "f.txt",
           edits: [
             {
+              at: "in-place",
               anchor_from: anchorFor(rows, "line2"),
               anchor_to: anchorFor(rows, "line2"),
               text: "LINE2",
@@ -166,6 +167,7 @@ describe("bash display-tail serve seam (ADR-0048 D2)", () => {
           file: "f.txt",
           edits: [
             {
+              at: "in-place",
               anchor_from: anchorFor(rows, "line18"),
               anchor_to: anchorFor(rows, "line18"),
               text: "LINE18",
