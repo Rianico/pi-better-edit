@@ -222,6 +222,7 @@ export const EDIT_SNIPPET = `Edit a file via \`edit\` using bare ${HASH_LEN}-cha
 export const EDIT_GUIDELINES: string[] = [
   `edit: copy only the ${HASH_LEN}-char hash before \`│\` into \`anchor_from\`/\`anchor_to\`, and omit \`HASH│\` prefixes from \`text\`.`,
   "edit: post-edit diffs serve fresh anchors; chain follow-up edits from them without re-reading.",
+  "edit: use `dry_run: true` to preview complex or high-value edits without writing; skip it for standard edits (extra turn). Dry-run diffs grant no new anchors.",
 ];
 
 function quoted(keys: string[]): string {
