@@ -39,13 +39,29 @@ import { runMutateLoop } from "./mutate-loop.js";
 export type { PipelineOptions, ProcessedEditFile };
 
 /**
+ * Direct/untyped engine callers can bypass wire admission. A normalized reference payload never
+ * carries `mode` on its span (the type omits it), so reject a stray key before any phase runs.
+ */
+function assertNoStraySpanMode(request: NormalizedEditRequest): void {
+  for (let index = 0; index < request.edits.length; index++) {
+    const payload = request.edits[index]!.payload;
+    if (payload.kind !== "reference") continue;
+    if ("mode" in payload.span) {
+      throw new DomainError("E_BAD_PAYLOAD", {
+        message: `Edit request edits[${index}] reference "span" must not carry "mode"; reference mode belongs only on payload.mode. Nothing was written.`,
+      });
+    }
+  }
+}
+/**
  * Parse aggregates like the span gate: one malformed item must not mask another, so the model fixes every
  * malformed item in one resubmission. Parsing is pure, so atomicity is trivial here.
  *
  * The empty-`literal` guard lives at this seam because `execute()` never runs `assertReq`: a directly
- * constructed `{ kind: "literal", text: "" }` would otherwise delete the span and report success. The
- * mode travels twice (`payload.mode` and `span.mode`) and only the top-level one is consumed; a
- * disagreement is refused rather than silently resolved, because admission folds the wire `text_ref`.
+ * constructed `{ kind: "literal", text: "" }` would otherwise delete the span and report success.
+ * A reference item carries its mode only on `payload.mode`; `payload.span` has no `mode` by type.
+ * `assertReq` rejects a stray nested `span.mode` at the wire boundary, and `applyUnscoped` /
+ * `runMutations` re-check direct engine callers before any phase runs.
  */
 async function parseEdits(
   items: (NormalizedEditItem | null)[],
@@ -75,12 +91,6 @@ async function parseEdits(
           text = payload.text;
           break;
         case "reference":
-          if (payload.span.mode !== payload.mode) {
-            throw new DomainError("E_INTERNAL_INVARIANT", {
-              message:
-                'The "text_ref" payload is inconsistent: its "mode" disagrees with the mode carried by the span it names. Nothing was written.',
-            });
-          }
           source = {
             anchor_from: payload.span.anchor_from,
             anchor_to: payload.span.anchor_to,
@@ -141,6 +151,7 @@ async function runMutations(
   cwd: string,
   options?: PipelineOptions,
 ): Promise<ProcessedEditFile> {
+  assertNoStraySpanMode(request);
   const path = request.file;
   const mode = request.mode ?? "general";
   const spanMode = resolveSpanMode(cwd);
@@ -596,6 +607,7 @@ async function applyUnscoped(
   cwd: string,
   options?: PipelineOptions,
 ): Promise<ApplyOutcome> {
+  assertNoStraySpanMode(request);
   const isDryRun = request.dry_run === true || options?.dryRun === true;
   const isPreview = options?.noPersist === true || isDryRun;
   if (isPreview) {

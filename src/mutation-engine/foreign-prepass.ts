@@ -157,12 +157,6 @@ async function materializeForeignItem(
 ): Promise<NormalizedEditItem> {
   const payload = item.payload;
   if (payload.kind !== "reference") return item;
-  if (payload.span.mode !== payload.mode) {
-    throw new DomainError("E_INTERNAL_INVARIANT", {
-      message:
-        'The "text_ref" payload is inconsistent: its "mode" disagrees with the mode carried by the span it names. Nothing was written.',
-    });
-  }
   // Ref: docs/.archive_adrs/0028-correlated-multifile-cut-transaction-durability.md
   const { fileLines } = view;
   const snapshot: FileSnapshotContext = {
