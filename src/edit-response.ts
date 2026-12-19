@@ -1,4 +1,6 @@
 import { denseServeRows, type ServedRow } from "./served-session/serve-render.js";
+import { formatSize, truncateHead } from "@earendil-works/pi-coding-agent";
+
 import { visLines, clipLine } from "./utils.js";
 import {
   DomainError,
@@ -118,13 +120,48 @@ export interface FinalizeInput {
   driftNotice?: string;
 }
 
+export const MODEL_DIFF_MAX_LINES = 400;
+export const MODEL_DIFF_MAX_BYTES = 80 * 1024;
+
+/**
+ * Bounds the model-facing diff body (presentation only). Details keep the raw diff; this returns the
+ * head that fits the line/byte budget plus the exact hint naming which budget fired and what to do.
+ * A first line over the byte budget yields an empty body with the dedicated read hint.
+ */
+export function capDiffBody(diff: string): { content: string; hint: string | undefined } {
+  const truncation = truncateHead(diff, {
+    maxLines: MODEL_DIFF_MAX_LINES,
+    maxBytes: MODEL_DIFF_MAX_BYTES,
+  });
+  if (!truncation.truncated) return { content: truncation.content, hint: undefined };
+  if (truncation.firstLineExceedsLimit) {
+    return {
+      content: truncation.content,
+      hint: `[Diff truncated: first line exceeds ${formatSize(truncation.maxBytes)} — use read to inspect file]`,
+    };
+  }
+  return {
+    content: truncation.content,
+    hint: `[Diff truncated: showing ${truncation.outputLines}/${truncation.totalLines} lines (${formatSize(truncation.outputBytes)}/${formatSize(truncation.totalBytes)}) — re-read file to see full content]`,
+  };
+}
+
 /**
  * The one composition of the model-visible post-edit text: the summary line, a blank line, then the
- * collapsed anchored diff (#174) and the warnings block. See docs/spec/search-and-read-evolution.md
- * §5 (I4).
+ * collapsed anchored diff (#174) bounded for the model, the truncation hint if any, and the warnings
+ * block. See docs/spec/search-and-read-evolution.md §5 (I4); see #390 for the model-only bound.
  */
-function modelText(summary: string, diff: string, warnings: string[] | undefined): string {
-  return `${summary}\n\n${diff}${warnBlock(warnings)}`;
+function modelText(
+  summary: string | undefined,
+  diff: string,
+  warnings: string[] | undefined,
+): string {
+  const capped = capDiffBody(diff);
+  const parts: string[] = [];
+  if (summary !== undefined && summary !== "") parts.push(summary);
+  if (capped.content !== "") parts.push(capped.content);
+  if (capped.hint !== undefined) parts.push(capped.hint);
+  return `${parts.join("\n\n")}${warnBlock(warnings)}`;
 }
 
 /**
@@ -132,8 +169,7 @@ function modelText(summary: string, diff: string, warnings: string[] | undefined
  * synthesized payload without one keeps the bare diff + warnings text, unchanged.
  */
 export function finalizeResult(input: FinalizeInput): string {
-  const body = input.diff + warnBlock(input.warnings);
-  if (input.summary === undefined || input.summary === "" || input.diff === "") return body;
+  if (input.diff === "") return input.diff + warnBlock(input.warnings);
   return modelText(input.summary, input.diff, input.warnings);
 }
 
