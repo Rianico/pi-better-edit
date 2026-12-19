@@ -1,5 +1,120 @@
 # Large-file edit benchmark and remaining-bottleneck attribution
 
+> **Gating status (2026-12-19):** wall-time / process-CPU milliseconds and load-average gates below are retired for gating and retained only as historical diagnostic records (superseded by tickets #426/#428 and the deterministic retired-instruction/cycle counter method). No wall-ms field in this document is an active gate or pass/fail claim.
+
+## Deterministic counter benchmark (#426–#428, 2026-12-19)
+
+### Measurement method and backend
+
+- **Primary/secondary metrics:** retired instructions (primary) and hardware cycles (secondary) from macOS `proc_pid_rusage(pid, RUSAGE_INFO_V4, buf)` in `/usr/lib/libproc.dylib`, loaded dynamically through experimental `node:ffi` (`createRequire`, no `any`). FFI signature `{ arguments: ["int32","int32","pointer"], return: "int32" }`, return value checked `=== 0`; reusable 512-byte `Buffer`; `ri_instructions` at offset `16 + 29*8 = 248`, `ri_cycles` at offset `16 + 30*8 = 256` (16-byte UUID + 29 preceding `uint64`), read as little-endian `BigUInt64LE`. Backend name: `darwin-proc_pid_rusage-v4-node-ffi`. Non-darwin / unsupported Node degrades to `unavailable` without crashing; tests skip cleanly there.
+- **Instrumentation:** `scripts/bench-large-edit.ts` snapshots counters around every timed registered-tool `read`/`edit` call, records per-sample `{ instructions, cycles }`, and per-scenario `median/min/max/values` for both metrics plus `counterBackend` metadata. Three unrecorded warm-up samples per scenario stabilize V8 JIT tiering and one-time loading before the N=5 timed samples (each warm-up/timed sample still uses a fresh fixture path + fresh session key; fresh worker process + sandboxed store per scenario). Wall ms, process CPU, CPU/wall and loadavg are recorded as diagnostic context only and are never thresholds.
+- **Baseline-relative gates:** `scripts/compare-bench.mjs --baseline <baseline.json> --candidate <candidate.json> [--json <out>]` (also `scripts/bench-large-edit.mjs --baseline <baseline.json>`) computes candidate/baseline ratios per scenario; instructions are primary, cycles secondary. Ratio `> 1.05` is flagged `regression`, `< 0.95` `improvement`, otherwise `neutral`. Migration/old ms thresholds from #419–#424 are withdrawn as gates and retained only in the historical sections below.
+- **Host/context:** Apple M1 Pro, macOS 15.1.1, Node v26.14.0; all six commits measured sequentially on the same host; loadavg stayed roughly 4.9–6.8 (diagnostic only). Every run used backend `darwin-proc_pid_rusage-v4-node-ffi` (`available=true`), N=5 timed samples per scenario, `errors=0`, `verified=5/5`, and 5 finite samples for both counters.
+
+### Final HEAD (`94913f6`) vs baseline (`adbf45c`)
+
+| Scenario | Instructions median (min–max) | Instr ratio | Cycles median (min–max) | Cycle ratio |
+|---|---:|---:|---:|---:|
+| `clean-30k` | 576,969,735 (510,823,809–624,678,085) | 0.2960 (improvement) | 149,423,723 (135,711,142–179,877,954) | 0.2762 (improvement) |
+| `drift-30k` | 1,140,751,975 (1,067,393,525–1,501,703,569) | 0.3424 (improvement) | 327,774,280 (293,636,119–510,032,094) | 0.3584 (improvement) |
+| `edit-3k` | 73,612,948 (70,791,468–126,100,260) | 0.3453 (improvement) | 29,843,739 (25,129,185–46,611,892) | 0.4737 (improvement) |
+| `edit-100k` | 1,879,266,505 (1,816,481,607–2,045,776,047) | 0.2670 (improvement) | 506,261,752 (483,182,532–547,511,284) | 0.2496 (improvement) |
+| `batch-30k` | 762,767,546 (727,678,545–808,347,041) | 0.2369 (improvement) | 192,389,990 (175,132,779–214,125,200) | 0.2084 (improvement) |
+| `cold-read-30k` | 551,719,063 (428,971,378–727,295,279) | 0.5221 (improvement) | 158,294,762 (118,110,559–238,116,686) | 0.5727 (improvement) |
+| `warm-read-30k` | 243,980,306 (226,564,405–280,107,022) | 0.6456 (improvement) | 72,051,024 (62,847,736–86,959,607) | 0.7282 (improvement) |
+
+All seven scenarios improve on both deterministic metrics at final HEAD; no instruction ratio exceeds baseline (max 0.6456 warm-read; cold-read 0.5221), and no scenario has unexplained >5% instruction regression.
+
+### Per-commit instruction/cycle evidence (all scenarios, N=5, errors=0, verified=5/5)
+
+Ratios are candidate median / baseline median; ranges are min–max over the 5 timed samples.
+
+#### baseline (adbf45c)
+
+| Scenario | Instructions median (min–max) | Instr ratio | Cycles median (min–max) | Cycle ratio |
+|---|---:|---:|---:|---:|
+| `clean-30k` | 1,948,930,791 (1,866,963,986–2,442,656,014) | 1.0000 (neutral) | 540,998,778 (496,944,462–714,080,350) | 1.0000 (neutral) |
+| `drift-30k` | 3,331,444,862 (3,247,102,396–3,945,317,844) | 1.0000 (neutral) | 914,542,077 (867,032,602–1,110,750,166) | 1.0000 (neutral) |
+| `edit-3k` | 213,178,768 (194,916,635–257,739,443) | 1.0000 (neutral) | 62,999,874 (52,081,078–75,240,636) | 1.0000 (neutral) |
+| `edit-100k` | 7,038,882,818 (6,967,887,275–7,186,096,722) | 1.0000 (neutral) | 2,028,179,542 (1,964,479,878–2,217,463,437) | 1.0000 (neutral) |
+| `batch-30k` | 3,219,234,172 (3,103,146,031–4,345,672,470) | 1.0000 (neutral) | 922,959,748 (874,647,647–1,380,678,310) | 1.0000 (neutral) |
+| `cold-read-30k` | 1,056,664,485 (980,937,274–1,131,453,279) | 1.0000 (neutral) | 276,423,380 (236,974,603–304,578,490) | 1.0000 (neutral) |
+| `warm-read-30k` | 377,906,966 (371,891,808–398,261,032) | 1.0000 (neutral) | 98,941,582 (94,799,547–106,191,610) | 1.0000 (neutral) |
+
+#### #420 f8f92a3
+
+| Scenario | Instructions median (min–max) | Instr ratio | Cycles median (min–max) | Cycle ratio |
+|---|---:|---:|---:|---:|
+| `clean-30k` | 1,281,787,035 (1,269,425,182–1,374,412,579) | 0.6577 (improvement) | 369,007,451 (367,375,861–399,412,195) | 0.6821 (improvement) |
+| `drift-30k` | 2,040,542,472 (1,898,051,243–2,602,474,979) | 0.6125 (improvement) | 604,935,238 (537,911,181–787,189,160) | 0.6615 (improvement) |
+| `edit-3k` | 187,014,161 (146,129,057–199,753,711) | 0.8773 (improvement) | 60,095,766 (47,044,907–67,926,996) | 0.9539 (neutral) |
+| `edit-100k` | 4,776,295,230 (4,511,032,084–5,590,411,444) | 0.6786 (improvement) | 1,485,174,616 (1,392,433,691–1,836,992,276) | 0.7323 (improvement) |
+| `batch-30k` | 2,456,305,820 (2,423,963,380–3,147,024,967) | 0.7630 (improvement) | 784,222,608 (755,250,804–1,027,819,399) | 0.8497 (improvement) |
+| `cold-read-30k` | 612,131,745 (538,490,738–728,288,201) | 0.5793 (improvement) | 159,134,918 (138,414,566–211,208,500) | 0.5757 (improvement) |
+| `warm-read-30k` | 437,666,375 (433,250,045–482,751,187) | 1.1581 (regression) | 122,934,020 (114,395,879–135,134,480) | 1.2425 (regression) |
+
+#### #421 306bec1
+
+| Scenario | Instructions median (min–max) | Instr ratio | Cycles median (min–max) | Cycle ratio |
+|---|---:|---:|---:|---:|
+| `clean-30k` | 883,120,143 (781,166,007–924,596,740) | 0.4531 (improvement) | 221,423,904 (193,211,039–240,395,133) | 0.4093 (improvement) |
+| `drift-30k` | 1,637,927,760 (1,510,575,823–2,089,609,471) | 0.4917 (improvement) | 447,022,366 (405,737,443–608,539,198) | 0.4888 (improvement) |
+| `edit-3k` | 135,880,579 (102,991,700–177,875,088) | 0.6374 (improvement) | 44,735,929 (33,414,668–61,069,977) | 0.7101 (improvement) |
+| `edit-100k` | 3,053,001,245 (2,901,552,236–3,286,170,060) | 0.4337 (improvement) | 762,088,952 (737,040,075–1,000,840,991) | 0.3758 (improvement) |
+| `batch-30k` | 1,129,254,928 (1,047,455,235–1,511,257,568) | 0.3508 (improvement) | 285,065,149 (258,327,372–510,739,988) | 0.3089 (improvement) |
+| `cold-read-30k` | 626,622,912 (586,319,847–751,982,415) | 0.5930 (improvement) | 183,070,883 (161,632,307–218,011,032) | 0.6623 (improvement) |
+| `warm-read-30k` | 457,338,192 (406,897,007–506,902,791) | 1.2102 (regression) | 134,152,267 (111,539,029–153,255,939) | 1.3559 (regression) |
+
+#### #422 0e7b833
+
+| Scenario | Instructions median (min–max) | Instr ratio | Cycles median (min–max) | Cycle ratio |
+|---|---:|---:|---:|---:|
+| `clean-30k` | 796,524,430 (725,092,287–958,491,256) | 0.4087 (improvement) | 201,295,133 (181,531,144–256,388,501) | 0.3721 (improvement) |
+| `drift-30k` | 1,568,035,176 (1,357,091,977–1,955,035,085) | 0.4707 (improvement) | 426,607,694 (363,302,973–648,994,456) | 0.4665 (improvement) |
+| `edit-3k` | 114,096,143 (95,316,094–181,457,553) | 0.5352 (improvement) | 38,154,145 (34,783,306–64,787,095) | 0.6056 (improvement) |
+| `edit-100k` | 2,764,785,436 (2,504,805,222–3,045,690,234) | 0.3928 (improvement) | 716,107,058 (659,371,105–869,292,358) | 0.3531 (improvement) |
+| `batch-30k` | 986,390,301 (877,608,250–1,014,221,094) | 0.3064 (improvement) | 244,545,693 (211,815,429–263,613,609) | 0.2650 (improvement) |
+| `cold-read-30k` | 592,155,142 (489,515,383–709,807,223) | 0.5604 (improvement) | 166,021,088 (128,551,181–211,266,508) | 0.6006 (improvement) |
+| `warm-read-30k` | 457,163,848 (418,890,521–498,010,736) | 1.2097 (regression) | 131,897,880 (112,659,013–145,702,355) | 1.3331 (regression) |
+
+#### #423 63c7450
+
+| Scenario | Instructions median (min–max) | Instr ratio | Cycles median (min–max) | Cycle ratio |
+|---|---:|---:|---:|---:|
+| `clean-30k` | 549,304,089 (481,682,785–586,653,910) | 0.2818 (improvement) | 141,607,057 (124,633,188–159,275,502) | 0.2618 (improvement) |
+| `drift-30k` | 1,145,859,916 (1,066,935,572–1,542,514,223) | 0.3440 (improvement) | 327,450,373 (300,839,958–529,400,602) | 0.3580 (improvement) |
+| `edit-3k` | 70,626,286 (67,709,714–124,873,156) | 0.3313 (improvement) | 26,067,010 (25,109,567–46,847,946) | 0.4138 (improvement) |
+| `edit-100k` | 1,767,577,337 (1,670,788,766–1,981,681,561) | 0.2511 (improvement) | 493,022,311 (455,641,338–530,063,370) | 0.2431 (improvement) |
+| `batch-30k` | 723,661,138 (704,288,054–795,485,075) | 0.2248 (improvement) | 178,759,112 (175,005,847–203,676,979) | 0.1937 (improvement) |
+| `cold-read-30k` | 526,789,790 (447,729,717–677,858,001) | 0.4985 (improvement) | 151,717,557 (130,438,811–206,886,135) | 0.5489 (improvement) |
+| `warm-read-30k` | 394,839,390 (387,543,102–450,464,853) | 1.0448 (neutral) | 132,972,816 (111,717,470–139,941,888) | 1.3440 (regression) |
+
+#### final HEAD 94913f6
+
+| Scenario | Instructions median (min–max) | Instr ratio | Cycles median (min–max) | Cycle ratio |
+|---|---:|---:|---:|---:|
+| `clean-30k` | 576,969,735 (510,823,809–624,678,085) | 0.2960 (improvement) | 149,423,723 (135,711,142–179,877,954) | 0.2762 (improvement) |
+| `drift-30k` | 1,140,751,975 (1,067,393,525–1,501,703,569) | 0.3424 (improvement) | 327,774,280 (293,636,119–510,032,094) | 0.3584 (improvement) |
+| `edit-3k` | 73,612,948 (70,791,468–126,100,260) | 0.3453 (improvement) | 29,843,739 (25,129,185–46,611,892) | 0.4737 (improvement) |
+| `edit-100k` | 1,879,266,505 (1,816,481,607–2,045,776,047) | 0.2670 (improvement) | 506,261,752 (483,182,532–547,511,284) | 0.2496 (improvement) |
+| `batch-30k` | 762,767,546 (727,678,545–808,347,041) | 0.2369 (improvement) | 192,389,990 (175,132,779–214,125,200) | 0.2084 (improvement) |
+| `cold-read-30k` | 551,719,063 (428,971,378–727,295,279) | 0.5221 (improvement) | 158,294,762 (118,110,559–238,116,686) | 0.5727 (improvement) |
+| `warm-read-30k` | 243,980,306 (226,564,405–280,107,022) | 0.6456 (improvement) | 72,051,024 (62,847,736–86,959,607) | 0.7282 (improvement) |
+
+### Findings, warm-read recovery, and revised stop/go
+
+- **Warm-read regression recovered (#427):** instruction/cycle ratios vs baseline by slice were #420 1.1581/1.2425, #421 1.2102/1.3559, #422 1.2097/1.3331, #423 1.0448/1.3440, and final HEAD `94913f6` **0.6456/0.7282** (both improvements). Root cause on the stat-adoption path was repeated full-blob validation, per-line range decoding of the 2000-line served window, full active-id materialization, and rewriting an identical active lease set. The fix validates lineage once per adoption transaction, decodes targeted lines in a single pass, scans active ids without unnecessary allocation, and refreshes timestamps in place when the active lease set is exactly unchanged; stat adoption, lease retirement, mirror writes, preview/no-persist isolation and fail-closed validation are preserved with focused tests.
+- **Cold-read accepted on deterministic evidence:** final `cold-read-30k` instruction ratio 0.5221 and cycle ratio 0.5727 (both improvement); the previous wall-time cold stability debate is superseded because wall milliseconds are no longer a gate.
+- **Intermediate slices:** #420–#422 show warm-read instruction regressions >1.05; #423 resolves instruction ratio to neutral 1.0448 while cycles remain 1.3440 regression; final HEAD resolves both. Every other scenario at every slice is an instruction/cycle improvement (or edit-3k cycles neutral 0.9539 at #420). Final vs #423 movement is small/noise-level and all remain improvements vs baseline.
+- **WASM conditional rule re-evaluated with deterministic metrics:** the old wall-ms condition (clean >60 ms / drift >90 ms / 100k >250 ms) is retired with the wall-time gates. On the deterministic instruction/cycle metrics every final scenario is an improvement (instruction ratios 0.2369–0.6456; cycle ratios 0.2084–0.7282), no deterministic target is missed, and no evidence justifies adding a batched WASM/native kernel on this branch (no WASM/native code added). If a future deterministic instruction target is missed, re-evaluate with these counters rather than elapsed milliseconds.
+- **Conditional single-commit drift:** remains not triggered; wall-based trigger is retired with the other milliseconds gates and not pursued.
+- **Revised stop/go:** **STOP after #428.** All deterministic baseline-relative goals are met (every scenario instruction and cycle ratio <1; warm-read regression fixed; no >5% instruction regression); wall-ms gates and the #424 human-waiver items for cold-read stability and warm-read regression are superseded/closed by deterministic evidence and the #427 fix. No PR created; branch remains for human gate.
+- **Remaining non-blocking follow-ups recorded in history:** prior INFO seams (e.g. `adoptStatSnapshotFor` explicit false on invalid blob, vacuum cross-check/dedup record-size constant, dead helper cleanup, `withIdentity` constraint docs) remain optional maintenance; none blocks the deterministic benchmark result.
+
+---
+
+## Historical #405/#410 wall-time record (superseded for gating; diagnostic history only)
+
 Date: 2026-12-17. Scope: reproducible dev-only large-file benchmark and attribution for tickets #405 and #410, measured at commit `5f65d78` (#409) with the harness committed at `a64a7a5`.
 
 ## Verdict
@@ -148,6 +263,8 @@ Read path (cold-read-30k worker total 1,306.9 ms): `materializeSnapshotInTxn` in
 
 
 ## Architecture optimization follow-up (#420–#424, 2026-12-18; final evidence 2026-12-18)
+
+> **Historical wall-time record — superseded for gating (diagnostic history only):** the gate/waiver claims in this section are retired; active gating uses deterministic instruction/cycle ratios in the top section (#426/#428).
 
 Scope: implement the ordered architecture slices from #419 and re-measure the committed large-file benchmark through the registered `read`/`edit` tools. The earlier sections above remain the historical #405/#410 baseline at `5f65d78`; this section supersedes it for current HEAD.
 
