@@ -12,7 +12,7 @@
 
 ### Bug Fixes
 
-* **edit:** preserve recorded-history rendering for historical edit calls omitting `at`, so transcript entries from before `at` became required keep showing the file path and edit count.
+* **edit:** preserve recorded-history rendering for historical edit calls omitting `at`, so transcript entries from before `at` became required keep showing the file path and edit count. (#437)
 
 
 ### Performance Improvements
