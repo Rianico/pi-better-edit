@@ -1,4 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { StringEnum } from "@earendil-works/pi-ai";
 import { createReadTool, createReadToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { TruncationResult } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth, type Component } from "@earendil-works/pi-tui";
@@ -156,7 +157,7 @@ export const readToolSchema = Type.Object({
     }),
   ),
   mode: Type.Optional(
-    Type.Union([Type.Literal("served"), Type.Literal("verbatim"), Type.Literal("outline")], {
+    StringEnum(["served", "verbatim", "outline"] as const, {
       description: OUTLINE_MODE_DESCRIPTION,
     }),
   ),
