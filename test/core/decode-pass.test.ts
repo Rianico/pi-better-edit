@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decodeTextPass } from "../../src/file-content/decode.js";
+import { decodeTextPass, decodeTextPassCounts } from "../../src/file-content/decode.js";
 import { countLineEndings, detectEnding, stripBOM, toLF } from "../../src/edit-diff.js";
 import { splitLines, visLines } from "../../src/utils.js";
 
@@ -53,6 +53,30 @@ describe("single-pass decode parity", () => {
       "no newline",
     ];
     for (const fixture of fixtures) expectParity(fixture);
+  });
+
+  it("count-only twin matches the full pass without materializing lines", () => {
+    const fixtures = [
+      "",
+      "\n",
+      "\r",
+      "\r\n",
+      "\uFEFF",
+      "a\nb\nc\n",
+      "a\r\nb\r\nc\r\n",
+      "a\rb\rc",
+      "a\r\nb\nc\rd\r\ne",
+      "no newline",
+    ];
+    for (const raw of fixtures) {
+      const full = decodeTextPass(raw);
+      const counts = decodeTextPassCounts(raw);
+      expect(counts.bom).toBe(full.bom);
+      expect(counts.normalized).toBe(full.normalized);
+      expect(counts.endingCounts).toEqual(full.endingCounts);
+      expect(counts.originalEnding).toBe(full.originalEnding);
+      expect(counts.lineCount).toBe(full.lines.length);
+    }
   });
 
   it("produces visible and split line counts identical to the walk", () => {

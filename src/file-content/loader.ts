@@ -8,7 +8,7 @@ import { abortIf } from "../utils.js";
 import { DomainError } from "../domain-errors.js";
 import { valKind, valAccess } from "../validation.js";
 import { visibleLineTotal } from "./line-walker.js";
-import { decodeTextPass } from "./decode.js";
+import { decodeTextPass, decodeTextPassCounts } from "./decode.js";
 import { loadHashStore, type HashStore } from "../hash-store.js";
 import type { AnchorWalk } from "../hashline/hash-identity.js";
 import { snapshotIOFor } from "../snapshot-store";
@@ -145,6 +145,81 @@ export async function decodeNormText(
     hadUtf8DecodeErrors: file.hadUtf8DecodeErrors === true,
     endingCounts,
   };
+}
+
+/**
+ * The read page's decode: same admission and normalization as `decodeNormText`, but only the line
+ * count is materialized unless the caller asks for `lines` (cold read / materialization). A
+ * stat-adopted page walks its requested ranges and never needs the full line array.
+ */
+export interface ReadDecodeOptions extends DecodeNormOptions {
+  /** Canonical path already resolved by the caller, so the read does not resolve it twice. */
+  resolvedPath?: string;
+  /** Materialize `lines` in the same pass (cold read); default false keeps only the count. */
+  withLines?: boolean;
+}
+
+export async function decodeNormTextForRead(
+  path: string,
+  cwd: string,
+  options?: ReadDecodeOptions,
+): Promise<NormText> {
+  const absolutePath = toCwd(path, cwd);
+  const resolvedPath = options?.resolvedPath ?? (await resolveTarget(absolutePath));
+  const signal = options?.signal;
+  const accessMode = options?.accessMode ?? constants.R_OK;
+
+  abortIf(signal);
+  await valAccess(resolvedPath, path, accessMode);
+
+  abortIf(signal);
+  const file =
+    options?.preloadedFile ??
+    (await loadFileKindAndText(resolvedPath, {
+      ...(options?.maxLines === undefined ? {} : { maxLines: options.maxLines }),
+      displayPath: path,
+    }));
+  valKind(file, path);
+  abortIf(signal);
+  let decoded: ReturnType<typeof decodeTextPassCounts> & { lines?: string[] };
+  if (options?.withLines === true) {
+    const full = decodeTextPass(file.text);
+    decoded = {
+      bom: full.bom,
+      normalized: full.normalized,
+      originalEnding: full.originalEnding,
+      endingCounts: full.endingCounts,
+      lineCount: full.lines.length,
+      lines: full.lines,
+    };
+  } else {
+    decoded = decodeTextPassCounts(file.text);
+  }
+  const { bom, normalized, originalEnding, endingCounts, lineCount } = decoded;
+
+  if (options?.maxLines !== undefined) {
+    const total = visibleLineTotal(normalized, lineCount);
+    if (total > options.maxLines) {
+      throw new DomainError("E_LARGE_FILE", {
+        path,
+        limitKind: "lines",
+        lineCount: total,
+        limit: options.maxLines,
+      });
+    }
+  }
+
+  const result: NormText = {
+    absolutePath: resolvedPath,
+    normalized,
+    lineCount,
+    bom,
+    originalEnding,
+    hadUtf8DecodeErrors: file.hadUtf8DecodeErrors === true,
+    endingCounts,
+  };
+  if (decoded.lines !== undefined) result.lines = decoded.lines;
+  return result;
 }
 
 export async function readNormFile(

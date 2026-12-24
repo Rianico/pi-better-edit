@@ -3,6 +3,8 @@ import type { LineEnding, LineEndingCounts } from "../edit-diff.js";
 export interface NormText {
   absolutePath: string;
   normalized: string;
+  /** `splitLines(normalized).length` from the decode pass; present even when `lines` is omitted. */
+  lineCount?: number;
   /** Normalized lines produced by the same decode pass as `normalized` (absent on legacy mocks). */
   lines?: string[];
   bom: string;

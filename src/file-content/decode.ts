@@ -95,3 +95,48 @@ export function decodeTextPass(raw: string): DecodedText {
     lines,
   };
 }
+
+/** The decode pass without the line array: same normalized text, endings and line count. */
+export interface DecodedTextCounts {
+  bom: string;
+  normalized: string;
+  originalEnding: LineEnding;
+  endingCounts: LineEndingCounts;
+  /** `splitLines(normalized).length`, known without materializing the lines. */
+  lineCount: number;
+}
+
+/**
+ * Count-only twin of `decodeTextPass` for the read page: identical normalization, terminator
+ * counts and ending choice, but no per-line slices on the common LF path. CR/CRLF falls back to
+ * the full pass; the parity test pins both to `decodeTextPass`.
+ */
+export function decodeTextPassCounts(raw: string): DecodedTextCounts {
+  const bom = raw.charCodeAt(0) === 0xfeff ? "\uFEFF" : "";
+  const text = bom === "" ? raw : raw.slice(1);
+  if (text.indexOf("\r") === -1) {
+    let lf = 0;
+    let breakAt = text.indexOf("\n");
+    while (breakAt !== -1) {
+      lf++;
+      breakAt = text.indexOf("\n", breakAt + 1);
+    }
+    const lineCount =
+      text.length === 0 ? 1 : text.charCodeAt(text.length - 1) === 0x0a ? lf : lf + 1;
+    return {
+      bom,
+      normalized: text,
+      originalEnding: "\n",
+      endingCounts: { crlf: 0, lf, cr: 0 },
+      lineCount,
+    };
+  }
+  const full = decodeTextPass(raw);
+  return {
+    bom: full.bom,
+    normalized: full.normalized,
+    originalEnding: full.originalEnding,
+    endingCounts: full.endingCounts,
+    lineCount: full.lines.length,
+  };
+}

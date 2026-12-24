@@ -11,7 +11,11 @@
 import { DatabaseSync } from "node:sqlite";
 import { HASH_RE, isAnchorSpelling } from "../hashline/alphabet.js";
 import { ANCHOR_GENERATION } from "../hashline/hash-identity.js";
-import { SERVED_TTL_MS, SERVED_PRUNE_INTERVAL_MS } from "../constants.js";
+import {
+  SERVED_TTL_MS,
+  SERVED_PRUNE_INTERVAL_MS,
+  SERVED_LEASE_REFRESH_INTERVAL_MS,
+} from "../constants.js";
 import { loadHashStore, onStoreOpen, type HashStore } from "../hash-store.js";
 import { withStore, withBusyRetry, getCached, markRun, due } from "../store-kernel/index.js";
 import { vacuumSnapshots } from "../snapshot-store";
@@ -371,13 +375,13 @@ function buildStmts(db: DatabaseSync): ServedStmts {
   );
   const metaWipeStmt = db.prepare("DELETE FROM served_session_meta WHERE session_id = ?");
   const existingLeaseIdentitiesStmt = db.prepare(
-    "SELECT anchor, line_id, canon_hash, served_snapshot_hash, served_line_number, retired_at " +
+    "SELECT anchor, line_id, canon_hash, served_snapshot_hash, served_line_number, retired_at, updated_at " +
       "FROM served_leases WHERE session_id = ? AND file_path = ? LIMIT ?",
   );
   existingLeaseIdentitiesStmt.setReturnArrays(true);
   const refreshLeaseTimestampsStmt = db.prepare(
     "UPDATE served_leases SET updated_at = ? " +
-      "WHERE session_id = ? AND file_path = ? AND retired_at IS NULL",
+      "WHERE session_id = ? AND file_path = ? AND retired_at IS NULL AND updated_at < ?",
   );
   const refreshExistingLeases = (
     sessionKey: string,
@@ -390,10 +394,15 @@ function buildStmts(db: DatabaseSync): ServedStmts {
     const rawExisting = existingLeaseIdentitiesStmt.all(sessionKey, path, grants.length + 1);
     // SAFETY: `setReturnArrays(true)` yields rows in the SELECT's exact column order.
     const existing = rawExisting as unknown as Array<
-      [string, number, string, string, number, number | null]
+      [string, number, string, string, number, number | null, number]
     >;
     if (existing.length !== grants.length) return false;
-    const byAnchor = new Map<string, [string, number, string, string, number, number | null]>();
+    const refreshBefore = updatedAt - SERVED_LEASE_REFRESH_INTERVAL_MS;
+    let needsRefresh = false;
+    const byAnchor = new Map<
+      string,
+      [string, number, string, string, number, number | null, number]
+    >();
     for (const row of existing) byAnchor.set(row[0], row);
     for (const grant of grants) {
       const row = byAnchor.get(grant.anchor);
@@ -407,10 +416,13 @@ function buildStmts(db: DatabaseSync): ServedStmts {
       ) {
         return false;
       }
+      if (row[6] < refreshBefore) needsRefresh = true;
       byAnchor.delete(grant.anchor);
     }
     if (byAnchor.size !== 0) return false;
-    refreshLeaseTimestampsStmt.run(updatedAt, sessionKey, path);
+    if (needsRefresh) {
+      refreshLeaseTimestampsStmt.run(updatedAt, sessionKey, path, refreshBefore);
+    }
     return true;
   };
   return {
