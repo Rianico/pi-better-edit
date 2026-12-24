@@ -21,9 +21,9 @@
 
 * **store:** add a trigger-maintained committed-snapshot byte counter and an O(1) under-budget vacuum fast path: inserted snapshots check the global total plus retention only for their own paths, defer `listPinned` until eviction is possible, and keep full-sweep semantics, pins, soft overflow and actual-byte pricing intact. (#446)
 
-* **store:** refresh an active lease set only when its timestamp is older than a one-minute horizon, so a re-serve inside the window skips the full-path lease UPDATE while the seven-day TTL boundary and lease grants stay unchanged.
-* **read:** resolve a stat-matched snapshot before decoding and decode read pages with a count-only pass, so stat-adopted reads skip the whole-file line split while cold reads and materialization still receive the lines in one pass.
-* **hashline:** align checksum-miss content against the latest lineage without re-copying prior rows, using direct row indexing when lineage lines are contiguous and fused pairing and canon loops; anchors and line identities stay unchanged.
+* **store:** refresh an active lease set only when its timestamp is older than a one-minute horizon, so a re-serve inside the window skips the full-path lease UPDATE while the seven-day TTL boundary and lease grants stay unchanged. (#447)
+* **read:** resolve a stat-matched snapshot before decoding and decode read pages with a count-only pass, so stat-adopted reads skip the whole-file line split while cold reads and materialization still receive the lines in one pass. (#447)
+* **hashline:** align checksum-miss content against the latest lineage without re-copying prior rows, using direct row indexing when lineage lines are contiguous and fused pairing and canon loops; anchors and line identities stay unchanged. (#447)
 
 
 ## [2.24.0] - 2026-12-19
