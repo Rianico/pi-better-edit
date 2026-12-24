@@ -19,6 +19,7 @@ import {
 } from "../../src/served-session/session";
 import { prepareSnapshotLineage } from "../../src/snapshot-lineage.js";
 import { lineHashes } from "../../src/hashline/hash-identity.js";
+import { SERVED_LEASE_REFRESH_INTERVAL_MS } from "../../src/constants";
 
 describe("sparse lease grant (#395)", () => {
   it("unit: upserts only the granted rows and re-stamps the remaining active leases in place", async () => {
@@ -333,6 +334,59 @@ describe("sparse lease grant (#395)", () => {
       expect(loadLeases(store, "regrant-other", path).map((lease) => lease.updated_at)).toEqual([
         1,
       ]);
+    });
+  });
+
+  it("unit: skips rewriting a lease set that was refreshed inside the refresh horizon", async () => {
+    const content = "l1\nl2\nl3\n";
+    await withTempFile("regrant_fresh.txt", content, async ({ path }) => {
+      const sessionKey = "regrant-fresh";
+      const store = await loadHashStore();
+      const hashes = await materializedLineHashes(content, path);
+      const hash = snapshotHashFor(content);
+      await upsertSnapshotFor({ path, snapshotHash: hash, lineCount: 3, hashes, content });
+      const rows = [
+        { position: 0, hash: hashes[0]! },
+        { position: 2, hash: hashes[2]! },
+      ];
+      grantLeasesInTransaction(store.db, sessionKey, path, rows, hash);
+      const freshStamp = Date.now() - 10_000;
+      store.db
+        .prepare("UPDATE served_leases SET updated_at = ? WHERE session_id = ? AND file_path = ?")
+        .run(freshStamp, sessionKey, path);
+
+      store.db.exec("BEGIN IMMEDIATE");
+      let freshStrategy: unknown;
+      try {
+        freshStrategy = grantLeasesInTransaction(store.db, sessionKey, path, rows, hash);
+        store.db.exec("COMMIT");
+      } catch (error) {
+        store.db.exec("ROLLBACK");
+        throw error;
+      }
+      expect(freshStrategy).toBe("refresh");
+      expect(loadLeases(store, sessionKey, path).map((lease) => lease.updated_at)).toEqual([
+        freshStamp,
+        freshStamp,
+      ]);
+
+      const staleStamp = Date.now() - SERVED_LEASE_REFRESH_INTERVAL_MS - 1_000;
+      store.db
+        .prepare("UPDATE served_leases SET updated_at = ? WHERE session_id = ? AND file_path = ?")
+        .run(staleStamp, sessionKey, path);
+      store.db.exec("BEGIN IMMEDIATE");
+      let staleStrategy: unknown;
+      try {
+        staleStrategy = grantLeasesInTransaction(store.db, sessionKey, path, rows, hash);
+        store.db.exec("COMMIT");
+      } catch (error) {
+        store.db.exec("ROLLBACK");
+        throw error;
+      }
+      expect(staleStrategy).toBe("refresh");
+      expect(
+        loadLeases(store, sessionKey, path).every((lease) => lease.updated_at > staleStamp),
+      ).toBe(true);
     });
   });
 

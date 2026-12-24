@@ -22,7 +22,13 @@ import {
   type FileStats,
   type LFile,
 } from "./detection.js";
-import { anchorWalkFor, decodeNormText, fileSnap, snapshotIdFor, statKeyOf } from "./loader.js";
+import {
+  anchorWalkFor,
+  decodeNormTextForRead,
+  fileSnap,
+  snapshotIdFor,
+  statKeyOf,
+} from "./loader.js";
 import {
   fmtReadPreview,
   StatIdentityMismatchError,
@@ -40,6 +46,7 @@ export { loadFileKindAndText } from "./detection.js";
 export {
   readNormFile,
   decodeNormText,
+  decodeNormTextForRead,
   fileSnap,
   snapshotIdFor,
   statKeyOf,
@@ -202,11 +209,26 @@ export async function prepareFile(
     };
   }
 
-  const norm = await decodeNormText(path, cwd, {
+  const resolvedPath = await resolveTarget(absolutePath);
+  // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md
+  const statKey =
+    !verbatim && options?.store !== undefined && file.stats !== undefined
+      ? statKeyOf(file.stats)
+      : undefined;
+  const matched =
+    statKey !== undefined && file.stats !== undefined
+      ? await findStatSnapshotFor(resolvedPath, statKey)
+      : undefined;
+  const decodeOptions = {
     ...(signal !== undefined ? { signal } : {}),
     ...(options?.accessMode !== undefined ? { accessMode: options.accessMode } : {}),
     ...(maxLines === undefined ? {} : { maxLines }),
     preloadedFile: file,
+    resolvedPath,
+  };
+  let norm = await decodeNormTextForRead(path, cwd, {
+    ...decodeOptions,
+    ...(matched === undefined && !verbatim ? { withLines: true } : {}),
   });
   const previewOptions = {
     ...(options?.offset !== undefined ? { offset: options.offset } : {}),
@@ -220,47 +242,42 @@ export async function prepareFile(
   };
   const maxLineBytes = options?.maxLineBytes;
   const maxTruncLines = options?.maxTruncLines ?? AUTO_READ_MAX;
-  // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md
-  const statKey =
-    !verbatim && options?.store !== undefined && file.stats !== undefined
-      ? statKeyOf(file.stats)
-      : undefined;
   let preview: Awaited<ReturnType<typeof fmtReadPreview>> | undefined;
   let statAdoption: StatAdoption | undefined;
-  if (statKey !== undefined && file.stats !== undefined) {
-    const matched = await findStatSnapshotFor(norm.absolutePath, statKey);
-    if (matched !== undefined) {
-      abortIf(signal);
-      try {
-        preview = await fmtReadPreview(
-          norm.normalized,
-          previewOptions,
-          {
-            anchorCount: matched.lineCount,
-            range: async (start, end) => matched.anchorsInRange(start, end),
-          },
-          norm.absolutePath,
-          maxLineBytes,
-          maxTruncLines,
-        );
-        statAdoption = {
-          snapshotHash: matched.snapshotHash,
-          snapshotId: snapshotIdFor(norm.absolutePath, file.stats, matched.checksum),
-        };
-      } catch (error) {
-        if (!(error instanceof StatIdentityMismatchError)) throw error;
-      }
+  if (matched !== undefined) {
+    abortIf(signal);
+    try {
+      preview = await fmtReadPreview(
+        norm.normalized,
+        previewOptions,
+        {
+          anchorCount: matched.lineCount,
+          range: async (start, end) => matched.anchorsInRange(start, end),
+        },
+        norm.absolutePath,
+        maxLineBytes,
+        maxTruncLines,
+      );
+      statAdoption = {
+        snapshotHash: matched.snapshotHash,
+        snapshotId: snapshotIdFor(norm.absolutePath, file.stats!, matched.checksum),
+      };
+    } catch (error) {
+      if (!(error instanceof StatIdentityMismatchError)) throw error;
+      norm = await decodeNormTextForRead(path, cwd, { ...decodeOptions, withLines: true });
     }
   }
   let retiredHashes: string[] | undefined;
   let alignedLineIds: (number | null)[] | undefined;
+  let resolvedLines: string[] | undefined;
   if (preview === undefined) {
     let anchors: RenderAnchors = [];
     if (!verbatim) {
+      resolvedLines = norm.lines;
       const plan = await anchorWalkFor(norm.normalized, norm.absolutePath, {
         ...(options?.store !== undefined ? { store: options.store } : {}),
         ...(options?.noPersist !== undefined ? { noPersist: options.noPersist } : {}),
-        ...(norm.lines !== undefined ? { lines: norm.lines } : {}),
+        ...(resolvedLines !== undefined ? { lines: resolvedLines } : {}),
       });
       anchors = plan;
       retiredHashes = plan.retired;
@@ -305,7 +322,8 @@ export async function prepareFile(
     ...(statAdoption !== undefined ? { statAdoption } : {}),
     ...(retiredHashes !== undefined ? { retiredHashes } : {}),
     ...(alignedLineIds !== undefined ? { lineIds: alignedLineIds } : {}),
-    ...(norm.lines !== undefined ? { lines: norm.lines } : {}),
+
+    ...(resolvedLines !== undefined ? { lines: resolvedLines } : {}),
 
     endingCounts: norm.endingCounts,
   };

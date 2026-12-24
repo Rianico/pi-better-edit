@@ -484,11 +484,8 @@ export class HashIdentity {
     precomputedLines?: readonly string[],
   ): { hashes: string[]; lineIds: (number | null)[] } {
     const lines = precomputedLines ?? splitLines(content);
-    const prev: LineageLine[] = latest.map((row) => ({
-      lineNumber: row.lineNumber,
-      canonHash: row.canonHash,
-      rawHash: row.rawHash,
-    }));
+    const contiguous = latest.every((row, index) => row.lineNumber === index + 1);
+    const prev: readonly LineageLine[] = latest;
     const curr: LineageLine[] = lines.map((line, index) => ({
       lineNumber: index + 1,
       canonHash: canonDigestU32(line),
@@ -498,31 +495,38 @@ export class HashIdentity {
 
     const newHashes = Array.from<string>({ length: lines.length });
     const lineIds: (number | null)[] = Array.from({ length: lines.length }, () => null);
-    const byLineNumber = new Map(latest.map((row) => [row.lineNumber, row]));
-    const pairedPrevLines = new Set<number>();
+    const byLineNumber = contiguous
+      ? undefined
+      : new Map(latest.map((row) => [row.lineNumber, row]));
+    const pairedFlags = contiguous ? new Uint8Array(latest.length + 1) : undefined;
+    const pairedSet = contiguous ? undefined : new Set<number>();
+    const markPaired = (lineNumber: number): void => {
+      if (pairedFlags !== undefined) pairedFlags[lineNumber] = 1;
+      else pairedSet!.add(lineNumber);
+    };
+    const isPaired = (lineNumber: number): boolean =>
+      pairedFlags !== undefined ? pairedFlags[lineNumber] === 1 : pairedSet!.has(lineNumber);
     for (const [prevLine, currLine] of pairing) {
-      const row = byLineNumber.get(prevLine);
+      const row = contiguous ? latest[prevLine - 1] : byLineNumber!.get(prevLine);
       if (row === undefined) continue;
       newHashes[currLine - 1] = row.anchor;
       lineIds[currLine - 1] = row.lineId;
-      pairedPrevLines.add(prevLine);
+      markPaired(prevLine);
     }
 
     const seenCanons = new Set<number>();
     const twinCanons = new Set<number>();
+    const retiredCandidates: string[] = [];
     for (const row of latest) {
       if (seenCanons.has(row.canonHash)) twinCanons.add(row.canonHash);
       else seenCanons.add(row.canonHash);
+      if (!isPaired(row.lineNumber)) retiredCandidates.push(row.anchor);
     }
 
     const used = newUsedBits();
     const hint = { value: 0 };
-    const retiredCandidates: string[] = [];
     for (const row of latest) {
-      if (!pairedPrevLines.has(row.lineNumber)) retiredCandidates.push(row.anchor);
-    }
-    for (const row of latest) {
-      if (pairedPrevLines.has(row.lineNumber) || twinCanons.has(row.canonHash)) {
+      if (isPaired(row.lineNumber) || twinCanons.has(row.canonHash)) {
         this.markHashUsed(row.anchor, used, hint);
       }
     }
@@ -534,7 +538,7 @@ export class HashIdentity {
       if (newHashes[i]) continue;
       newHashes[i] = this.assignHash(used, fileBaseIndex(lines[i]!, pathSeed), hint);
     }
-    if (retiredHashes) {
+    if (retiredHashes && retiredCandidates.length > 0) {
       const liveAnchors = new Set(newHashes);
       for (const anchor of retiredCandidates) {
         if (!liveAnchors.has(anchor)) retiredHashes.add(anchor);
