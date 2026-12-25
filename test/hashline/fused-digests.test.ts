@@ -139,9 +139,19 @@ describe("fused canon/raw digests", () => {
       lines,
       anchors: ["Ca00", "Ca01", "Ca02"],
     });
-    expect([...table.canonHashes()]).toEqual(lines.map((line) => canonDigestU32(line)));
-    const { rawHashes } = table.digests();
-    expect(table.canonHashes()).toBeDefined();
-    expect([...rawHashes]).toEqual(lines.map((line) => rawDigestU32(line)));
+    table.lines[1] = "beta mutated";
+    const liveLines = [...lines];
+    liveLines[1] = "beta mutated";
+    const canon = table.canonHashes();
+    expect([...canon]).toEqual(liveLines.map((line) => canonDigestU32(line)));
+    expect(table.canonHashes()).toBe(canon);
+    table.lines[0] = "  alpha mutated  ";
+    liveLines[0] = "  alpha mutated  ";
+    const raw = table.rawHashes();
+    expect([...raw]).toEqual(liveLines.map((line) => rawDigestU32(line)));
+    expect(table.rawHashes()).toBe(raw);
+    const both = table.digests();
+    expect(both.canonHashes).toBe(canon);
+    expect(both.rawHashes).toBe(raw);
   });
 });

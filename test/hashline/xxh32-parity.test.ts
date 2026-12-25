@@ -2,9 +2,9 @@
  * Differential oracle for the pure-JS ASCII XXH32 fast path: `xxh32Ascii` and
  * the public `xxh32` must be bit-exact with xxhash-wasm's `h32` (unsigned,
  * `>>> 0`) over every length boundary, every ASCII code unit, the frozen canon
- * code points, and non-ASCII inputs that must fall back to wasm. This pins
- * xxhash-wasm's >=16-byte accumulator combination (no canonical merge rounds),
- * because persisted anchors and digests were minted by that wasm code.
+ * code points, and non-ASCII inputs that must fall back to wasm. Both
+ * implementations are standard XXH32, so this pins their bit-exact equivalence
+ * (including the >=16-byte accumulator merge) against xxhash-wasm as oracle.
  */
 import { beforeAll, describe, expect, it } from "vitest";
 import xxhash from "xxhash-wasm";

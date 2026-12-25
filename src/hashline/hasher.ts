@@ -45,10 +45,10 @@ function rotl32(x: number, r: number): number {
  * this project persists (unsigned, matching `xxh32`'s `>>> 0`). Returns -1
  * when any UTF-16 code unit exceeds 0x7f — for pure ASCII code units are the
  * UTF-8 bytes, so skipping the wasm TextEncoder step is exact; anything else
- * falls back to wasm. xxhash-wasm's >=16-byte path omits the canonical XXH32
- * merge rounds (a rotl sum only); that deviation is reproduced here because
- * persisted anchors/digests were minted by it — test/hashline/xxh32-parity.test.ts
- * pins the equivalence against xxhash-wasm itself.
+ * falls back to wasm. This is standard XXH32 (including the canonical
+ * >=16-byte accumulator merge), and xxhash-wasm implements the same standard
+ * algorithm, so the two are bit-exact — test/hashline/xxh32-parity.test.ts
+ * pins the equivalence against xxhash-wasm itself as the oracle.
  */
 export function xxh32Ascii(input: string, seed = 0): number {
   const len = input.length;

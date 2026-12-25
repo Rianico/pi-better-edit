@@ -13,8 +13,7 @@ import {
   decodeSnapshotLineageAnchors,
   decodeSnapshotLineageIds,
   decodeSnapshotLineageRange,
-  bindCheckedSnapshotLineage,
-  encodeCheckedSnapshotLineageColumns,
+  encodeAndBindCheckedSnapshotLineageColumns,
   prepareSnapshotLineage,
   validateSnapshotLineageBlob,
   type ValidatedSnapshotLineage,
@@ -1028,28 +1027,27 @@ function materializeSnapshotInTxn(
       workingBufferIdentityAt(lineIds, inherited, lineNumber) ?? nextFreshId++,
     );
   }
-  const lineage = encodeCheckedSnapshotLineageColumns(hashes, ids, canonHashes, rawHashes);
-  const insertedId = stmts.insertSnapshot(
-    path,
-    snapshotHash,
-    lineCount,
-    Date.now(),
-    statKey,
-    lineage,
+  let insertedId: number | undefined;
+  const insertedLineage = encodeAndBindCheckedSnapshotLineageColumns(
+    hashes,
+    ids,
+    canonHashes,
+    rawHashes,
+    (bytes) => {
+      insertedId = stmts.insertSnapshot(path, snapshotHash, lineCount, Date.now(), statKey, bytes);
+      return insertedId === undefined ? null : { snapshotId: insertedId, snapshotHash };
+    },
   );
-  if (insertedId === undefined) {
+  if (insertedLineage === null) {
     return undefined;
   }
-  const insertedLineage = bindCheckedSnapshotLineage(lineage, lineCount, {
-    snapshotId: insertedId,
-    snapshotHash,
-  });
+  const committedId = insertedId!;
   if (retireLeases) {
-    retireAbsentLeases(store.db, path, insertedId, Date.now(), insertedLineage);
+    retireAbsentLeases(store.db, path, committedId, Date.now(), insertedLineage);
   }
   grantMaterializedLeases(store.db, leases, path, snapshotHash, insertedLineage);
   recordMaterializedMirror(store.db, servedMirror, path);
-  return { snapshotId: insertedId, inserted: true };
+  return { snapshotId: committedId, inserted: true };
 }
 /**
  * Commits (or adopts) the canonical snapshot for `(path, snapshotHash)` in its own

@@ -16,6 +16,13 @@ const ANCHOR_OFFSET = 12;
 const NO_RAW_HASH_BIT = 0x80;
 const ANCHOR_MASK = 0x7f;
 
+/**
+ * SAFETY: the persisted format and every decoder are little-endian (DataView
+ * `getUint32(..., true)`); the Uint32Array fast path writes host-order words,
+ * so it is only correct on a little-endian host. Big-endian hosts fall back
+ * to the DataView LE branch in `encodeLineageColumns`.
+ */
+const HOST_LITTLE_ENDIAN: boolean = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
 interface SnapshotLineageLine {
   lineId: number;
   canonHash: number;
@@ -88,6 +95,21 @@ function requireUint32(value: number, name: string): number {
  * (byte 0 after clearing the NO_RAW flag, bytes 1-3 unmasked). Returns the bytes view only when
  * valid; `null` means fail closed before any decoder allocation.
  */
+/**
+ * SAFETY: true when `bytes` views a detached buffer. A detached view reports
+ * `byteLength` 0, so a zero-line check alone would pass it and every later
+ * DataView construction would throw; probing DataView construction (which
+ * throws TypeError on a detached buffer) fails closed instead.
+ */
+function isDetachedBytes(bytes: Uint8Array): boolean {
+  try {
+    new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 function validatedLineageBytes(
   blob: Uint8Array | ArrayBuffer | null | undefined,
   lineCount: number,
@@ -97,7 +119,7 @@ function validatedLineageBytes(
   const expectedBytes = lineCount * SNAPSHOT_LINEAGE_BYTES_PER_LINE;
   if (!Number.isSafeInteger(expectedBytes)) return null;
   const bytes = blob instanceof Uint8Array ? blob : new Uint8Array(blob);
-  return bytes.byteLength === expectedBytes ? bytes : null;
+  return bytes.byteLength === expectedBytes && !isDetachedBytes(bytes) ? bytes : null;
 }
 
 export function validateSnapshotLineageBlob(
@@ -142,7 +164,7 @@ function encodeLineageColumns(
   }
   const bytes = new Uint8Array(lineCount * SNAPSHOT_LINEAGE_BYTES_PER_LINE);
   const words =
-    bytes.byteOffset % 4 === 0 && bytes.byteLength % 4 === 0
+    HOST_LITTLE_ENDIAN && bytes.byteOffset % 4 === 0 && bytes.byteLength % 4 === 0
       ? new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4)
       : null;
   const view =
@@ -202,7 +224,10 @@ export function encodeSnapshotLineageColumns(
  * against `isAnchorCode` during encode and the returned bytes are stamped
  * in a module-private registry, so `bindCheckedSnapshotLineage` can bind
  * them with zero re-validation and zero copy. Unchecked encodes are never
- * stamped and can never be bound through the checked path.
+ * stamped and can never be bound through the checked path. The stamp is
+ * removed by a successful bind (one-shot): checked bytes bind at most
+ * once. Prefer `encodeAndBindCheckedSnapshotLineageColumns`, where the
+ * encoded bytes never escape to the caller at all.
  */
 export function encodeCheckedSnapshotLineageColumns(
   anchors: readonly string[],
@@ -235,14 +260,67 @@ function makeBoundLineage(
   boundSnapshotLineages.set(lineage, { bytes: internalBytes, lineCount, snapshotId, snapshotHash });
   return lineage;
 }
+/**
+ * SAFETY: validates a snapshot identity for a checked bind, throwing (fail
+ * closed) on any non-object or invalid field.
+ */
+function requireSnapshotIdentity(identity: { snapshotId: number; snapshotHash: string }): {
+  snapshotId: number;
+  snapshotHash: string;
+} {
+  if (typeof identity !== "object" || identity === null) {
+    throw new Error("bindCheckedSnapshotLineage requires a snapshot identity");
+  }
+  const { snapshotId, snapshotHash } = identity;
+  if (!Number.isSafeInteger(snapshotId) || snapshotId < 0) {
+    throw new Error(`snapshotId must be a non-negative safe integer, got ${String(snapshotId)}`);
+  }
+  if (typeof snapshotHash !== "string" || snapshotHash.length === 0) {
+    throw new Error("bindCheckedSnapshotLineage requires a non-empty snapshotHash");
+  }
+  return { snapshotId, snapshotHash };
+}
+
+/**
+ * SAFETY: shared checked-bind core. Callers have already proven the bytes
+ * were minted by `encodeCheckedSnapshotLineageColumns` (module-private
+ * registry), so anchor membership is not re-scanned — zero re-validation,
+ * zero copy. Identity, line-count, and detached-buffer checks still fail
+ * closed. A successful bind consumes the registry stamp (one-shot).
+ */
+function bindCheckedBytes(
+  bytes: Uint8Array,
+  lineCount: number,
+  identity: { snapshotId: number; snapshotHash: string },
+): ValidatedSnapshotLineage {
+  const { snapshotId, snapshotHash } = requireSnapshotIdentity(identity);
+  if (
+    !Number.isSafeInteger(lineCount) ||
+    lineCount < 0 ||
+    bytes.byteLength !== lineCount * SNAPSHOT_LINEAGE_BYTES_PER_LINE
+  ) {
+    throw new Error(
+      `bindCheckedSnapshotLineage lineCount ${String(lineCount)} does not match ${bytes.byteLength} checked bytes`,
+    );
+  }
+  if (isDetachedBytes(bytes)) {
+    throw new Error("bindCheckedSnapshotLineage requires non-detached checked bytes");
+  }
+  checkedSnapshotLineageBytes.delete(bytes);
+  return makeBoundLineage(bytes, lineCount, snapshotId, snapshotHash);
+}
 
 /**
  * SAFETY: binds bytes minted by `encodeCheckedSnapshotLineageColumns` to a
  * snapshot identity with zero re-validation and zero buffer copy — the
  * anchor membership the bind normally re-scans was enforced at encode time
  * and object identity is proven by the module-private registry. A foreign
- * or unchecked buffer, a mismatched `lineCount`, or an invalid identity
- * throws (fail closed). Callers must not mutate the bytes after binding.
+ * or unchecked buffer, a mismatched `lineCount`, a detached buffer, or an
+ * invalid identity throws (fail closed). The bind is one-shot: the
+ * registry stamp is consumed on success, so the same bytes can never be
+ * re-bound to another identity. Callers must not mutate the bytes after
+ * binding; prefer `encodeAndBindCheckedSnapshotLineageColumns`, where no
+ * mutable reference escapes.
  */
 export function bindCheckedSnapshotLineage(
   bytes: Uint8Array,
@@ -254,26 +332,40 @@ export function bindCheckedSnapshotLineage(
       "bindCheckedSnapshotLineage requires bytes produced by encodeCheckedSnapshotLineageColumns",
     );
   }
-  if (typeof identity !== "object" || identity === null) {
-    throw new Error("bindCheckedSnapshotLineage requires a snapshot identity");
+  return bindCheckedBytes(bytes, lineCount, identity);
+}
+
+/**
+ * SAFETY: the primary checked encode+bind path. Encodes with full anchor
+ * validation, hands the bytes synchronously to `persist` (which must use
+ * them immediately — e.g. pass them to SQLite — and must not retain or
+ * mutate them), then binds them to the identity `persist` returns with
+ * zero re-validation and zero copy: the bound view shares the internal
+ * buffer and no mutable reference escapes to the caller. `persist`
+ * returning `null` (e.g. an insert conflict) yields `null` and nothing is
+ * bound. The registry stamp is always consumed, so the encoded bytes can
+ * never be bound again through `bindCheckedSnapshotLineage`.
+ */
+export function encodeAndBindCheckedSnapshotLineageColumns(
+  anchors: readonly string[],
+  lineIds: ArrayLike<number>,
+  canonHashes: ArrayLike<number>,
+  rawHashes: ArrayLike<number | null> | null,
+  persist: (bytes: Uint8Array) => { snapshotId: number; snapshotHash: string } | null,
+): ValidatedSnapshotLineage | null {
+  const bytes = encodeCheckedSnapshotLineageColumns(anchors, lineIds, canonHashes, rawHashes);
+  let identity: { snapshotId: number; snapshotHash: string } | null;
+  try {
+    identity = persist(bytes);
+  } finally {
+    checkedSnapshotLineageBytes.delete(bytes);
   }
-  const { snapshotId, snapshotHash } = identity;
-  if (!Number.isSafeInteger(snapshotId) || snapshotId < 0) {
-    throw new Error(`snapshotId must be a non-negative safe integer, got ${String(snapshotId)}`);
+  if (identity === null) return null;
+  const { snapshotId, snapshotHash } = requireSnapshotIdentity(identity);
+  if (isDetachedBytes(bytes)) {
+    throw new Error("encodeAndBindCheckedSnapshotLineageColumns requires non-detached bytes");
   }
-  if (typeof snapshotHash !== "string" || snapshotHash.length === 0) {
-    throw new Error("bindCheckedSnapshotLineage requires a non-empty snapshotHash");
-  }
-  if (
-    !Number.isSafeInteger(lineCount) ||
-    lineCount < 0 ||
-    bytes.byteLength !== lineCount * SNAPSHOT_LINEAGE_BYTES_PER_LINE
-  ) {
-    throw new Error(
-      `bindCheckedSnapshotLineage lineCount ${String(lineCount)} does not match ${bytes.byteLength} checked bytes`,
-    );
-  }
-  return makeBoundLineage(bytes, lineCount, snapshotId, snapshotHash);
+  return makeBoundLineage(bytes, anchors.length, snapshotId, snapshotHash);
 }
 
 /**

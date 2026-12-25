@@ -257,8 +257,10 @@ export function fillLineDigests(
     });
   }
   for (let index = 0; index < lines.length; index++) {
-    const { canonHash, rawHash } = lineDigestsU32(lines[index]!);
-    canonOut[index] = canonHash;
+    const line = lines[index]!;
+    const canonical = canon(line);
+    const rawHash = xxh32(line);
+    canonOut[index] = canonical === line ? rawHash : xxh32(canonical);
     rawOut[index] = rawHash;
   }
 }
