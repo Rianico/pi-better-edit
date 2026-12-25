@@ -6,7 +6,7 @@ import type {
   HashSnapshotUpsertOptions,
   SnapshotLineageLine,
 } from "../snapshot-store";
-import { pairLineage, type LineageLine } from "./patience-pairing.js";
+import { pairLineageCurrDigests } from "./patience-pairing.js";
 import {
   xxh32,
   contentChecksum,
@@ -733,16 +733,11 @@ export class HashIdentity {
   } {
     const lines = precomputedLines ?? splitLines(content);
     const contiguous = latest.every((row, index) => row.lineNumber === index + 1);
-    const prev: readonly LineageLine[] = latest;
     const currCanon = new Uint32Array(lines.length);
     const currRaw = new Uint32Array(lines.length);
     fillLineDigests(lines, currCanon, currRaw);
-    const curr: LineageLine[] = lines.map((_, index) => ({
-      lineNumber: index + 1,
-      canonHash: currCanon[index]!,
-      rawHash: currRaw[index]!,
-    }));
-    const pairing = pairLineage(prev, curr);
+    // Ref: docs/adr/0013-anchor-identity-derives-from-raw-bytes.md — curr pairs straight off the parallel digest arrays; no per-line descriptor objects are allocated (#454).
+    const pairing = pairLineageCurrDigests(latest, currCanon, currRaw);
 
     const newHashes = Array.from<string>({ length: lines.length });
     const lineIds: (number | null)[] = Array.from({ length: lines.length }, () => null);

@@ -4,7 +4,7 @@ import { reportDiagnostic } from "../diagnostics.js";
 import { constants } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { relative } from "node:path";
-import { genDiff, restoreEndings } from "../edit-diff.js";
+import { genDiff, genDiffFromLines, restoreEndings } from "../edit-diff.js";
 import { resolveEffectiveEolFromCounts } from "../eol-config.js";
 import { abortIf, assertNever, splitLines } from "../utils.js";
 import { loadHashStore } from "../hash-store.js";
@@ -308,6 +308,7 @@ async function runMutations(
     path,
     absolutePath,
     originalNormalized,
+    originalLines,
     originalHashes,
     bom,
     originalEnding,
@@ -346,6 +347,21 @@ async function previewEditsUnscoped(
  * the caller never saw keeps its blank gutter, which the retired fallback omitted.
  */
 function renderedDiffFor(file: ProcessedEditFile, dryRun = false): ReturnType<typeof genDiff> {
+  // Ref: docs/adr/0018-mutation-pipeline-phase-ordering-is-the-atomicity-contract.md — caller-held lines feed the zero-split core directly; files without them keep the content-string wrapper.
+  if (file.originalLines !== undefined && file.resultLineTable !== undefined) {
+    return genDiffFromLines({
+      oldContent: file.originalNormalized,
+      newContent: file.result,
+      oldLines: file.originalLines,
+      newLines: file.resultLineTable.lines,
+      contextLines: 1,
+      newContentHashes: file.resultHashes,
+      oldContentHashes: file.originalHashes,
+      filePath: undefined,
+      served: file.served,
+      dryRun,
+    });
+  }
   return genDiff(
     file.originalNormalized,
     file.result,

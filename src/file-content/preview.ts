@@ -642,6 +642,13 @@ export async function fmtReadPreview(
     derivedWindows?: boolean;
     leadingHeader?: string;
     foldMarkers?: boolean;
+    /**
+     * The split-line total for `text` already known from the decode pass (#454):
+     * when supplied, the preview skips its counting `walkLines` pass entirely.
+     * Callers must pass the count OF THIS TEXT (the synthetic window text in the
+     * stat-hit fast path carries the file's true total).
+     */
+    lineCount?: number | undefined;
   },
   anchors?: RenderAnchors,
   path?: string,
@@ -668,7 +675,10 @@ export async function fmtReadPreview(
     !verbatim && anchors !== undefined && !isAnchorArray(anchors) && !isRangedSource(anchors)
       ? anchors
       : undefined;
-  const counted = walkLines(text);
+  const counted =
+    options.lineCount !== undefined
+      ? { ranges: [] as string[][], total: options.lineCount }
+      : walkLines(text);
   const totalLines = visibleLineTotal(text, counted.total);
   const totals = { visible: totalLines, split: counted.total };
   // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md

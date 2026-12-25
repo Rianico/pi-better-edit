@@ -1,9 +1,8 @@
-import { splitLines } from "../utils.js";
-
 /**
  * SAFETY: AnchorLineMap — in-memory anchor line hint for the resolved edit range (#377).
- * Shape: sessionKey -> path -> anchor -> { line, snapshot }, plus the latest served content
- * string per (session, path) for duplicate-span hints. No SQL, no I/O, no async.
+ * Shape: sessionKey -> path -> anchor -> { line, snapshot }, plus per-anchor served
+ * line slices per (session, path) for duplicate-span hints (#454: slices, never the
+ * full served content). No SQL, no I/O, no async.
  * ONLY a content-bearing serve (read, auto-read, write) feeds it; text-less diff/reject
  * serves are excluded: the read guard's coverage rule needs the served bytes.
  * A stale entry is a hint only: the engine verifies bytes and the read guard re-checks the
@@ -19,17 +18,21 @@ export interface ForeignServedSpanMatch {
 }
 
 const sessions = new Map<string, Map<string, Map<string, AnchorLine>>>();
-type ServedContentState = { snapshot: string; content?: string };
+type ServedContentState = { snapshot: string; lineTexts: Map<string, string> };
 const servedContents = new Map<string, Map<string, ServedContentState>>();
 
-/** Record the served line for one anchor. The newest serve of the anchor wins. */
+/**
+ * Record the served line for one anchor. The newest serve of the anchor wins.
+ * `lineText` is that anchor's own served line slice (#454), not the full content;
+ * omit it for text-less serves (the anchor is recorded without a span hint slice).
+ */
 export function recordAnchorLine(
   sessionKey: string,
   path: string,
   anchor: string,
   line: number,
   snapshot: string,
-  content?: string,
+  lineText?: string,
 ): void {
   let files = sessions.get(sessionKey);
   if (files === undefined) {
@@ -49,15 +52,40 @@ export function recordAnchorLine(
   }
   let current = byPath.get(path);
   if (current === undefined) {
-    current = { snapshot };
+    current = { snapshot, lineTexts: new Map() };
     byPath.set(path, current);
   } else if (current.snapshot !== snapshot) {
     current.snapshot = snapshot;
-    delete current.content;
+    current.lineTexts.clear();
   }
-  if (content !== undefined) current.content = content;
+  if (lineText !== undefined) current.lineTexts.set(anchor, lineText);
 }
 
+/**
+ * One-pass extraction of served line slices (#454): walks `content` once up to the
+ * largest requested 1-based line and returns each requested line's text. Callers
+ * pass slices to `recordAnchorLine` instead of the full content per row.
+ */
+export function sliceServedLines(
+  content: string,
+  lines1Based: readonly number[],
+): Map<number, string> {
+  const wanted = new Set(lines1Based);
+  const slices = new Map<number, string>();
+  if (wanted.size === 0) return slices;
+  const maxLine = Math.max(...wanted);
+  let line = 1;
+  let start = 0;
+  for (;;) {
+    const breakAt = content.indexOf("\n", start);
+    const end = breakAt === -1 ? content.length : breakAt;
+    if (wanted.has(line)) slices.set(line, content.slice(start, end));
+    if (breakAt === -1 || line >= maxLine) break;
+    line++;
+    start = breakAt + 1;
+  }
+  return slices;
+}
 /** The served line for one anchor, or undefined when this session never served it. */
 export function lookupAnchorLine(
   sessionKey: string,
@@ -73,6 +101,7 @@ export function retireAnchorLine(sessionKey: string, path: string, anchor: strin
   const anchors = files?.get(path);
   if (files === undefined || anchors === undefined) return;
   anchors.delete(anchor);
+  servedContents.get(sessionKey)?.get(path)?.lineTexts.delete(anchor);
   if (anchors.size === 0) {
     files.delete(path);
     if (files.size === 0) sessions.delete(sessionKey);
@@ -135,12 +164,11 @@ export function findForeignServedSpan(
   for (const [path, anchors] of files) {
     if (path === excludePath) continue;
     const state = contentsByPath.get(path);
-    if (state === undefined || state.content === undefined) continue;
-    const fileLines = splitLines(state.content);
+    if (state === undefined || state.lineTexts.size === 0) continue;
     const byLine = new Map<number, LineRow>();
     for (const [anchor, info] of anchors) {
       if (info.snapshot !== state.snapshot) continue;
-      const text = fileLines[info.line - 1];
+      const text = state.lineTexts.get(anchor);
       if (text === undefined) continue;
       if (!byLine.has(info.line)) byLine.set(info.line, { anchor, text });
     }

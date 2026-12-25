@@ -93,13 +93,21 @@ export function addServedSpanObserver(observer: ServedSpanObserver): () => void 
  * was served, so there is nothing to mirror), and one throwing observer must not starve the
  * others — that failure belongs to the observer, never to the tool call that served the rows.
  */
+/** Whether any observer is registered (#454): producers skip attaching full `content`
+ * to the notification when nobody can receive it; payloads are unchanged otherwise. */
+export function hasServedSpanObservers(): boolean {
+  return observers.length > 0;
+}
+
 export function notifyServedSpans(notification: ServedSpanNotification): void {
-  if (notification.spans.length === 0) return;
+  if (notification.spans.length === 0 || observers.length === 0) return;
   const snapshot = observers.slice();
   for (const observer of snapshot) {
     try {
       observer(notification);
-    } catch {}
+    } catch {
+      // Ref: docs/spec/search-and-read-evolution.md — one throwing observer must not starve the others (see the fan-out contract above).
+    }
   }
 }
 

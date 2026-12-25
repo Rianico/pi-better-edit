@@ -334,9 +334,15 @@ function lineOffsetBefore(lines: readonly string[], content: string, lineIndex: 
   return offset;
 }
 
-function contextLinesText(lines: readonly string[]): string {
-  if (lines.length === 0) return "";
-  return `${lines.join("\n")}\n`;
+/**
+ * The trimmed context span as a content slice (#454): byte-identical to joining the
+ * span's lines with `\n` plus a trailing `\n`, without materializing the line array
+ * or the joined string. Line-offset boundaries land on `\n` or EOF, so the only
+ * adjustment is the missing terminator on a final unterminated line.
+ */
+function contextTextSlice(content: string, start: number, end: number): string {
+  const text = content.slice(start, end);
+  return text === "" || text.endsWith("\n") ? text : `${text}\n`;
 }
 
 function mergeContextPart(
@@ -399,16 +405,22 @@ function commonEdgeCount(
     suffix += 1;
   }
   if (suffix > 0) {
+    // Ref: docs/.archive_adrs/0024-narrow-p2-interior-exposure-cap-removed-diffs.md — one counting pass per side replaces the former four indexOf/lastIndexOf full-array scans (#454); the verdict is identical (unique iff the count is exactly one).
+    const countOccurrences = (values: readonly string[], needle: string): number => {
+      let count = 0;
+      for (const value of values) if (value === needle) count++;
+      return count;
+    };
     let uniqueInOld: boolean;
     let uniqueInNew: boolean;
     if (oldHashes !== undefined && newHashes !== undefined) {
       const boundaryHash = oldHashes[oldLines.length - suffix]!;
-      uniqueInOld = oldHashes.indexOf(boundaryHash) === oldHashes.lastIndexOf(boundaryHash);
-      uniqueInNew = newHashes.indexOf(boundaryHash) === newHashes.lastIndexOf(boundaryHash);
+      uniqueInOld = countOccurrences(oldHashes, boundaryHash) === 1;
+      uniqueInNew = countOccurrences(newHashes, boundaryHash) === 1;
     } else {
       const boundary = oldLines[oldLines.length - suffix]!;
-      uniqueInOld = oldLines.indexOf(boundary) === oldLines.lastIndexOf(boundary);
-      uniqueInNew = newLines.indexOf(boundary) === newLines.lastIndexOf(boundary);
+      uniqueInOld = countOccurrences(oldLines, boundary) === 1;
+      uniqueInNew = countOccurrences(newLines, boundary) === 1;
     }
     if (!uniqueInOld || !uniqueInNew) suffix = 0;
   }
@@ -419,19 +431,20 @@ function commonEdgeCount(
  * The alignment `genDiff` renders. Myers text pairing is the base; both sides' anchors refine it only
  * when each array covers its own content line-for-line. Identical leading/trailing lines (with matching
  * identities when anchors are supplied) are split off before Myers runs, so a local edit's Myers work
- * is bounded to its edited interval when the boundary identity is unique. `renderLines` still splits
- * the whole content, so that part remains linear in file size; and a repeated boundary identity keeps
+ * is bounded to its edited interval when the boundary identity is unique. The lines-entry core receives
+ * caller-held lines, so no whole-content split runs here; a repeated boundary identity keeps
  * the suffix untrimmed, so an edit with no common prefix can still fall back to whole-content Myers to
  * keep rendered output identical.
  */
-function diffParts(
+
+function diffPartsFromLines(
   oldContent: string,
   newContent: string,
+  oldLines: readonly string[],
+  newLines: readonly string[],
   oldContentHashes: string[] | undefined,
   newContentHashes: string[] | undefined,
 ): readonly Diff.Change[] {
-  const oldLines = renderLines(oldContent);
-  const newLines = renderLines(newContent);
   const anchorsCoverLines =
     Array.isArray(oldContentHashes) &&
     Array.isArray(newContentHashes) &&
@@ -464,7 +477,7 @@ function diffParts(
     if (bounds.prefix > 0) {
       merged = mergeContextPart(
         merged,
-        contextLinesText(oldLines.slice(0, bounds.prefix)),
+        contextTextSlice(oldContent, 0, oldStart),
         bounds.prefix,
         true,
       );
@@ -472,7 +485,7 @@ function diffParts(
     if (bounds.suffix > 0) {
       merged = mergeContextPart(
         merged,
-        contextLinesText(oldLines.slice(oldLines.length - bounds.suffix)),
+        contextTextSlice(oldContent, oldEnd, oldContent.length),
         bounds.suffix,
         false,
       );
@@ -508,16 +521,7 @@ function collectUnservedRemoved(
  * Collapse invariant: a middle gap smaller than 2×context renders whole (#166/#172); at context 0 every non-empty middle gap collapses to a single counted marker (#170); bare ` ...` appears only at leading/trailing edges; added spans are never collapsed. `servedRows` mirror exactly the rendered context/addition rows (position + hash); a `dryRun` records none and blanks its added gutters, because a run that commits nothing serves nothing.
  * `firstChangedLine`/`lastChangedLine` bracket the changed new-content lines (1-indexed, `lastChangedLine >= firstChangedLine` whenever either is set); a pure deletion names the position where the removed text sat, so an end-of-file deletion may name one line past the last new line, and both are absent on a no-op.
  */
-export function genDiff(
-  oldContent: string,
-  newContent: string,
-  contextLines = 2,
-  newContentHashes?: string[],
-  oldContentHashes?: string[],
-  filePath?: string,
-  served?: readonly (string | null)[],
-  dryRun = false,
-): {
+export interface GenDiffResult {
   diff: string;
   firstChangedLine: number | undefined;
   lastChangedLine: number | undefined;
@@ -534,7 +538,42 @@ export function genDiff(
    * renderer folds rows away.
    */
   removedLineCount: number;
-} {
+}
+
+/**
+ * Zero-split entry point (#454): the caller hands over lines it already holds (the
+ * mutation pipeline's `LineTable`s) instead of splitting both contents again.
+ * Lines follow `splitLines` semantics; the empty-content case adapts to the
+ * renderer's trailing-drop split (`""` renders zero lines) internally.
+ */
+export interface GenDiffFromLinesInput {
+  oldContent: string;
+  newContent: string;
+  oldLines: readonly string[];
+  newLines: readonly string[];
+  contextLines?: number | undefined;
+  newContentHashes?: string[] | undefined;
+  oldContentHashes?: string[] | undefined;
+  filePath?: string | undefined;
+  served?: readonly (string | null)[] | undefined;
+  dryRun?: boolean | undefined;
+}
+
+export function genDiffFromLines(input: GenDiffFromLinesInput): GenDiffResult {
+  const {
+    oldContent,
+    newContent,
+    oldLines,
+    newLines,
+    contextLines = 2,
+    newContentHashes,
+    oldContentHashes,
+    filePath,
+    served,
+    dryRun = false,
+  } = input;
+  const oldRenderLines = oldContent === "" ? [] : oldLines;
+  const newRenderLines = newContent === "" ? [] : newLines;
   const effectiveNewHashes =
     newContentHashes ??
     (filePath === undefined
@@ -545,7 +584,14 @@ export function genDiff(
         })()
       : defaultHashIdentity.hashesForSync(newContent, filePath));
 
-  const parts = diffParts(oldContent, newContent, oldContentHashes, newContentHashes);
+  const parts = diffPartsFromLines(
+    oldContent,
+    newContent,
+    oldRenderLines,
+    newRenderLines,
+    oldContentHashes,
+    newContentHashes,
+  );
   const output: string[] = [];
   const servedRows: ServedRow[] = [];
   let newLineNum = 1;
@@ -628,4 +674,32 @@ export function genDiff(
     unservedRemovedLines,
     removedLineCount,
   };
+}
+
+/**
+ * Content-string entry point, kept for existing callers: splits both sides through
+ * `renderLines` and delegates to the zero-split core, byte-identical by construction.
+ */
+export function genDiff(
+  oldContent: string,
+  newContent: string,
+  contextLines = 2,
+  newContentHashes?: string[],
+  oldContentHashes?: string[],
+  filePath?: string,
+  served?: readonly (string | null)[],
+  dryRun = false,
+): GenDiffResult {
+  return genDiffFromLines({
+    oldContent,
+    newContent,
+    oldLines: renderLines(oldContent),
+    newLines: renderLines(newContent),
+    contextLines,
+    newContentHashes,
+    oldContentHashes,
+    filePath,
+    served,
+    dryRun,
+  });
 }

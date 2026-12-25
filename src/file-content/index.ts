@@ -16,6 +16,8 @@ import { valAccess } from "../validation.js";
 import { abortIf } from "../utils.js";
 import { visLines } from "../utils.js";
 import {
+  decodeRawWindows,
+  decodeUtf8RawBytes,
   loadFileKindAndText,
   scanControlChars,
   type ControlCharReport,
@@ -28,6 +30,7 @@ import {
   fileSnap,
   snapshotIdFor,
   statKeyOf,
+  type NormText,
 } from "./loader.js";
 import {
   fmtReadPreview,
@@ -41,6 +44,7 @@ import {
   findStatSnapshotFor,
   isCurrentSnapshotEpoch,
   snapshotHashFor,
+  type LoadedSnapshotView,
 } from "../snapshot-store";
 import {
   parseSnapshotEpochShape,
@@ -51,9 +55,11 @@ import {
 import type { ServedRow } from "../served-session/serve-render.js";
 import type { TruncationResult } from "@earendil-works/pi-coding-agent";
 import type { LineEndingCounts } from "../edit-diff.js";
+import { hasServedSpanObservers } from "../served-spans.js";
+import { mergeRanges } from "./line-walker.js";
 
 export type { FileStats, LFile, LoadFileOptions } from "./detection.js";
-export { loadFileKindAndText } from "./detection.js";
+export { decodeRawWindows, decodeUtf8RawBytes, loadFileKindAndText } from "./detection.js";
 export {
   readNormFile,
   decodeNormText,
@@ -129,6 +135,16 @@ export interface PrepareResult {
    * for text and absent for the directory, binary and image early returns, which decode no text.
    */
   endingCounts?: LineEndingCounts;
+  /**
+   * Stat-hit window fast path (#454): `normalized` then holds the synthetic
+   * window text (window lines at true positions, empties elsewhere), NOT the
+   * whole file. `rawBytes` retains the file bytes so fallbacks re-decode the
+   * full content from them; `windowLineTexts` carries each window line's text
+   * (1-based) for anchor-slice recording without touching `normalized`.
+   */
+  rawBytes?: Uint8Array;
+  windowDecodedOnly?: boolean;
+  windowLineTexts?: ReadonlyMap<number, string>;
 }
 
 /** The already-committed snapshot a stat-identity read served from. */
@@ -137,6 +153,8 @@ export interface StatAdoption {
   snapshotHash: string;
   /** The epoch `fileSnap` would report for these bytes; no content checksum is recomputed. */
   snapshotId: string;
+  /** Row-bound validated view minted by the stat lookup (#454), threaded into adoption. */
+  view?: LoadedSnapshotView | undefined;
 }
 
 export interface PrepareOptions {
@@ -163,6 +181,37 @@ export interface PrepareOptions {
   precomputedSnapshotHash?: string;
 }
 
+/**
+ * Merged 0-based ranges a stat-hit window decode must cover (#454), or `undefined`
+ * when the request is not a plain positive-integer window this path can prove
+ * (invalid windows fall through to the preview's own validation refusals).
+ */
+function statWindowRanges(
+  options: PrepareOptions | undefined,
+  total: number,
+): { start: number; end: number }[] | undefined {
+  const positive = (value: number | undefined): boolean =>
+    value === undefined || (Number.isInteger(value) && value >= 1);
+  let requested: { start: number; end: number }[];
+  if (options?.windows !== undefined) {
+    if (!options.windows.every((w) => positive(w.offset) && positive(w.limit))) return undefined;
+    requested = options.windows.map((w) => ({
+      start: w.offset - 1,
+      end: Math.min(w.offset - 1 + w.limit, total),
+    }));
+  } else if (options?.offset !== undefined || options?.limit !== undefined) {
+    if (!positive(options.offset) || !positive(options.limit)) return undefined;
+    const start = (options.offset ?? 1) - 1;
+    requested = [
+      { start, end: options.limit !== undefined ? Math.min(start + options.limit, total) : total },
+    ];
+  } else {
+    return undefined;
+  }
+  const intersecting = requested.filter((r) => r.start < total && r.end > r.start);
+  return intersecting.length === 0 ? undefined : mergeRanges(intersecting);
+}
+
 export async function prepareFile(
   path: string,
   cwd: string,
@@ -175,11 +224,22 @@ export async function prepareFile(
   abortIf(signal);
   const verbatim = options?.render === "verbatim";
   const maxLines = verbatim ? undefined : (options?.maxLines ?? SERVED_MAX_LINES);
+  // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md — stat-hit window candidate loads raw-only (#454); every gate that cannot prove the fast path falls back to the full decode below.
+  const statWindowCandidate =
+    !verbatim &&
+    options?.store !== undefined &&
+    options?.preloadedFile === undefined &&
+    options?.precomputedSnapshotHash === undefined &&
+    (options?.windows !== undefined ||
+      options?.offset !== undefined ||
+      options?.limit !== undefined) &&
+    !hasServedSpanObservers();
   const file =
     options?.preloadedFile ??
     (await loadFileKindAndText(absolutePath, {
       ...(maxLines === undefined ? {} : { maxLines }),
       displayPath: path,
+      ...(statWindowCandidate ? { rawOnly: true } : {}),
     }));
   if (file.kind !== "text") {
     const resolved = await resolveTarget(absolutePath).catch(() => absolutePath);
@@ -234,17 +294,64 @@ export async function prepareFile(
     statKey !== undefined && file.stats !== undefined
       ? await findStatSnapshotFor(resolvedPath, statKey)
       : undefined;
+  const fullFile: LFile =
+    file.kind === "text" && statWindowCandidate && file.rawBytes !== undefined
+      ? (() => {
+          const decodedFull = decodeUtf8RawBytes(file.rawBytes);
+          return {
+            ...file,
+            text: decodedFull.text,
+            ...(decodedFull.hadUtf8DecodeErrors ? { hadUtf8DecodeErrors: true as const } : {}),
+          };
+        })()
+      : file;
+  let fastNorm: NormText | undefined;
+  let fastWindow: ReturnType<typeof decodeRawWindows> | undefined;
+  if (
+    matched !== undefined &&
+    statWindowCandidate &&
+    file.kind === "text" &&
+    file.rawBytes !== undefined &&
+    file.rawBytes.length > 0
+  ) {
+    const ranges = statWindowRanges(options, matched.lineCount);
+    if (ranges !== undefined) {
+      const decodedWin = decodeRawWindows(file.rawBytes, ranges);
+      const raw = file.rawBytes;
+      const hasBom = raw.length >= 3 && raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf;
+      if (
+        !hasBom &&
+        decodedWin.crCount === 0 &&
+        decodedWin.splitCount === matched.lineCount &&
+        (maxLines === undefined || decodedWin.splitCount <= maxLines)
+      ) {
+        fastWindow = decodedWin;
+        fastNorm = {
+          absolutePath: resolvedPath,
+          normalized: decodedWin.syntheticText,
+          lineCount: decodedWin.splitCount,
+          bom: "",
+          originalEnding: "\n",
+          hadUtf8DecodeErrors: decodedWin.hadUtf8DecodeErrors,
+          endingCounts: { crlf: 0, lf: decodedWin.lfCount, cr: 0 },
+        };
+      }
+    }
+  }
+
   const decodeOptions = {
     ...(signal !== undefined ? { signal } : {}),
     ...(options?.accessMode !== undefined ? { accessMode: options.accessMode } : {}),
     ...(maxLines === undefined ? {} : { maxLines }),
-    preloadedFile: file,
+    preloadedFile: fullFile,
     resolvedPath,
   };
-  let norm = await decodeNormTextForRead(path, cwd, {
-    ...decodeOptions,
-    ...(matched === undefined && !verbatim ? { withLines: true } : {}),
-  });
+  let norm =
+    fastNorm ??
+    (await decodeNormTextForRead(path, cwd, {
+      ...decodeOptions,
+      ...(matched === undefined && !verbatim ? { withLines: true } : {}),
+    }));
   const previewOptions = {
     ...(options?.offset !== undefined ? { offset: options.offset } : {}),
     ...(options?.limit !== undefined ? { limit: options.limit } : {}),
@@ -264,7 +371,10 @@ export async function prepareFile(
     try {
       preview = await fmtReadPreview(
         norm.normalized,
-        previewOptions,
+        {
+          ...previewOptions,
+          ...(norm.lineCount !== undefined ? { lineCount: norm.lineCount } : {}),
+        },
         {
           anchorCount: matched.lineCount,
           range: async (start, end) => matched.anchorsInRange(start, end),
@@ -276,10 +386,12 @@ export async function prepareFile(
       statAdoption = {
         snapshotHash: matched.snapshotHash,
         snapshotId: snapshotIdFor(norm.absolutePath, file.stats!, matched.checksum),
+        ...(matched.view !== null ? { view: matched.view } : {}),
       };
     } catch (error) {
       if (!(error instanceof StatIdentityMismatchError)) throw error;
       norm = await decodeNormTextForRead(path, cwd, { ...decodeOptions, withLines: true });
+      fastWindow = undefined;
     }
   }
   let retiredHashes: string[] | undefined;
@@ -322,7 +434,7 @@ export async function prepareFile(
     }
     preview = await fmtReadPreview(
       norm.normalized,
-      previewOptions,
+      { ...previewOptions, ...(norm.lineCount !== undefined ? { lineCount: norm.lineCount } : {}) },
       anchors,
       norm.absolutePath,
       maxLineBytes,
@@ -364,6 +476,13 @@ export async function prepareFile(
     ...(resolvedLines !== undefined ? { lines: resolvedLines } : {}),
 
     endingCounts: norm.endingCounts,
+    ...(fastWindow !== undefined && file.kind === "text" && file.rawBytes !== undefined
+      ? {
+          rawBytes: file.rawBytes,
+          windowDecodedOnly: true,
+          windowLineTexts: fastWindow.lineTexts,
+        }
+      : {}),
   };
 }
 

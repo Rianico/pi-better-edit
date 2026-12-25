@@ -90,10 +90,14 @@ describe("stat-identity snapshot adoption (ADR-0043)", () => {
         offset: 1,
         limit: 2,
       });
-      expect(prepared.statAdoption).toEqual({
-        snapshotHash: snapshotHashFor(CONTENT_A),
-        snapshotId: (await fileSnap(path, contentChecksum(CONTENT_A))).snapshotId,
-      });
+      // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md — #454 threads the row-bound validated view into statAdoption; the hash/id contract is unchanged.
+      expect(prepared.statAdoption).toEqual(
+        expect.objectContaining({
+          snapshotHash: snapshotHashFor(CONTENT_A),
+          snapshotId: (await fileSnap(path, contentChecksum(CONTENT_A))).snapshotId,
+        }),
+      );
+      expect(prepared.statAdoption?.view).toBeDefined();
     });
   });
 

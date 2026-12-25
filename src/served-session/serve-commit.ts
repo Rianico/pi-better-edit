@@ -1,4 +1,5 @@
 import {
+  hasServedSpanObservers,
   notifyServedSpans,
   servedRowsToSpans,
   type ServedSpan,
@@ -6,7 +7,7 @@ import {
 } from "../served-spans.js";
 import { reportDiagnostic } from "../diagnostics.js";
 import type { ServedRow } from "./serve-render.js";
-import { recordAnchorLine } from "./anchor-line-map.js";
+import { recordAnchorLine, sliceServedLines } from "./anchor-line-map.js";
 import { createSessionHandle } from "./session.js";
 
 /**
@@ -99,6 +100,10 @@ export async function commitServe(input: ServeCommitInput): Promise<void> {
     try {
       await recordServe(input);
       if (input.content !== undefined && input.contentHash !== undefined) {
+        const slices = sliceServedLines(
+          input.content,
+          input.servedRows.map((row) => row.position + 1),
+        );
         for (const row of input.servedRows) {
           if (row.hash !== null) {
             recordAnchorLine(
@@ -107,7 +112,7 @@ export async function commitServe(input: ServeCommitInput): Promise<void> {
               row.hash,
               row.position + 1,
               input.contentHash,
-              input.content,
+              slices.get(row.position + 1),
             );
           }
         }
@@ -121,6 +126,6 @@ export async function commitServe(input: ServeCommitInput): Promise<void> {
     filePath: input.path,
     spans: spansFor(input.spans, input.servedRows),
     source: input.source,
-    ...(input.content !== undefined ? { content: input.content } : {}),
+    ...(input.content !== undefined && hasServedSpanObservers() ? { content: input.content } : {}),
   });
 }

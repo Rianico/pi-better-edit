@@ -14,6 +14,7 @@ import { abortIf } from "./utils.js";
 import { loadP, loadGuide } from "./prompts.js";
 import {
   decodeNormText,
+  decodeUtf8RawBytes,
   loadFileKindAndText,
   prepareFile,
   type LFile,
@@ -35,8 +36,8 @@ import {
 import { formatPageHeader } from "./file-content/served-header.js";
 import { toCwd } from "./paths.js";
 import { DomainError, withPayloadSubject } from "./domain-errors.js";
-import { notifyServedSpans, servedRowsToSpans } from "./served-spans.js";
-import { recordAnchorLine } from "./served-session/anchor-line-map.js";
+import { hasServedSpanObservers, notifyServedSpans, servedRowsToSpans } from "./served-spans.js";
+import { recordAnchorLine, sliceServedLines } from "./served-session/anchor-line-map.js";
 import { fileSnap } from "./file-reader.js";
 import {
   adoptStatSnapshotFor,
@@ -226,6 +227,18 @@ interface PreparedTarget {
 }
 
 /** The one snapshot hash for a prepared page's content (#453): the stat hash only after a committed stat adoption; a failed/unmatched adoption keys on the content hash so enrolled hashes never land under a stale stat snapshot key. */
+/**
+ * The full LF text behind a prepared page (#454): a stat-hit window page carries
+ * only its synthetic window text in `normalized`, so fallbacks that must hash or
+ * enroll the WHOLE file re-decode the retained raw bytes (LF-only by the fast
+ * path's gate, so the decode is the exact normalized text).
+ */
+function fullTextOf(prepared: PrepareResult): string {
+  return prepared.windowDecodedOnly === true && prepared.rawBytes !== undefined
+    ? decodeUtf8RawBytes(prepared.rawBytes).text
+    : prepared.normalized;
+}
+
 function preparedSnapshotHash(entry: PreparedTarget): string {
   if (entry.snapshotHashCache !== undefined) return entry.snapshotHashCache;
   const adopted = entry.prepared.statAdoption;
@@ -233,7 +246,7 @@ function preparedSnapshotHash(entry: PreparedTarget): string {
   entry.snapshotHashCache =
     adopted !== undefined && entry.statAdoptionCommitted === true
       ? adopted.snapshotHash
-      : snapshotHashFor(entry.prepared.normalized);
+      : snapshotHashFor(fullTextOf(entry.prepared));
   return entry.snapshotHashCache;
 }
 
@@ -415,7 +428,7 @@ async function fullHashesFor(
   const prepared = entry.prepared;
   if (prepared.fileHashes.length === prepared.lineTotals.split) return prepared.fileHashes;
   const hashStore = store ?? (await loadHashStore());
-  return defaultHashIdentity.hashesFor(prepared.normalized, {
+  return defaultHashIdentity.hashesFor(fullTextOf(prepared), {
     path: prepared.absolutePath,
     persist: false,
     snapshotIO: snapshotIOFor(hashStore),
@@ -682,7 +695,9 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
                   windows: plan.windows.windows,
                   totalLines: visibleLineTotal(
                     resolvedText.normalized,
-                    walkLines(resolvedText.normalized).total,
+                    resolvedText.lineCount ??
+                      resolvedText.lines?.length ??
+                      walkLines(resolvedText.normalized).total,
                   ),
                   provider: spanProvider,
                   enabled: true,
@@ -818,6 +833,7 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
                   path: entry.prepared.absolutePath,
                   statKey,
                   snapshotHash: adopted.snapshotHash,
+                  ...(adopted.view !== undefined ? { view: adopted.view } : {}),
                 },
                 { retireLeases: true, leases: { sessionKey, rows: servedRowsOf(entry) } },
               );
@@ -841,7 +857,7 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
                       snapshotHash: preparedSnapshotHash(entry),
                       lineCount: prepared.lineTotals.split,
                       hashes,
-                      content: prepared.normalized,
+                      content: fullTextOf(prepared),
 
                       ...(prepared.lines !== undefined ? { lines: prepared.lines } : {}),
                       ...(prepared.lineIds !== undefined && hashes === prepared.fileHashes
@@ -881,7 +897,16 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
                 : {}),
             });
             const snapshot = preparedSnapshotHash(entry);
-            for (const row of servedRowsOf(entry)) {
+            const servedRows = servedRowsOf(entry);
+            const slices =
+              entry.prepared.windowDecodedOnly === true &&
+              entry.prepared.windowLineTexts !== undefined
+                ? entry.prepared.windowLineTexts
+                : sliceServedLines(
+                    entry.prepared.normalized,
+                    servedRows.map((row) => row.position + 1),
+                  );
+            for (const row of servedRows) {
               if (row.hash !== null) {
                 recordAnchorLine(
                   sessionKey,
@@ -889,7 +914,7 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
                   row.hash,
                   row.position + 1,
                   snapshot,
-                  entry.prepared.normalized,
+                  slices.get(row.position + 1),
                 );
               }
             }
@@ -904,7 +929,9 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
               filePath: entry.prepared.absolutePath,
               spans: servedRowsToSpans(entry.prepared.served),
               source: "read",
-              content: entry.prepared.normalized,
+              ...(hasServedSpanObservers() && entry.prepared.windowDecodedOnly !== true
+                ? { content: entry.prepared.normalized }
+                : {}),
             });
           }
           return withReadOutput({

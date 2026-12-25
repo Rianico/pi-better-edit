@@ -80,34 +80,73 @@ export function pairingScanBudget(prevCount: number, currCount: number): number 
  * what the engine's backbone/rigid-run/leaf handling exists to decide, and the shortcut must never
  * guess it. `prefix + suffix` never exceeds the shorter length, so the runs cannot overlap.
  */
-function forcedBoundaryRun(
-  prevLines: readonly LineDescriptor[],
-  currLines: readonly LineDescriptor[],
-): { prefix: number; suffix: number } {
-  const limit = Math.min(prevLines.length, currLines.length);
-  if (limit === 0) return { prefix: 0, suffix: 0 };
+/**
+ * Zero-allocation canon access over one side (#454): the engine reads digests through
+ * `canonAt`/`rawAt` instead of materializing per-line descriptor objects, so a caller
+ * holding parallel typed arrays (hash-identity's curr digests) pairs without allocating
+ * one `{lineNumber, canonHash, rawHash}` object per line. Index-based: line `i + 1` is
+ * slot `i`, the contiguous-ascending contract the header already states.
+ */
+interface LineCanonAccess {
+  readonly length: number;
+  canonAt(index: number): LineDigest;
+  rawAt(index: number): LineDigest | undefined;
+}
+
+/** Structural prev-side rows the lineage entry accepts (raw may be legacy `null`). */
+export interface LineageDigestRow {
+  canonHash: LineDigest;
+  rawHash?: LineDigest | null | undefined;
+}
+
+function accessOf(lines: readonly LineageLine[]): LineCanonAccess {
+  return {
+    length: lines.length,
+    canonAt: (index) => lines[index]!.canonHash,
+    rawAt: (index) => lines[index]!.rawHash,
+  };
+}
+
+/** Full-side canon frequencies, built once and reused by the boundary trim and pins. */
+function canonCountsOf(
+  prev: LineCanonAccess,
+  curr: LineCanonAccess,
+): { prevCounts: Map<LineDigest, number>; currCounts: Map<LineDigest, number> } {
   const prevCounts = new Map<LineDigest, number>();
-  for (const line of prevLines) {
-    prevCounts.set(line.canonHash, (prevCounts.get(line.canonHash) ?? 0) + 1);
+  for (let i = 0; i < prev.length; i++) {
+    const key = prev.canonAt(i);
+    prevCounts.set(key, (prevCounts.get(key) ?? 0) + 1);
   }
   const currCounts = new Map<LineDigest, number>();
-  for (const line of currLines) {
-    currCounts.set(line.canonHash, (currCounts.get(line.canonHash) ?? 0) + 1);
+  for (let i = 0; i < curr.length; i++) {
+    const key = curr.canonAt(i);
+    currCounts.set(key, (currCounts.get(key) ?? 0) + 1);
   }
+  return { prevCounts, currCounts };
+}
+
+function forcedBoundaryRun(
+  prev: LineCanonAccess,
+  curr: LineCanonAccess,
+  counts: { prevCounts: Map<LineDigest, number>; currCounts: Map<LineDigest, number> },
+): { prefix: number; suffix: number } {
+  const limit = Math.min(prev.length, curr.length);
+  if (limit === 0) return { prefix: 0, suffix: 0 };
+  const { prevCounts, currCounts } = counts;
   const forced = (canonHash: LineDigest): boolean =>
     prevCounts.get(canonHash) === 1 && currCounts.get(canonHash) === 1;
 
   let prefix = 0;
   while (prefix < limit) {
-    const canonHash = prevLines[prefix]!.canonHash;
-    if (canonHash !== currLines[prefix]!.canonHash) break;
+    const canonHash = prev.canonAt(prefix);
+    if (canonHash !== curr.canonAt(prefix)) break;
     if (!forced(canonHash)) break;
     prefix++;
   }
   let suffix = 0;
   while (suffix < limit - prefix) {
-    const canonHash = prevLines[prevLines.length - 1 - suffix]!.canonHash;
-    if (canonHash !== currLines[currLines.length - 1 - suffix]!.canonHash) break;
+    const canonHash = prev.canonAt(prev.length - 1 - suffix);
+    if (canonHash !== curr.canonAt(curr.length - 1 - suffix)) break;
     if (!forced(canonHash)) break;
     suffix++;
   }
@@ -223,22 +262,40 @@ export function findUniquePins(
   cStart: number,
   cEnd: number,
 ): AnchorPin[] {
-  const prevCounts = new Map<LineDigest, number>();
-  for (let p = pStart; p <= pEnd; p++) {
-    const key = prevLines[p - 1]!.canonHash;
-    prevCounts.set(key, (prevCounts.get(key) ?? 0) + 1);
+  return findUniquePinsAccess(accessOf(prevLines), accessOf(currLines), pStart, pEnd, cStart, cEnd);
+}
+
+/**
+ * Accessor core of `findUniquePins`. `precomputed` carries full-side frequencies built
+ * once by the pairing core (#454); the caller passes it only when the interval IS the
+ * whole side, so interval-local uniqueness stays exact. Subintervals recompute.
+ */
+function findUniquePinsAccess(
+  prev: LineCanonAccess,
+  curr: LineCanonAccess,
+  pStart: number,
+  pEnd: number,
+  cStart: number,
+  cEnd: number,
+  precomputed?: { prevCounts: Map<LineDigest, number>; currCounts: Map<LineDigest, number> },
+): AnchorPin[] {
+  const prevCounts = precomputed?.prevCounts ?? new Map<LineDigest, number>();
+  if (precomputed === undefined) {
+    for (let p = pStart; p <= pEnd; p++) {
+      const key = prev.canonAt(p - 1);
+      prevCounts.set(key, (prevCounts.get(key) ?? 0) + 1);
+    }
   }
-  const currCounts = new Map<LineDigest, number>();
+  const currCounts = precomputed?.currCounts ?? new Map<LineDigest, number>();
   const currPositions = new Map<LineDigest, number>();
   for (let c = cStart; c <= cEnd; c++) {
-    const key = currLines[c - 1]!.canonHash;
-    currCounts.set(key, (currCounts.get(key) ?? 0) + 1);
+    const key = curr.canonAt(c - 1);
+    if (precomputed === undefined) currCounts.set(key, (currCounts.get(key) ?? 0) + 1);
     currPositions.set(key, c);
   }
-
   const pins: AnchorPin[] = [];
   for (let p = pStart; p <= pEnd; p++) {
-    const key = prevLines[p - 1]!.canonHash;
+    const key = prev.canonAt(p - 1);
     if (prevCounts.get(key) !== 1 || currCounts.get(key) !== 1) continue;
     const currLine = currPositions.get(key);
     if (currLine === undefined) continue;
@@ -336,6 +393,24 @@ export function computeLCSPaths(
   cStart: number,
   cEnd: number,
 ): LcsAlignment {
+  return computeLCSPathsAccess(
+    accessOf(prevLines),
+    accessOf(currLines),
+    pStart,
+    pEnd,
+    cStart,
+    cEnd,
+  );
+}
+
+function computeLCSPathsAccess(
+  prev: LineCanonAccess,
+  curr: LineCanonAccess,
+  pStart: number,
+  pEnd: number,
+  cStart: number,
+  cEnd: number,
+): LcsAlignment {
   const pCount = pEnd - pStart + 1;
   const cCount = cEnd - cStart + 1;
   const stride = cCount + 1;
@@ -343,11 +418,11 @@ export function computeLCSPaths(
   const pairingCount = new Int32Array((pCount + 1) * stride);
 
   for (let i = pCount - 1; i >= 0; i--) {
-    const pKey = prevLines[pStart - 1 + i]!.canonHash;
+    const pKey = prev.canonAt(pStart - 1 + i);
     const row = i * stride;
     const nextRow = row + stride;
     for (let j = cCount - 1; j >= 0; j--) {
-      const cKey = currLines[cStart - 1 + j]!.canonHash;
+      const cKey = curr.canonAt(cStart - 1 + j);
       const diagonal = suffix[nextRow + j + 1]!;
       suffix[row + j] =
         pKey === cKey ? diagonal + 1 : Math.max(suffix[nextRow + j]!, suffix[row + j + 1]!);
@@ -374,8 +449,8 @@ export function computeLCSPaths(
       if (down === target) total += pairingCount[(i + 1) * stride + j]!;
       if (right === target) total += pairingCount[i * stride + (j + 1)]!;
       if (diagonal === target) total -= diagonalCount;
-      const pKey = prevLines[pStart - 1 + i]!.canonHash;
-      const cKey = currLines[cStart - 1 + j]!.canonHash;
+      const pKey = prev.canonAt(pStart - 1 + i);
+      const cKey = curr.canonAt(cStart - 1 + j);
       if (pKey === cKey && diagonal + 1 === target) total += diagonalCount;
       pairingCount[index] = total > MAXIMAL_PAIRING_CAP ? MAXIMAL_PAIRING_CAP : total;
     }
@@ -390,8 +465,8 @@ export function computeLCSPaths(
       const target = suffix[i * stride + j]!;
       if (target === 0) break;
       const diagonal = suffix[(i + 1) * stride + (j + 1)]!;
-      const pKey = prevLines[pStart - 1 + i]!.canonHash;
-      const cKey = currLines[cStart - 1 + j]!.canonHash;
+      const pKey = prev.canonAt(pStart - 1 + i);
+      const cKey = curr.canonAt(cStart - 1 + j);
       if (pKey === cKey && diagonal + 1 === target) {
         pairs.push([pStart + i, cStart + j]);
         i++;
@@ -440,17 +515,37 @@ export function pairSnapshots(
   currLines: readonly LineDescriptor[],
   options?: PairingOptions,
 ): Map<number, number> {
-  const pairing = new Map<number, number>();
-  let scanBudget = options?.scanBudget ?? pairingScanBudget(prevLines.length, currLines.length);
+  const pairing = pairSnapshotsAccess(accessOf(prevLines), accessOf(currLines), options);
+  assertMonotonicPairing(pairing);
+  return pairing;
+}
 
-  function alignRecursive(pStart: number, pEnd: number, cStart: number, cEnd: number): void {
+type CanonCounts = ReturnType<typeof canonCountsOf>;
+
+function pairSnapshotsAccess(
+  prev: LineCanonAccess,
+  curr: LineCanonAccess,
+  options?: PairingOptions,
+): Map<number, number> {
+  const pairing = new Map<number, number>();
+  // Ref: docs/.archive_adrs/0044-pairing-skips-forced-unchanged-boundary.md — full-side frequencies built once; trimmed/subinterval passes recompute interval-local counts.
+  const fullCounts: CanonCounts = canonCountsOf(prev, curr);
+  let scanBudget = options?.scanBudget ?? pairingScanBudget(prev.length, curr.length);
+
+  function alignRecursive(
+    pStart: number,
+    pEnd: number,
+    cStart: number,
+    cEnd: number,
+    reuseCounts?: CanonCounts,
+  ): void {
     if (pStart > pEnd || cStart > cEnd) return;
 
     const intervalLength = pEnd - pStart + 1 + (cEnd - cStart + 1);
     if (scanBudget < intervalLength) return;
     scanBudget -= intervalLength;
 
-    const candidatePins = findUniquePins(prevLines, currLines, pStart, pEnd, cStart, cEnd);
+    const candidatePins = findUniquePinsAccess(prev, curr, pStart, pEnd, cStart, cEnd, reuseCounts);
     if (candidatePins.length > 0) {
       const stablePins = findStablePinBackbone(candidatePins);
       if (stablePins.length > 0) {
@@ -473,7 +568,7 @@ export function pairSnapshots(
     if (pCount === cCount) {
       let identical = true;
       for (let i = 0; i < pCount; i++) {
-        if (prevLines[pStart - 1 + i]!.canonHash !== currLines[cStart - 1 + i]!.canonHash) {
+        if (prev.canonAt(pStart - 1 + i) !== curr.canonAt(cStart - 1 + i)) {
           identical = false;
           break;
         }
@@ -488,30 +583,29 @@ export function pairSnapshots(
       return;
     }
 
-    const lcs = computeLCSPaths(prevLines, currLines, pStart, pEnd, cStart, cEnd);
+    const lcs = computeLCSPathsAccess(prev, curr, pStart, pEnd, cStart, cEnd);
     if (lcs.isUnique) {
       for (const [prevLine, currLine] of lcs.pairs) pairing.set(prevLine, currLine);
     }
   }
 
   const boundaries =
-    options?.trim === false ? { prefix: 0, suffix: 0 } : forcedBoundaryRun(prevLines, currLines);
+    options?.trim === false ? { prefix: 0, suffix: 0 } : forcedBoundaryRun(prev, curr, fullCounts);
   if (boundaries.prefix === 0 && boundaries.suffix === 0) {
-    alignRecursive(1, prevLines.length, 1, currLines.length);
+    alignRecursive(1, prev.length, 1, curr.length, fullCounts);
   } else {
     // Ref: docs/.archive_adrs/0044-pairing-skips-forced-unchanged-boundary.md
-    const fullLength = prevLines.length + currLines.length;
+    const fullLength = prev.length + curr.length;
     if (scanBudget < fullLength) return pairing;
     scanBudget -= fullLength;
     for (let line = 1; line <= boundaries.prefix; line++) pairing.set(line, line);
-    const pEnd = prevLines.length - boundaries.suffix;
-    const cEnd = currLines.length - boundaries.suffix;
+    const pEnd = prev.length - boundaries.suffix;
+    const cEnd = curr.length - boundaries.suffix;
     alignRecursive(boundaries.prefix + 1, pEnd, boundaries.prefix + 1, cEnd);
     for (let offset = 1; offset <= boundaries.suffix; offset++) {
       pairing.set(pEnd + offset, cEnd + offset);
     }
   }
-  assertMonotonicPairing(pairing);
   return pairing;
 }
 
@@ -526,17 +620,28 @@ export function pairSnapshots(
  * `"    }"` from `"  }"`; an absent digest (a legacy row, or a caller with no raw evidence) is no
  * evidence, so the gap is skipped. Pairs are added in order, so monotonicity still holds.
  */
+function assertMonotonicEntries(sorted: readonly (readonly [number, number])[]): void {
+  let lastCurr = 0;
+  for (const [prev, curr] of sorted) {
+    if (curr <= lastCurr) {
+      throw new Error(`Pairing monotonicity violation: ${prev} -> ${curr} <= ${lastCurr}`);
+    }
+    lastCurr = curr;
+  }
+}
+
 function carryHomogeneousRuns(
-  prev: readonly LineageLine[],
-  curr: readonly LineageLine[],
+  prev: LineCanonAccess,
+  curr: LineCanonAccess,
   pairing: Map<number, number>,
+  sortedEntries: readonly (readonly [number, number])[],
 ): void {
   const bounds: AnchorPin[] = [{ prevLine: 0, currLine: 0 }];
-  for (const [prevLine, currLine] of [...pairing.entries()].sort((a, b) => a[0] - b[0])) {
-    bounds.push({ prevLine, currLine });
-  }
+  for (const [prevLine, currLine] of sortedEntries) bounds.push({ prevLine, currLine });
   bounds.push({ prevLine: prev.length + 1, currLine: curr.length + 1 });
 
+  let lastPrev = 0;
+  let lastCurr = 0;
   for (let i = 1; i < bounds.length; i++) {
     const lower = bounds[i - 1]!;
     const upper = bounds[i]!;
@@ -544,34 +649,52 @@ function carryHomogeneousRuns(
     const pEnd = upper.prevLine - 1;
     const cStart = lower.currLine + 1;
     const cEnd = upper.currLine - 1;
-    if (pStart > pEnd || cStart > cEnd) continue;
-
-    const first = curr[cStart - 1]!;
-    const runRaw = first.rawHash;
-    if (runRaw === undefined) continue;
-    let currentUniform = true;
-    for (let c = cStart + 1; c <= cEnd; c++) {
-      if (curr[c - 1]!.rawHash !== runRaw) {
-        currentUniform = false;
-        break;
+    if (pStart <= pEnd && cStart <= cEnd) {
+      const runRaw = curr.rawAt(cStart - 1);
+      if (runRaw !== undefined) {
+        const runCanon = curr.canonAt(cStart - 1);
+        let currentUniform = true;
+        for (let c = cStart + 1; c <= cEnd; c++) {
+          if (curr.rawAt(c - 1) !== runRaw) {
+            currentUniform = false;
+            break;
+          }
+        }
+        if (currentUniform) {
+          let carried = 0;
+          let priorUniform = true;
+          for (let p = pStart; p <= pEnd; p++) {
+            if (prev.canonAt(p - 1) !== runCanon || prev.rawAt(p - 1) !== runRaw) {
+              priorUniform = false;
+              break;
+            }
+            carried++;
+          }
+          if (priorUniform) {
+            const carry = Math.min(carried, cEnd - cStart + 1);
+            for (let j = 0; j < carry; j++) {
+              const carriedPrev = pStart + j;
+              const carriedCurr = cStart + j;
+              if (carriedPrev <= lastPrev || carriedCurr <= lastCurr) {
+                throw new Error(
+                  `Pairing monotonicity violation: ${carriedPrev} -> ${carriedCurr} <= ${lastCurr}`,
+                );
+              }
+              pairing.set(carriedPrev, carriedCurr);
+              lastPrev = carriedPrev;
+              lastCurr = carriedCurr;
+            }
+          }
+        }
       }
     }
-    if (!currentUniform) continue;
-
-    let carried = 0;
-    let priorUniform = true;
-    for (let p = pStart; p <= pEnd; p++) {
-      const row = prev[p - 1];
-      if (row === undefined || row.canonHash !== first.canonHash || row.rawHash !== runRaw) {
-        priorUniform = false;
-        break;
-      }
-      carried++;
+    if (upper.prevLine <= lastPrev || upper.currLine <= lastCurr) {
+      throw new Error(
+        `Pairing monotonicity violation: ${upper.prevLine} -> ${upper.currLine} <= ${lastCurr}`,
+      );
     }
-    if (!priorUniform) continue;
-
-    const carry = Math.min(carried, cEnd - cStart + 1);
-    for (let j = 0; j < carry; j++) pairing.set(pStart + j, cStart + j);
+    lastPrev = upper.prevLine;
+    lastCurr = upper.currLine;
   }
 }
 
@@ -580,14 +703,55 @@ function carryHomogeneousRuns(
  * ordinal carry for the gaps it leaves UNPAIRED. Both anchor assignment and `line_id` inheritance call
  * here, so a homogeneous shrink or growth resolves the same way whether or not an intervening read
  * re-minted identities.
+ *
+ * Single-sort contract (#454): the engine runs unchecked, entries sort ONCE here, and that
+ * one sorted pass feeds both the monotonicity assertion and the carry's gap bounds; the
+ * carry re-validates the merged order as it walks bounds in ascending order — no second
+ * or third sort. Identical pairings to the former assert→sort→assert sequence (pinned by
+ * the differential parity test in test/hashline/patience-pairing-parity-454.test.ts).
  */
 export function pairLineage(
   prev: readonly LineageLine[],
   curr: readonly LineageLine[],
   options?: PairingOptions,
 ): Map<number, number> {
-  const pairing = pairSnapshots(prev, curr, options);
-  carryHomogeneousRuns(prev, curr, pairing);
-  assertMonotonicPairing(pairing);
+  return pairLineageAccess(accessOf(prev), accessOf(curr), options);
+}
+
+/**
+ * `pairLineage` for a caller already holding parallel curr digest arrays (#454):
+ * prev rows are read structurally (legacy `rawHash: null` reads as absent) and curr
+ * lines are never materialized as descriptor objects.
+ */
+export function pairLineageCurrDigests(
+  prev: readonly LineageDigestRow[],
+  currCanon: Uint32Array,
+  currRaw: Uint32Array,
+  options?: PairingOptions,
+): Map<number, number> {
+  return pairLineageAccess(
+    {
+      length: prev.length,
+      canonAt: (index) => prev[index]!.canonHash,
+      rawAt: (index) => prev[index]!.rawHash ?? undefined,
+    },
+    {
+      length: currCanon.length,
+      canonAt: (index) => currCanon[index]!,
+      rawAt: (index) => currRaw[index]!,
+    },
+    options,
+  );
+}
+
+function pairLineageAccess(
+  prev: LineCanonAccess,
+  curr: LineCanonAccess,
+  options?: PairingOptions,
+): Map<number, number> {
+  const pairing = pairSnapshotsAccess(prev, curr, options);
+  const sortedEntries = [...pairing.entries()].sort((a, b) => a[0] - b[0]);
+  assertMonotonicEntries(sortedEntries);
+  carryHomogeneousRuns(prev, curr, pairing, sortedEntries);
   return pairing;
 }
