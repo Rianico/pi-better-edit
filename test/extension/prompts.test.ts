@@ -129,12 +129,12 @@ describe("prompt guidelines", () => {
     expect(guidelines.length).toBeGreaterThan(0);
   });
 
-  it("read-guidelines.md is pruned to zero redundant prose", () => {
+  it("read-guidelines.md loads the lean 2-bullet guidelines without template variables", () => {
     const content = readFileSync(
       new URL("../../prompts/read-guidelines.md", import.meta.url),
       "utf-8",
     );
-    expect(content.trim()).toBe("");
+    expect(content.trim()).not.toBe("");
     expect(content).not.toContain("{{");
   });
 
@@ -148,12 +148,15 @@ describe("prompt guidelines", () => {
 });
 
 describe("read tool guidelines", () => {
-  it("keeps read tool guidelines pruned", () => {
+  it("registers the lean 2-bullet read tool guidelines", () => {
     const { pi, getTool } = makeFakePiRegistry();
     regRead(pi);
     const tool = getTool("read");
     const guidelines = tool.promptGuidelines as string[];
-    expect(guidelines).toEqual([]);
+    expect(guidelines).toEqual([
+      'read: use `mode: "verbatim"` for read-only files you will not edit (docs, config, `README`, `SKILL.md`).',
+      'read: on code files over ~200 lines, start with `mode: "outline"`. Edit a declaration line directly from its anchor; otherwise fetch only the target body via `{ offset, limit }` (always pass an explicit `limit`: one span under 150 lines, or a 60-line window inside larger functions).',
+    ]);
   });
 });
 

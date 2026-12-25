@@ -1,0 +1,2 @@
+- read: use `mode: "verbatim"` for read-only files you will not edit (docs, config, `README`, `SKILL.md`).
+- read: on code files over ~200 lines, start with `mode: "outline"`. Edit a declaration line directly from its anchor; otherwise fetch only the target body via `{ offset, limit }` (always pass an explicit `limit`: one span under 150 lines, or a 60-line window inside larger functions).

@@ -127,3 +127,17 @@ describe("read admission — a non-array windows names the contract (#272)", () 
     );
   });
 });
+
+describe("read admission — DEFAULT_WINDOW_LIMIT and around_anchor diagnostics", () => {
+  it("defaults omitted limit on an offset window to 100", () => {
+    expect(admitReadRequest({ file: "a.ts", windows: [{ offset: 1 }] }).windows).toEqual([
+      { kind: "offset", offset: 1, limit: 100 },
+    ]);
+  });
+
+  it("names the 4-char anchor contract when around_anchor receives a symbol name", () => {
+    expect(() =>
+      admitReadRequest({ file: "a.ts", windows: [{ around_anchor: "myFunc" }] }),
+    ).toThrow(/4-character anchor from HASH│content \(e\.g\. "a1b2"\), not a symbol name\./);
+  });
+});

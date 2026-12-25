@@ -11,9 +11,12 @@ describe("read prompts serve mode: verbatim", () => {
     expect(description).not.toContain("shares the 238,328-line");
   });
 
-  it("keeps read-guidelines.md pruned to zero redundant prose", () => {
+  it("loads the lean 2-bullet read-guidelines.md", () => {
     const guidelines = loadGuide("../prompts/read-guidelines.md");
-    expect(guidelines).toEqual([]);
+    expect(guidelines).toEqual([
+      'read: use `mode: "verbatim"` for read-only files you will not edit (docs, config, `README`, `SKILL.md`).',
+      'read: on code files over ~200 lines, start with `mode: "outline"`. Edit a declaration line directly from its anchor; otherwise fetch only the target body via `{ offset, limit }` (always pass an explicit `limit`: one span under 150 lines, or a 60-line window inside larger functions).',
+    ]);
   });
 
   it("loads the lean snippet with HASH│content and mode", () => {

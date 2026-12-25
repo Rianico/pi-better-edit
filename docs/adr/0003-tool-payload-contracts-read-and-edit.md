@@ -30,7 +30,7 @@ We will standardize on two primary tool schemas — `read` and `edit` — plus `
    ```
    Windows can also be specified as anchor-centered slices: `[{ "around_anchor": "aB3d", "radius": 5 }]`.
    - `file`: The target file path hoisted to the payload root.
-   - `windows`: Optional array of window objects. Each window specifies either `{ offset, limit? }` (1-indexed lines; `limit` defaults to 50) or `{ around_anchor, radius? }` (`around_anchor` is a 4-character served anchor; optional `radius` defaults to 10). Accepted up to `MAX_READ_WINDOWS = 16` in `served` and `verbatim` modes, enforced at admission rather than by a schema `maxItems`.
+   - `windows`: Optional array of window objects. Each window specifies either `{ offset, limit? }` (1-indexed lines; `limit` defaults to 100) or `{ around_anchor, radius? }` (`around_anchor` is a 4-character served anchor; optional `radius` defaults to 10). Accepted up to `MAX_READ_WINDOWS = 16` in `served` and `verbatim` modes, enforced at admission rather than by a schema `maxItems`.
    - `mode`: Defaults to `"served"`, which assigns 4-character hashes, outputs `HASH│content` rows, and records session leases. `"outline"` serves only symbol declaration lines as leased point anchors for orientation and ignores caller windows. `"verbatim"` performs raw reference reads without anchoring, bypassing the 200,000-line admission ceiling.
 
 2. **The `edit` Tool Contract**:

@@ -129,13 +129,13 @@ const readAnchorWindowSchema = Type.Object(
     around_anchor: Type.String({
       minLength: HASH_LEN,
       maxLength: HASH_LEN,
-      description: `A ${HASH_LEN}-character anchor this session served: the window centres on its line.`,
+      description: `A ${HASH_LEN}-character anchor this session served (e.g. "a1b2", not a symbol name): the window centres on its line.`,
     }),
     radius: Type.Optional(
       Type.Integer({
         minimum: 1,
         default: DEFAULT_ANCHOR_RADIUS,
-        description: `Lines before and after the anchor (default ${DEFAULT_ANCHOR_RADIUS}).`,
+        description: `Lines before and after the anchor (positive integer >= 1, default ${DEFAULT_ANCHOR_RADIUS}).`,
       }),
     ),
   },
