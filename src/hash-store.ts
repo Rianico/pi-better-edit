@@ -527,6 +527,11 @@ function snapshotChunkBytesCounterReady(db: DatabaseSync): boolean {
         return false;
       }
     }
+    // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — out-of-band INSERT OR REPLACE on lineage_chunks fires INSERT but not DELETE triggers (recursive_triggers OFF), silently over-counting bytes. Reconcile against SUM(length(data)) at readiness: drift makes the counter not-ready so the repair below re-prices it (#456 round-3).
+    const actual = db
+      .prepare("SELECT COALESCE(SUM(length(data)), 0) AS n FROM lineage_chunks")
+      .get() as { n?: unknown } | undefined;
+    if (typeof actual?.n !== "number" || actual.n !== row.bytes) return false;
     return true;
   } catch {
     return false;
@@ -548,21 +553,34 @@ function ensureSnapshotChunkBytesCounter(db: DatabaseSync): void {
     }
     for (const drop of SNAPSHOT_CHUNK_BYTES_TRIGGER_DROPS) db.exec(drop);
     for (const trigger of SNAPSHOT_CHUNK_BYTES_TRIGGERS) db.exec(trigger.sql);
-    const existingGeneration = (
-      db.prepare("SELECT generation FROM snapshot_chunk_bytes WHERE id = 1").get() as
-        | { generation?: unknown }
-        | undefined
-    )?.generation;
+    const existing = db
+      .prepare("SELECT bytes, generation FROM snapshot_chunk_bytes WHERE id = 1")
+      .get() as { bytes?: unknown; generation?: unknown } | undefined;
+    const existingGeneration = existing?.generation;
     const preservedGeneration =
       typeof existingGeneration === "number" &&
       Number.isSafeInteger(existingGeneration) &&
       existingGeneration >= 0
         ? existingGeneration
         : 0;
+    // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — when the repair actually re-prices drifted bytes (out-of-band REPLACE), bump the generation so every process-local cache keyed on it misses (#456 round-3).
+    const actualBytes = (
+      db.prepare("SELECT COALESCE(SUM(length(data)), 0) AS n FROM lineage_chunks").get() as
+        | {
+            n?: unknown;
+          }
+        | undefined
+    )?.n;
+    const repairedGeneration =
+      typeof existing?.bytes === "number" &&
+      typeof actualBytes === "number" &&
+      existing.bytes !== actualBytes
+        ? preservedGeneration + 1
+        : preservedGeneration;
     db.prepare(
       "INSERT OR REPLACE INTO snapshot_chunk_bytes (id, bytes, generation) " +
         "SELECT 1, COALESCE(SUM(length(data)), 0), ? FROM lineage_chunks",
-    ).run(preservedGeneration);
+    ).run(repairedGeneration);
     if (!inTransaction) db.exec("COMMIT");
   } catch (error) {
     if (!inTransaction) {

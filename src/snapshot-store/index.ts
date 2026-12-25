@@ -24,6 +24,7 @@ import {
   resolveSnapshotLineageBytes,
   resolveSnapshotLineageRangeBytes,
   persistLineageChunks,
+  clearValidatedLineageChunkCache,
   chunkHashKeysOfManifest,
   SNAPSHOT_LINEAGE_BYTES_PER_LINE,
   snapshotLineageAnchorWords,
@@ -1094,6 +1095,8 @@ export async function adoptStatSnapshotFor(
       }
       if (!rangesValid) {
         store.db.exec("ROLLBACK");
+        // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — range fetches above stamped the validated-chunk cache inside this transaction; rollback restores the generation, so drop the cache before any ABA return to a stamped value (#456 round-3 fix B).
+        clearValidatedLineageChunkCache(store.db);
         return false;
       }
       const now = Date.now();
@@ -1131,6 +1134,7 @@ export async function adoptStatSnapshotFor(
     } catch (error) {
       try {
         store.db.exec("ROLLBACK");
+        clearValidatedLineageChunkCache(store.db);
       } catch (rollbackError: unknown) {
         console.error("[snapshot-store] failed to rollback stat adoption:", rollbackError);
       }
@@ -1669,6 +1673,7 @@ function materializeSnapshot(
         const committed = materializeSnapshotInTxn(store, descriptor, plan);
         if (committed === undefined) {
           store.db.exec("ROLLBACK");
+          clearValidatedLineageChunkCache(store.db);
           return undefined;
         }
         store.db.exec("COMMIT");
@@ -1676,6 +1681,7 @@ function materializeSnapshot(
       } catch (error) {
         try {
           store.db.exec("ROLLBACK");
+          clearValidatedLineageChunkCache(store.db);
         } catch (rollbackError: unknown) {
           reportDiagnostic(
             "snapshot-store",
@@ -1743,6 +1749,7 @@ function materializeBatch(
           const outcome = materializeSnapshotInTxn(store, descriptor, plan);
           if (outcome === undefined) {
             store.db.exec("ROLLBACK");
+            clearValidatedLineageChunkCache(store.db);
             return undefined;
           }
           committed.push(outcome);
@@ -1752,6 +1759,7 @@ function materializeBatch(
       } catch (error) {
         try {
           store.db.exec("ROLLBACK");
+          clearValidatedLineageChunkCache(store.db);
         } catch (rollbackError: unknown) {
           reportDiagnostic(
             "snapshot-store",

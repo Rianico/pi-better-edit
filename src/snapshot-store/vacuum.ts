@@ -11,6 +11,7 @@ import {
   parseChunkManifest,
   deleteUnreferencedLineageChunks,
   findUnreferencedLineageChunkHashes,
+  clearValidatedLineageChunkCache,
 } from "../snapshot-lineage.js";
 import { getCached, withBusyRetry } from "../store-kernel/index.js";
 import { SERVED_TTL_MS } from "../constants.js";
@@ -577,6 +578,7 @@ function deleteVacuumSnapshots(
     } catch (error) {
       try {
         db.exec("ROLLBACK");
+        clearValidatedLineageChunkCache(db);
       } catch (rollbackError: unknown) {
         reportDiagnostic(
           "snapshot-store",

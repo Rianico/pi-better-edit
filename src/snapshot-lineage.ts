@@ -1090,17 +1090,63 @@ interface ValidatedLineageChunkEntry {
 interface ValidatedLineageChunkCache {
   byHash: Map<string, ValidatedLineageChunkEntry>;
   totalBytes: number;
+  /** Highest chunk generation observed via `chunkGeneration()`; a later lower read proves a rollback (or counter rewrite) moved the generation backwards, so every stamp — and the assembled cache — is dropped before reuse (#456 round-3 ABA guard). */
+  highestGenerationSeen: number | null;
 }
-
 const validatedLineageChunkCaches = new WeakMap<DatabaseSync, ValidatedLineageChunkCache>();
 
 function validatedLineageChunkCacheOf(db: DatabaseSync): ValidatedLineageChunkCache {
   let cache = validatedLineageChunkCaches.get(db);
   if (cache === undefined) {
-    cache = { byHash: new Map(), totalBytes: 0 };
+    cache = { byHash: new Map(), totalBytes: 0, highestGenerationSeen: null };
     validatedLineageChunkCaches.set(db, cache);
   }
   return cache;
+}
+
+/** Drop every generation stamp (bytes stay usable for memcmp validation) and the assembled-lineage cache: after a rollback the generation can return to a previously stamped value (ABA) while chunk rows are restored to their pre-transaction bytes, so no stamp from before the rollback may be trusted (#456 round-3). */
+function clearValidatedLineageChunkStamps(db: DatabaseSync): void {
+  const cache = validatedLineageChunkCacheOf(db);
+  for (const entry of cache.byHash.values()) entry.generation = null;
+  const assembled = assembledLineageCaches.get(db);
+  if (assembled !== undefined) {
+    assembled.byKey.clear();
+    assembled.totalBytes = 0;
+  }
+}
+
+/**
+ * Clear the whole validated-chunk cache (bytes and stamps) plus the assembled-lineage cache.
+ * Called on rollback paths: stamps taken inside a rolled-back transaction must never survive it,
+ * because rollback also decrements the chunk generation back to (or through) the stamped value.
+ */
+export function clearValidatedLineageChunkCache(db: DatabaseSync): void {
+  const cache = validatedLineageChunkCacheOf(db);
+  cache.byHash.clear();
+  cache.totalBytes = 0;
+  clearValidatedLineageChunkStamps(db);
+}
+
+/** Test seam (#456): seed the validated-chunk cache directly so tests can stage the post-race cache state (different bytes under a current-generation stamp) that a real dual-XXH32 collision would produce. */
+export function seedValidatedLineageChunkForTests(
+  db: DatabaseSync,
+  hashHex: string,
+  data: Uint8Array,
+  generation: number | null,
+): void {
+  rememberValidatedLineageChunk(db, hashHex, data, generation);
+}
+
+/** Observe a chunk-generation read: a decrease versus the highest seen drops all stamps/assembled entries before any reuse (#456 round-3 ABA guard). */
+function observeChunkGeneration(db: DatabaseSync, generation: number | null): void {
+  if (generation === null) return;
+  const cache = validatedLineageChunkCacheOf(db);
+  if (cache.highestGenerationSeen !== null && generation < cache.highestGenerationSeen) {
+    clearValidatedLineageChunkStamps(db);
+  }
+  if (cache.highestGenerationSeen === null || generation > cache.highestGenerationSeen) {
+    cache.highestGenerationSeen = generation;
+  }
 }
 
 function rememberValidatedLineageChunk(
@@ -1112,8 +1158,8 @@ function rememberValidatedLineageChunk(
   const cache = validatedLineageChunkCacheOf(db);
   const existing = cache.byHash.get(hashHex);
   if (existing !== undefined && lineageChunkBytesEqual(existing.data, data)) {
-    // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — no-op re-remember: byte-equal bytes are already cached, so skip the copy (refresh only the generation stamp when supplied).
-    if (generation !== null) existing.generation = generation;
+    // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — no-op re-remember: byte-equal bytes are already cached, so skip the copy. The supplied stamp replaces the old one unconditionally: `null` (unknown generation, or a row this transaction inserted/healed whose rows a rollback would un-insert) clears trust for skip-fetch. Round-3: previously a null stamp silently kept the old stamp.
+    existing.generation = generation;
     return;
   }
   if (existing !== undefined) {
@@ -1133,6 +1179,11 @@ function rememberValidatedLineageChunk(
 /** Generation stamp of a validated-chunk cache entry, or `null` on miss/unstamped. */
 function validatedLineageChunkGeneration(db: DatabaseSync, hashHex: string): number | null {
   return validatedLineageChunkCacheOf(db).byHash.get(hashHex)?.generation ?? null;
+}
+
+/** Cached validated bytes for a hash, or `null` on miss. Skip-fetch byte-compares these against the new chunk (#456 round-3 P1). */
+function validatedLineageChunkData(db: DatabaseSync, hashHex: string): Uint8Array | null {
+  return validatedLineageChunkCacheOf(db).byHash.get(hashHex)?.data ?? null;
 }
 
 /** Re-stamp entries validated during a persist with the generation observed at its end (own inserts bump the counter; stamping at the end keeps this persist's entries generation-current after COMMIT, while any later external mutation misses). */
@@ -1266,8 +1317,8 @@ interface LineageChunkStmts {
   getChunk: (hash: Uint8Array) => { data: Uint8Array } | undefined;
   /** Batch-fetch chunks by hash in one IN query, keyed by chunk-hash hex. */
   getChunks: (hashes: readonly Uint8Array[]) => Map<string, Uint8Array>;
-  /** Batch-fetch `length(data)` per chunk hash in IN queries, keyed by chunk-hash hex (existence/length proof without fetching bytes). */
-  getChunkLengths: (hashes: readonly Uint8Array[]) => Map<string, number>;
+  /** Batch-fetch existence of chunk hashes in IN queries (PK-only SELECT, no blob loads), keyed by chunk-hash hex (#456 round-3: the expected length is implied by predecessor-manifest span + skip-fetch cache byte-compare, so `length(data)` need not be read). */
+  getChunkHashes: (hashes: readonly Uint8Array[]) => Set<string>;
   /** Trigger-maintained chunk generation (#456 bench follow-up), or `null` when unavailable. */
   chunkGeneration: () => number | null;
   insertChunk: (hash: Uint8Array, data: Uint8Array) => void;
@@ -1285,16 +1336,16 @@ function lineageChunkStmts(db: DatabaseSync): LineageChunkStmts {
     // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — heal replacement is explicit DELETE + INSERT, never INSERT OR REPLACE: REPLACE's implicit delete does not fire DELETE triggers (recursive_triggers OFF), so the trigger-maintained byte counter would keep the old length plus the new one. DELETE subtracts and bumps generation; the INSERT re-adds.
     const deleteStmt = db.prepare(`DELETE FROM lineage_chunks WHERE chunk_hash = ?`);
     const getManyStmts = new Map<number, ReturnType<DatabaseSync["prepare"]>>();
-    const getLengthStmts = new Map<number, ReturnType<DatabaseSync["prepare"]>>();
-    const getLengthStmtFor = (count: number): ReturnType<DatabaseSync["prepare"]> => {
-      let stmt = getLengthStmts.get(count);
+    const getHashStmts = new Map<number, ReturnType<DatabaseSync["prepare"]>>();
+    const getHashStmtFor = (count: number): ReturnType<DatabaseSync["prepare"]> => {
+      let stmt = getHashStmts.get(count);
       if (stmt === undefined) {
         const placeholders = Array.from({ length: count }, () => "?").join(", ");
         // pi-lens-ignore: sql-injection -- placeholders are generated '?' tokens only; every hash value is bound as a parameter
         stmt = db.prepare(
-          `SELECT chunk_hash, length(data) AS n FROM lineage_chunks WHERE chunk_hash IN (${placeholders})`,
+          `SELECT chunk_hash FROM lineage_chunks WHERE chunk_hash IN (${placeholders})`,
         );
-        getLengthStmts.set(count, stmt);
+        getHashStmts.set(count, stmt);
       }
       return stmt;
     };
@@ -1333,33 +1384,34 @@ function lineageChunkStmts(db: DatabaseSync): LineageChunkStmts {
         }
         return byHex;
       },
-      getChunkLengths: (hashes) => {
+      getChunkHashes: (hashes) => {
         const unique = new Map<string, Uint8Array>();
         for (const hash of hashes) unique.set(chunkHashHex(hash), hash);
-        const byHex = new Map<string, number>();
-        if (unique.size === 0) return byHex;
+        const hexes = new Set<string>();
+        if (unique.size === 0) return hexes;
         const uniqueValues = [...unique.values()];
         for (let batchStart = 0; batchStart < uniqueValues.length; batchStart += 256) {
           const batch = uniqueValues.slice(batchStart, batchStart + 256);
-          // SAFETY: the SELECT names exactly `chunk_hash, n`; node:sqlite rows are untyped.
-          const rows = getLengthStmtFor(batch.length).all(...batch) as {
+          // SAFETY: the SELECT names exactly `chunk_hash`; node:sqlite rows are untyped.
+          const rows = getHashStmtFor(batch.length).all(...batch) as {
             chunk_hash: Uint8Array;
-            n: number;
           }[];
-          for (const row of rows) byHex.set(chunkHashHex(asBytes(row.chunk_hash)), row.n);
+          for (const row of rows) hexes.add(chunkHashHex(asBytes(row.chunk_hash)));
         }
-        return byHex;
+        return hexes;
       },
       chunkGeneration: () => {
         try {
           generationStmt ??= db.prepare(`SELECT generation FROM snapshot_chunk_bytes WHERE id = 1`);
           const row = generationStmt.get() as { generation?: unknown } | undefined;
           const generation = row?.generation;
-          return typeof generation === "number" &&
-            Number.isSafeInteger(generation) &&
-            generation >= 0
-            ? generation
-            : null;
+          const value =
+            typeof generation === "number" && Number.isSafeInteger(generation) && generation >= 0
+              ? generation
+              : null;
+          // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — every generation read observes the ABA guard, so a rollback-decremented generation drops stamps before reuse (#456 round-3).
+          observeChunkGeneration(db, value);
+          return value;
         } catch {
           generationStmt = undefined;
           return null;
@@ -1389,14 +1441,19 @@ function validatedLineageChunk(
   data: Uint8Array,
   expectedHash: Uint8Array,
   linesInChunk: number,
+  generationAtFetch: number | null,
 ): Uint8Array | null {
   if (data.byteLength !== linesInChunk * SNAPSHOT_LINEAGE_BYTES_PER_LINE) return null;
   const hashHex = chunkHashHex(expectedHash);
   const cached = validatedLineageChunkCacheOf(db).byHash.get(hashHex);
-  if (cached !== undefined && lineageChunkBytesEqual(cached.data, data)) return data;
+  if (cached !== undefined && lineageChunkBytesEqual(cached.data, data)) {
+    // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — fetched bytes memcmp-equal the validated copy, so the row held those bytes at fetch time; refresh the stamp to the pre-fetch generation (#456 round-3 fix A: stamped after fetch, a concurrent tamper between fetch and stamp read would stamp corrupt bytes with the post-tamper generation).
+    cached.generation = generationAtFetch;
+    return data;
+  }
   if (!lineageBytesEqual(lineageChunkHash(data), expectedHash)) return null;
   if (validateSnapshotLineageBlob(data, linesInChunk) === null) return null;
-  rememberValidatedLineageChunk(db, hashHex, data, lineageChunkStmts(db).chunkGeneration());
+  rememberValidatedLineageChunk(db, hashHex, data, generationAtFetch);
   return data;
 }
 
@@ -1412,6 +1469,8 @@ function fetchValidatedLineageChunks(
 ): Uint8Array[] | null {
   // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — SQL failures (missing table, var-limit, IO) fail closed to null here so resolve/assemble callers heal by content hash instead of throwing out of a read.
   let byHex: Map<string, Uint8Array>;
+  // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — capture the generation BEFORE the fetch (#456 round-3 fix A): it is a safe lower bound — a writer committing during the fetch moves the generation past the stamp, so skip-fetch later misses and fails closed, never trusting pre-tamper bytes stamped post-tamper.
+  const generationAtFetch = lineageChunkStmts(db).chunkGeneration();
   try {
     byHex = lineageChunkStmts(db).getChunks(hashes);
   } catch {
@@ -1426,6 +1485,7 @@ function fetchValidatedLineageChunks(
       data,
       hashes[index]!,
       chunkLinesAt(lineCount, firstChunkIndex + index),
+      generationAtFetch,
     );
     if (chunk === null) return null;
     chunks.push(chunk);
@@ -1593,13 +1653,53 @@ export interface PersistLineagePredecessor {
 }
 
 /**
- * Persist one packed lineage as content-addressed chunks and return its manifest, on the caller's transaction.
+/**
+ * Persist one packed lineage as content-addressed chunks and return its manifest.
  *
- * Predecessor reuse (unchanged chunks): a chunk whose freshly computed content hash equals the predecessor manifest hash at the same position reuses that hash. The stored row is NOT fetched when ALL of the following hold: one batched `length(data)` fetch proves the row exists at the expected length, and the generation-keyed validated-chunk cache holds the hash stamped with the CURRENT chunk generation. Soundness invariant: any chunk INSERT/UPDATE/DELETE bumps the generation (triggers), so a current-generation stamp proves no writer touched any chunk row since this process validated those exact stored bytes (hash + anchors); a corrupt predecessor chunk therefore misses (generation moved, or the cache was cold) and falls into the byte-compare path below, never a silent reuse. Legacy (non-chunked) predecessors parse to no manifest and simply take the dirty path.
- *
- * Every other chunk (dirty, new, cache miss, length/existence mismatch, or unavailable generation): byte-compare against the stored row — missing rows insert, corrupt rows (stored bytes whose own hash is not the key) heal via DELETE+INSERT, and self-consistent-but-different rows are a true hash collision that fails the transaction closed. Runs on the caller's transaction.
+ * Transaction ownership (#456 round-3 fix B): when the caller is not already in a transaction,
+ * this owns `BEGIN IMMEDIATE` … `COMMIT` (and clears the validated-chunk cache on rollback), so the
+ * generation read, existence probe and writes are one atomic unit with no TOCTOU window. Callers
+ * inside their own transaction (materialization) join it and own its rollback.
  */
 export function persistLineageChunks(
+  db: DatabaseSync,
+  packed: Uint8Array,
+  predecessor?: PersistLineagePredecessor,
+  options?: { anchorsValidated?: boolean },
+): Uint8Array {
+  const ownedTransaction = !isTransaction(db);
+  if (ownedTransaction) db.exec("BEGIN IMMEDIATE");
+  try {
+    const manifest = persistLineageChunksInTxn(db, packed, predecessor, options);
+    if (ownedTransaction) db.exec("COMMIT");
+    return manifest;
+  } catch (error) {
+    if (ownedTransaction) {
+      try {
+        db.exec("ROLLBACK");
+      } catch (rollbackError: unknown) {
+        reportDiagnostic(
+          "snapshot-lineage",
+          "[snapshot-lineage] failed to rollback lineage chunk persist:",
+          rollbackError,
+        );
+      }
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — stamps taken inside the rolled-back transaction must not survive it: rollback decrements the generation, and a later ABA return to the stamped value would trust restored rows (#456 round-3 fix B).
+      clearValidatedLineageChunkCache(db);
+    }
+    throw error;
+  }
+}
+
+/**
+ * Predecessor reuse: stored row NOT fetched only when a PK probe proves existence, the cache stamp
+ * equals the start generation, AND cached bytes byte-equal the new chunk (#456 round-3 P1).
+ * Stamp discipline (fix B): verified-present/skipped rows re-stamp at end-of-persist; rows this
+ * transaction inserted/healed keep a `null` stamp (a rollback un-inserts them and restores the
+ * generation). Every other chunk byte-compares: missing inserts, corrupt (own hash != key) heals
+ * via DELETE+INSERT, self-consistent-but-different is a true collision and throws.
+ */
+function persistLineageChunksInTxn(
   db: DatabaseSync,
   packed: Uint8Array,
   predecessor?: PersistLineagePredecessor,
@@ -1623,15 +1723,36 @@ export function persistLineageChunks(
     predecessor !== undefined
       ? parseChunkManifest(predecessor.manifest, predecessor.lineCount)
       : null;
-  const { getChunk, getChunks, getChunkLengths, insertChunk, replaceChunk, chunkGeneration } =
+  const { getChunk, getChunks, getChunkHashes, insertChunk, replaceChunk, chunkGeneration } =
     lineageChunkStmts(db);
-  const generationAtStart = chunkGeneration();
-  // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — hash every chunk once up front: the hash decides predecessor-position equality, the manifest, and the bulk fetches below.
+  let generationAtStart = chunkGeneration();
+  const chunkByteLength = (index: number): number =>
+    Math.min(
+      packed.byteLength - index * SNAPSHOT_LINEAGE_CHUNK_BYTES,
+      SNAPSHOT_LINEAGE_CHUNK_BYTES,
+    );
+  const chunkBytesAt = (index: number): Uint8Array =>
+    packed.subarray(
+      index * SNAPSHOT_LINEAGE_CHUNK_BYTES,
+      index * SNAPSHOT_LINEAGE_CHUNK_BYTES + chunkByteLength(index),
+    );
+  // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — hash every chunk once up front: the hash decides predecessor-position equality, the manifest, and the bulk fetches below. Round-3 trim: when the cache holds validated bytes under the predecessor hash at this index and they byte-equal the new chunk, reuse the predecessor hash WITHOUT hashing (equal bytes => equal hash); cold cache falls back to hashing. The materialize caller has no edited-line-range dirty set to thread (deriving one needs predecessor bytes), so this cache shortcut plus hash-all fallback is the trim.
   const hashes: Uint8Array[] = [];
   const hashHexes: string[] = [];
   for (let index = 0; index < chunkCount; index++) {
-    const offset = index * SNAPSHOT_LINEAGE_CHUNK_BYTES;
-    const hash = lineageChunkHash(packed.subarray(offset, offset + SNAPSHOT_LINEAGE_CHUNK_BYTES));
+    const predecessorHash = predecessorHashes?.[index];
+    let hash: Uint8Array | undefined;
+    if (predecessorHash !== undefined) {
+      const cached = validatedLineageChunkData(db, chunkHashHex(predecessorHash));
+      if (
+        cached !== null &&
+        cached.byteLength === chunkByteLength(index) &&
+        lineageChunkBytesEqual(cached, chunkBytesAt(index))
+      ) {
+        hash = predecessorHash;
+      }
+    }
+    hash ??= lineageChunkHash(chunkBytesAt(index));
     hashes.push(hash);
     hashHexes.push(chunkHashHex(hash));
     manifest.set(hash, index * SNAPSHOT_LINEAGE_CHUNK_HASH_BYTES);
@@ -1642,26 +1763,29 @@ export function persistLineageChunks(
     index < predecessorHashes.length &&
     chunkHashHex(predecessorHashes[index]!) === hashHexes[index] &&
     chunkLinesAt(predecessor.lineCount, index) * SNAPSHOT_LINEAGE_BYTES_PER_LINE ===
-      Math.min(
-        packed.byteLength - index * SNAPSHOT_LINEAGE_CHUNK_BYTES,
-        SNAPSHOT_LINEAGE_CHUNK_BYTES,
-      );
-  // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — one batched existence/length fetch for every chunk, reused for the predecessor diff and dirty-chunk storage verification; `null` = listing unavailable (no skip-fetch, no assumed-absent rows).
-  let storedLengths: Map<string, number> | null;
+      chunkByteLength(index);
+  // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — one batched PK-only existence probe for every chunk, reused for the predecessor diff and dirty-chunk storage verification; `null` = probe unavailable (no skip-fetch, no assumed-absent rows). Round-3: a generation re-read right after the probe catches a writer that committed between generationAtStart and the probe — mismatch disables skip-fetch and the assumed-absent shortcut (byte-fetch path).
+  let storedHashes: Set<string> | null;
   try {
-    storedLengths = getChunkLengths(hashes);
+    storedHashes = getChunkHashes(hashes);
   } catch {
-    storedLengths = null;
+    storedHashes = null;
   }
-  const chunkByteLength = (index: number): number =>
-    Math.min(
-      packed.byteLength - index * SNAPSHOT_LINEAGE_CHUNK_BYTES,
-      SNAPSHOT_LINEAGE_CHUNK_BYTES,
+  if (chunkGeneration() !== generationAtStart) {
+    generationAtStart = null;
+    storedHashes = null;
+  }
+  const skipFetch = (index: number): boolean => {
+    if (generationAtStart === null || storedHashes?.has(hashHexes[index]!) !== true) return false;
+    if (validatedLineageChunkGeneration(db, hashHexes[index]!) !== generationAtStart) return false;
+    // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — #456 round-3 P1: also require the cached validated bytes to byte-equal the new chunk (cached length implied). Equal hash + equal stored length is NOT enough: a colliding different-by-bytes chunk would silently alias. Mismatch falls through to ensureStored (genuine collision throws, corrupt heals).
+    const cached = validatedLineageChunkData(db, hashHexes[index]!);
+    return (
+      cached !== null &&
+      cached.byteLength === chunkByteLength(index) &&
+      lineageChunkBytesEqual(cached, chunkBytesAt(index))
     );
-  const skipFetch = (index: number): boolean =>
-    generationAtStart !== null &&
-    storedLengths?.get(hashHexes[index]!) === chunkByteLength(index) &&
-    validatedLineageChunkGeneration(db, hashHexes[index]!) === generationAtStart;
+  };
   // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — cache-miss unchanged chunks take one batched byte fetch (compared + healed below), never per-chunk SELECTs.
   const cacheMissHashes: Uint8Array[] = [];
   for (let index = 0; index < chunkCount; index++) {
@@ -1674,14 +1798,20 @@ export function persistLineageChunks(
     } catch {
       bulkStored = null;
     }
+    // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — generation re-check after the bulk fetch (#456 round-3 fix B): a writer that committed mid-fetch makes the bulk bytes stale; drop them and let ensureStored fetch per-chunk inside the transaction instead.
+    if (chunkGeneration() !== generationAtStart) {
+      generationAtStart = null;
+      storedHashes = null;
+      bulkStored = null;
+    }
   }
-  // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — corrupt-vs-collision rule: stored bytes whose OWN recomputed hash differs from the key row are corrupt (replace so heal completes); stored bytes self-consistent yet different from the new bytes are a true collision and fail the transaction closed. `stored === undefined` means "not fetched" (fetch now); `null` means known-absent from a successful bulk fetch.
-  const ensureStored = (index: number, stored: Uint8Array | null | undefined): void => {
+  // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — corrupt-vs-collision rule: stored bytes whose OWN recomputed hash differs from the key row are corrupt (replace so heal completes); stored bytes self-consistent yet different from the new bytes are a true collision and fail the transaction closed. `stored === undefined` means "not fetched" (fetch now); `null` means known-absent from a successful bulk fetch. Returns how the row was satisfied, for cache-stamp discipline.
+  const ensureStored = (
+    index: number,
+    stored: Uint8Array | null | undefined,
+  ): "present" | "inserted" | "healed" => {
     const hash = hashes[index]!;
-    const data = packed.subarray(
-      index * SNAPSHOT_LINEAGE_CHUNK_BYTES,
-      index * SNAPSHOT_LINEAGE_CHUNK_BYTES + chunkByteLength(index),
-    );
+    const data = chunkBytesAt(index);
     let storedBytes: Uint8Array | null;
     if (stored === undefined) {
       const row = getChunk(hash);
@@ -1691,23 +1821,20 @@ export function persistLineageChunks(
     }
     if (storedBytes === null) {
       insertChunk(hash, data.slice());
-      return;
+      return "inserted";
     }
-    if (lineageChunkBytesEqual(storedBytes, data)) return;
+    if (lineageChunkBytesEqual(storedBytes, data)) return "present";
     if (!lineageBytesEqual(lineageChunkHash(storedBytes), hash)) {
       forgetValidatedLineageChunk(db, hashHexes[index]!);
       replaceChunk(hash, data.slice());
-      return;
+      return "healed";
     }
     throw new Error("lineage chunk hash collision: stored bytes differ for one chunk hash");
   };
   const validatedHexes = new Set<string>();
-  const rememberVerified = (index: number): void => {
+  const rememberVerified = (index: number, stampAtEnd: boolean): void => {
     // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — checked-encode callers pass anchorsValidated so the cold path reuses encode-time anchor validation instead of re-scanning every chunk; otherwise each verified chunk is anchor-scanned before it may enter the generation-stamped cache.
-    const data = packed.subarray(
-      index * SNAPSHOT_LINEAGE_CHUNK_BYTES,
-      index * SNAPSHOT_LINEAGE_CHUNK_BYTES + chunkByteLength(index),
-    );
+    const data = chunkBytesAt(index);
     if (
       options?.anchorsValidated !== true &&
       validateSnapshotLineageBlob(data, data.byteLength / SNAPSHOT_LINEAGE_BYTES_PER_LINE) === null
@@ -1716,22 +1843,28 @@ export function persistLineageChunks(
       return;
     }
     rememberValidatedLineageChunk(db, hashHexes[index]!, data);
-    validatedHexes.add(hashHexes[index]!);
+    // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — only rows verified merely-present are re-stamped at the end (#456 round-3 rubber-stamp discipline above); rows inserted/healed by THIS transaction keep a null stamp until a post-commit fetch revalidates them.
+    if (stampAtEnd) validatedHexes.add(hashHexes[index]!);
   };
   for (let index = 0; index < chunkCount; index++) {
-    if (isUnchanged(index) && skipFetch(index)) continue;
+    if (isUnchanged(index) && skipFetch(index)) {
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — #456 round-3 P3 restamp rule: record skipped-unchanged hashes for end-of-persist re-stamping, so every successful persist re-stamps ALL unchanged hashes it skipped with the same end generation (no alternation between skip and bulk-fetch across consecutive edits).
+      validatedHexes.add(hashHexes[index]!);
+      continue;
+    }
+    let outcome: "present" | "inserted" | "healed";
     if (isUnchanged(index) && bulkStored !== null) {
-      ensureStored(index, bulkStored.get(hashHexes[index]!) ?? null);
+      outcome = ensureStored(index, bulkStored.get(hashHexes[index]!) ?? null);
     } else if (
       !isUnchanged(index) &&
-      storedLengths !== null &&
-      !storedLengths.has(hashHexes[index]!)
+      storedHashes !== null &&
+      !storedHashes.has(hashHexes[index]!)
     ) {
-      ensureStored(index, null);
+      outcome = ensureStored(index, null);
     } else {
-      ensureStored(index, undefined);
+      outcome = ensureStored(index, undefined);
     }
-    rememberVerified(index);
+    rememberVerified(index, outcome === "present");
   }
   stampValidatedLineageChunks(db, validatedHexes, chunkGeneration());
   return manifest;
@@ -1814,6 +1947,8 @@ export function reclaimUnreferencedLineageChunks(db: DatabaseSync): {
           rollbackError,
         );
       }
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — rollback restores generation; drop cache stamps taken in the rolled-back transaction (#456 round-3 fix B).
+      clearValidatedLineageChunkCache(db);
     }
     throw error;
   }
@@ -2181,6 +2316,7 @@ export function migrateLineageToChunked(db: DatabaseSync): void {
           rollbackError,
         );
       }
+      clearValidatedLineageChunkCache(db);
     }
     throw error;
   }

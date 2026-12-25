@@ -6,7 +6,7 @@
  * is detectable, never silent — write-path byte-compare on a hit plus read recompute.
  */
 import { describe, expect, it, vi, beforeAll } from "vitest";
-import { mkdtemp, rm } from "fs/promises";
+import { mkdtemp, readFile, rm } from "fs/promises";
 import { join } from "path";
 import { DatabaseSync, StatementSync } from "node:sqlite";
 
@@ -32,6 +32,7 @@ import {
   resolveSnapshotLineageBytes,
   lineageChunkHash,
   reclaimUnreferencedLineageChunks,
+  seedValidatedLineageChunkForTests,
   deleteUnreferencedLineageChunks,
   xxh32Bytes,
 } from "../../src/snapshot-lineage.js";
@@ -43,6 +44,7 @@ import {
 import { getWritableTempRoot } from "../support/fixtures";
 import { runJanitor } from "../../src/store-janitor";
 import { SERVED_MAX_LINES } from "../../src/constants";
+import { diagnosticsLogPath } from "../../src/diagnostics";
 import {
   STORE_JANITOR_DEFAULTS,
   type StoreJanitorSettings,
@@ -696,12 +698,28 @@ describe("review round-1: vacuum/janitor reclaim (#456)", () => {
         new Uint8Array(SNAPSHOT_LINEAGE_CHUNK_BYTES).fill(3),
       );
       expect(chunkCount(db)).toBe(3);
-      vacuumSnapshots(db);
-      expect(chunkCount(db)).toBe(3);
+      const vacuumed = vacuumSnapshots(db);
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — malformed row priced at its 7 manifest bytes only; valid row priced manifest (16) + its chunk bytes (1200*16). The undercount is surfaced, never silent.
+      expect(vacuumed.totalBytes).toBe(7 + 16 + 1200 * 16);
+      const diagnosticLog = await readFile(diagnosticsLogPath(), "utf-8").catch(() => "");
+      expect(diagnosticLog).toContain("malformed chunked lineage manifest");
       const bad = db
         .prepare("SELECT snapshot_id FROM file_snapshots WHERE path = ?")
         .get("/bad-manifest.ts");
       expect(bad).toBeDefined();
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — #456 round-3: force the reclaim-triggered pass directly (vacuum scan-gating alone proved nothing): the malformed manifest aborts the scan, so the orphan is NOT deleted and every referenced chunk survives.
+      expect(deleteUnreferencedLineageChunks(db)).toBe(0);
+      expect(chunkCount(db)).toBe(3);
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — companion valid-manifest case: with the malformed row gone the same pass reclaims exactly the orphan and keeps the referenced chunks.
+      db.prepare("DELETE FROM file_snapshots WHERE path = ?").run("/bad-manifest.ts");
+      expect(reclaimUnreferencedLineageChunks(db).chunks).toBe(1);
+      expect(chunkCount(db)).toBe(2);
+      for (const chunk of chunks) {
+        const surviving = db
+          .prepare("SELECT data FROM lineage_chunks WHERE chunk_hash = ?")
+          .get(chunk.hash) as { data: Uint8Array } | undefined;
+        expect(surviving?.data).toEqual(chunk.data);
+      }
     });
   });
 
@@ -1211,6 +1229,8 @@ describe("round-2 remediation (#456)", () => {
       });
       const { manifest } = chunkPackedLineageBytes(packed);
       persistLineageChunks(db, packed);
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — #456 round-3 fix B: chunks inserted by the persist above carry a null cache stamp (a rollback would un-insert them), so warm the stamps with a validated fetch — the same read a real edit cycle performs between edits — before probing skip-fetch.
+      expect(assembleChunkedLineageBytes(db, manifest, count)).toEqual(packed);
       const changed = Uint8Array.from(packed);
       changed[2500 * 16 + 4] ^= 0xff;
       const probe = countChunkFetches();
@@ -1298,3 +1318,317 @@ describe("round-2 remediation (#456)", () => {
     });
   });
 });
+
+describe("round-3 remediation (#456)", () => {
+  const hexOf = (bytes: Uint8Array): string =>
+    Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+
+  it("skip-fetch byte-compares cached bytes: staged colliding chunk heals instead of silently aliasing", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      const count = 1200;
+      const packed = fixtureLineageFromAnchors(hashesFor(count), {
+        lineIds: hashesFor(count).map((_, i) => i + 1),
+      });
+      const { manifest } = chunkPackedLineageBytes(packed);
+      persistLineageChunks(db, packed);
+      expect(assembleChunkedLineageBytes(db, manifest, count)).toEqual(packed);
+      const firstHash = parseChunkManifest(manifest, count)![0]!;
+      const original = db
+        .prepare("SELECT data FROM lineage_chunks WHERE chunk_hash = ?")
+        .get(firstHash) as { data: Uint8Array };
+      const generation = (
+        db.prepare("SELECT generation FROM snapshot_chunk_bytes WHERE id = 1").get() as {
+          generation: number;
+        }
+      ).generation;
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — stage the post-race collision state: stored row and cache both hold different equal-length bytes under the manifest hash, stamped at the current generation.
+      const colliding = Uint8Array.from(original.data);
+      colliding[100] ^= 0xff;
+      db.prepare("UPDATE lineage_chunks SET data = ? WHERE chunk_hash = ?").run(
+        colliding,
+        firstHash,
+      );
+      db.prepare("UPDATE snapshot_chunk_bytes SET generation = ? WHERE id = 1").run(generation);
+      seedValidatedLineageChunkForTests(db, hexOf(firstHash), colliding, generation);
+      expect(persistLineageChunks(db, packed, { manifest, lineCount: count })).toEqual(manifest);
+      const healed = db
+        .prepare("SELECT data FROM lineage_chunks WHERE chunk_hash = ?")
+        .get(firstHash) as { data: Uint8Array };
+      expect(healed.data).toEqual(original.data);
+      expect(lineageChunkHash(healed.data)).toEqual(firstHash);
+    });
+  });
+
+  it("validated-fetch stamps the pre-fetch generation: a writer committing mid-fetch misses skip-fetch", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      const count = 1200;
+      const packed = fixtureLineageFromAnchors(hashesFor(count), {
+        lineIds: hashesFor(count).map((_, i) => i + 1),
+      });
+      const { manifest } = chunkPackedLineageBytes(packed);
+      persistLineageChunks(db, packed);
+      const firstHash = parseChunkManifest(manifest, count)![0]!;
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — bump the generation via a second connection after the fetch rows materialize but before validation stamps them.
+      const rival = new DatabaseSync(hashStorePath(), { defensive: false } as never);
+      const statementSql = new WeakMap<object, string>();
+      const dbProto = DatabaseSync.prototype as unknown as {
+        prepare: (sql: string) => unknown;
+      };
+      const originalPrepare = dbProto.prepare;
+      dbProto.prepare = function patchedPrepare(this: unknown, sql: string) {
+        const statement = originalPrepare.call(this, sql);
+        statementSql.set(statement as object, sql);
+        return statement;
+      };
+      const stmtProto = StatementSync.prototype as unknown as Record<
+        string,
+        (...args: never[]) => unknown
+      >;
+      const originalAll = stmtProto.all!;
+      let bumped = false;
+      stmtProto.all = function patchedAll(this: object, ...args: never[]) {
+        const rows = originalAll.apply(this, args as never[]) as unknown[];
+        const sql = statementSql.get(this);
+        if (!bumped && sql?.includes("SELECT chunk_hash, data FROM lineage_chunks")) {
+          bumped = true;
+          rival
+            .prepare("UPDATE lineage_chunks SET data = data WHERE chunk_hash = ?")
+            .run(firstHash);
+        }
+        return rows;
+      } as typeof originalAll;
+      try {
+        expect(assembleChunkedLineageBytes(db, manifest, count)).toEqual(packed);
+      } finally {
+        dbProto.prepare = originalPrepare;
+        stmtProto.all = originalAll;
+        rival.close();
+      }
+      expect(bumped).toBe(true);
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — stamps predate the bump, so the next persist must byte-fetch both chunks instead of skip-fetching on a post-tamper stamp.
+      const probe = countChunkFetchesIn(db);
+      try {
+        persistLineageChunks(db, packed, { manifest, lineCount: count });
+      } finally {
+        probe.restore();
+      }
+      expect(probe.fetched).toHaveLength(2);
+    });
+  });
+
+  it("rollback poisoning: healed-in-transaction stamps stay null and ABA generation return cannot alias the restored corrupt row", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      const count = 1200;
+      const packed = fixtureLineageFromAnchors(hashesFor(count), {
+        lineIds: hashesFor(count).map((_, i) => i + 1),
+      });
+      const { manifest } = chunkPackedLineageBytes(packed);
+      persistLineageChunks(db, packed);
+      expect(assembleChunkedLineageBytes(db, manifest, count)).toEqual(packed);
+      const firstHash = parseChunkManifest(manifest, count)![0]!;
+      const original = db
+        .prepare("SELECT data FROM lineage_chunks WHERE chunk_hash = ?")
+        .get(firstHash) as { data: Uint8Array };
+      const corrupt = Uint8Array.from(original.data);
+      corrupt[100] ^= 0xff;
+      db.prepare("UPDATE lineage_chunks SET data = ? WHERE chunk_hash = ?").run(corrupt, firstHash);
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        persistLineageChunks(db, packed, { manifest, lineCount: count });
+      } finally {
+        db.exec("ROLLBACK");
+      }
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — rollback restored the corrupt row and decremented the generation; two dummy inserts return it to the in-transaction end value (the ABA point).
+      for (const fill of [9, 10]) {
+        const dummy = new Uint8Array(16).fill(fill);
+        db.prepare("INSERT OR IGNORE INTO lineage_chunks (chunk_hash, data) VALUES (?, ?)").run(
+          lineageChunkHash(dummy),
+          dummy,
+        );
+      }
+      expect(persistLineageChunks(db, packed, { manifest, lineCount: count })).toEqual(manifest);
+      const healed = db
+        .prepare("SELECT data FROM lineage_chunks WHERE chunk_hash = ?")
+        .get(firstHash) as { data: Uint8Array };
+      expect(healed.data).toEqual(original.data);
+      expect(assembleChunkedLineageBytes(db, manifest, count)).toEqual(packed);
+    });
+  });
+
+  it("skip-fetch restamp rule: two consecutive warm edits both fetch zero chunk bytes", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      const count = 5120;
+      const packed = fixtureLineageFromAnchors(hashesFor(count), {
+        lineIds: hashesFor(count).map((_, i) => i + 1),
+      });
+      const { manifest } = chunkPackedLineageBytes(packed);
+      persistLineageChunks(db, packed);
+      expect(assembleChunkedLineageBytes(db, manifest, count)).toEqual(packed);
+      const editOnce = (base: Uint8Array, baseManifest: Uint8Array, line: number): Uint8Array => {
+        const changed = Uint8Array.from(base);
+        changed[line * 16 + 4] ^= 0xff;
+        const probe = countChunkFetchesIn(db);
+        let changedManifest: Uint8Array;
+        try {
+          changedManifest = persistLineageChunks(db, changed, {
+            manifest: baseManifest,
+            lineCount: count,
+          });
+        } finally {
+          probe.restore();
+        }
+        expect(probe.fetched).toEqual([]);
+        expect(assembleChunkedLineageBytes(db, changedManifest, count)).toEqual(changed);
+        return changedManifest;
+      };
+      const firstManifest = editOnce(packed, manifest, 2500);
+      const firstChanged = Uint8Array.from(packed);
+      firstChanged[2500 * 16 + 4] ^= 0xff;
+      editOnce(firstChanged, firstManifest, 100);
+    });
+  });
+
+  it("same-length corrupt predecessor with a cold cache byte-compares and heals", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      const count = 1200;
+      const packed = fixtureLineageFromAnchors(hashesFor(count), {
+        lineIds: hashesFor(count).map((_, i) => i + 1),
+      });
+      const { manifest } = chunkPackedLineageBytes(packed);
+      persistLineageChunks(db, packed);
+      const firstHash = parseChunkManifest(manifest, count)![0]!;
+      const original = db
+        .prepare("SELECT data FROM lineage_chunks WHERE chunk_hash = ?")
+        .get(firstHash) as { data: Uint8Array };
+      const corrupt = Uint8Array.from(original.data);
+      corrupt[500] ^= 0xff;
+      db.prepare("UPDATE lineage_chunks SET data = ? WHERE chunk_hash = ?").run(corrupt, firstHash);
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — a second connection has a cold validated-chunk cache, so skip-fetch cannot fire.
+      const cold = new DatabaseSync(hashStorePath(), { defensive: false } as never);
+      try {
+        expect(persistLineageChunks(cold, packed, { manifest, lineCount: count })).toEqual(
+          manifest,
+        );
+      } finally {
+        cold.close();
+      }
+      const healed = db
+        .prepare("SELECT data FROM lineage_chunks WHERE chunk_hash = ?")
+        .get(firstHash) as { data: Uint8Array };
+      expect(healed.data).toEqual(original.data);
+    });
+  });
+
+  it("empty-span stat adoption leaves leases untouched (retirement defers, no full lineage needed)", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      const path = "/empty-span.ts";
+      const count = 3000;
+      const statKey = "stat-empty-span";
+      const content = contentFor(count);
+      const snapshotHash = snapshotHashFor(content);
+      upsertSnapshot(
+        store,
+        {
+          path,
+          snapshotHash,
+          lineCount: count,
+          hashes: hashesFor(count),
+          content,
+          lineIds: hashesFor(count).map((_, i) => i + 1),
+        },
+        { statKey },
+      );
+      db.prepare(
+        "INSERT INTO served_leases (session_id, file_path, anchor, line_id, canon_hash, served_snapshot_hash, served_line_number, updated_at, retired_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+      ).run("other-session", path, encodeAnchor(2499), 2500, "0", "other-hash", 2500, 1000);
+      const committed = await adoptStatSnapshotFor(
+        { path, statKey, snapshotHash },
+        { retireLeases: true, leases: { sessionKey: "adopter", rows: [] } },
+      );
+      expect(committed).toBe(true);
+      const retiredAt = (
+        db
+          .prepare("SELECT retired_at FROM served_leases WHERE session_id = ?")
+          .get("other-session") as {
+          retired_at: number | null;
+        }
+      ).retired_at;
+      expect(retiredAt).toBeNull();
+    });
+  });
+
+  it("out-of-band INSERT OR REPLACE drift is reconciled against SUM(length(data)) on reopen", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      const count = 1200;
+      const packed = fixtureLineageFromAnchors(hashesFor(count), {
+        lineIds: hashesFor(count).map((_, i) => i + 1),
+      });
+      const { manifest } = chunkPackedLineageBytes(packed);
+      persistLineageChunks(db, packed);
+      const counter = (handle: DatabaseSync) =>
+        handle.prepare("SELECT bytes, generation FROM snapshot_chunk_bytes WHERE id = 1").get() as {
+          bytes: number;
+          generation: number;
+        };
+      const before = counter(db);
+      expect(before.bytes).toBe(chunkBytes(db));
+      const firstHash = parseChunkManifest(manifest, count)![0]!;
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — REPLACE fires INSERT but not DELETE triggers, so the counter keeps the old length and adds the new one.
+      db.prepare("INSERT OR REPLACE INTO lineage_chunks (chunk_hash, data) VALUES (?, ?)").run(
+        firstHash,
+        new Uint8Array(100).fill(5),
+      );
+      const drifted = counter(db);
+      expect(drifted.bytes).toBe(before.bytes + 100);
+      expect(drifted.bytes).not.toBe(chunkBytes(db));
+      shutdownHashStore();
+      const reopened = await loadHashStore();
+      const repaired = counter(reopened.db);
+      expect(repaired.bytes).toBe(chunkBytes(reopened.db));
+      expect(repaired.generation).toBeGreaterThan(drifted.generation);
+    });
+  });
+});
+
+// Ref: https://github.com/Rianico/pi-better-edit/issues/456 — round-3 tests probe chunk fetches through the same statement patch as the round-2 suite, parameterized by handle.
+// Ref: https://github.com/Rianico/pi-better-edit/issues/456 — round-3 probe counts by row shape (a `data` byte column), not prepared-statement identity: chunk statements are cached per connection, so identity-based counting misses fetches through statements prepared before the probe.
+function countChunkFetchesIn(_db: DatabaseSync): { fetched: number[]; restore: () => void } {
+  const fetched: number[] = [];
+  const stmtProto = StatementSync.prototype as unknown as Record<
+    string,
+    (...args: never[]) => unknown
+  >;
+  const originalGet = stmtProto.get!;
+  stmtProto.get = function patchedGet(this: object, ...args: never[]) {
+    const row = originalGet.apply(this, args as never[]) as { data?: Uint8Array } | undefined;
+    if (row?.data instanceof Uint8Array) fetched.push(row.data.byteLength);
+    return row;
+  } as typeof originalGet;
+  const originalAll = stmtProto.all!;
+  stmtProto.all = function patchedAll(this: object, ...args: never[]) {
+    const rows = originalAll.apply(this, args as never[]) as { data?: Uint8Array }[];
+    for (const row of rows) if (row?.data instanceof Uint8Array) fetched.push(row.data.byteLength);
+    return rows;
+  } as typeof originalAll;
+  return {
+    fetched,
+    restore: () => {
+      stmtProto.get = originalGet;
+      stmtProto.all = originalAll;
+    },
+  };
+}
