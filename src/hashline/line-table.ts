@@ -109,11 +109,15 @@ export class LineTable {
     this.usedMaxIndex = init.usedMaxIndex ?? -1;
     this.canonCache =
       init.canonHashes !== undefined && init.canonHashes.length === init.lines.length
-        ? Uint32Array.from(init.canonHashes)
+        ? owned
+          ? init.canonHashes
+          : Uint32Array.from(init.canonHashes)
         : undefined;
     this.rawCache =
       init.rawHashes !== undefined && init.rawHashes.length === init.lines.length
-        ? Uint32Array.from(init.rawHashes)
+        ? owned
+          ? init.rawHashes
+          : Uint32Array.from(init.rawHashes)
         : undefined;
     this.startsCache = init.lineStarts;
     this.snapshotHashCache = init.snapshotHash;

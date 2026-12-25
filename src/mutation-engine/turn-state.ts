@@ -6,7 +6,7 @@
 import type { HashStore } from "../hash-store.js";
 import { canonicalAnchorPath, fillLineDigests } from "../hashline/hash-identity.js";
 import type { LeaseSpanSource } from "../hashline/resolve.js";
-import { xxh32 } from "../hashline/hasher.js";
+import { xxh32, type SnapshotChecksumHolder } from "../hashline/hasher.js";
 import { LineTable, type LineSpliceSpan } from "../hashline/line-table.js";
 import { splitLines } from "../utils.js";
 import {
@@ -40,6 +40,7 @@ export interface TurnFileStateInput {
   snapshotView?: LoadedSnapshotView;
   canonHashes?: Uint32Array;
   rawHashes?: Uint32Array;
+  snapshotHashHolder?: SnapshotChecksumHolder;
 }
 
 /** Cheap content-binding check for view-seeded digests (#453 round-2): the view's canon (and raw, when the row carries raw evidence) must reproduce `lines` exactly before either seeds the table. */
@@ -188,7 +189,15 @@ export class TurnFileState {
       input.lineIds ??
       (viewDigests !== undefined && view !== undefined
         ? Array.from(view.lineIds())
-        : lineIdsByLine(this.store, this.absolutePath, input.content, lines, input.snapshotHash));
+        : lineIdsByLine(
+            this.store,
+            this.absolutePath,
+            input.content,
+            lines,
+            input.snapshotHash,
+            undefined,
+            input.snapshotHashHolder,
+          ));
     const canonSeed = suppliedDigests?.canonHashes ?? viewDigests?.canonHashes;
     const rawSeed = suppliedDigests?.rawHashes ?? viewDigests?.rawHashes;
     this.table = LineTable.fromLines({

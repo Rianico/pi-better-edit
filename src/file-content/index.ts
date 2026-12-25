@@ -299,7 +299,8 @@ export async function prepareFile(
       const computedChecksum = parseSnapshotEpochShape(computedHash)?.checksum;
       if (computedChecksum !== undefined)
         registerSnapshotChecksum(norm, norm.normalized, computedChecksum);
-      pageSnapshotHash = suppliedHash === computedHash ? suppliedHash : undefined;
+      // Ref: docs/spec/content-addressed-line-identity-mvcc.md — retain the computed hash (identical to the `??=` recompute below, minus the second checksum).
+      pageSnapshotHash = computedHash;
     }
   }
   if (statAdoption !== undefined) pageSnapshotHash = statAdoption.snapshotHash;

@@ -10,6 +10,7 @@ import { splitLines } from "../utils.js";
 import { SERVED_MAX_LINES } from "../constants.js";
 import type { LineEnding, LineEndingCounts } from "../edit-diff.js";
 import type { HashStore } from "../hash-store.js";
+import type { SnapshotChecksumHolder } from "../hashline/hasher.js";
 import type { LeaseSpanSource } from "../hashline/resolve.js";
 import { createSessionHandle } from "../served-session/session.js";
 import { snapshotHashFor, positionsByIdentity } from "../snapshot-store";
@@ -206,6 +207,7 @@ export function leaseSpanSource(input: {
   lineIds?: readonly (number | null)[];
   snapshotHash?: string;
   snapshotView?: LoadedSnapshotView;
+  snapshotHashHolder?: SnapshotChecksumHolder;
 }): LeaseSpanSource {
   const currentIds =
     input.currentIds ?? (input.lineIds !== undefined ? [...input.lineIds] : undefined);
@@ -218,6 +220,7 @@ export function leaseSpanSource(input: {
         input.content,
         snapshotHash,
         input.snapshotView,
+        input.snapshotHashHolder,
       );
   return createLeaseSpanSource({
     store: input.store,

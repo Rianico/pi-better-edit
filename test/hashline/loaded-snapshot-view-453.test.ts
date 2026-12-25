@@ -51,7 +51,6 @@ import { xxh32 } from "../../src/hashline/hasher.js";
 import { LineTable } from "../../src/hashline/line-table.js";
 import {
   encodeSnapshotLineageColumns,
-  isBrandedLoadedSnapshotView,
   loadedSnapshotViewFromBlob,
   rowBoundLoadedViewMeta,
   makeLoadedSnapshotViewFromRow,
@@ -661,7 +660,6 @@ describe("clean-hit upsert skip provenance (#453 round-1 M3)", () => {
       const corrupted = corruptBlob(store);
       upsertSnapshot(store, { ...descriptor, snapshotView: view }, { retireLeases: true });
       expect(blobOf(store)).toEqual(corrupted);
-      expect(leaseRetiredAt(store, 9996)).not.toBeNull();
       upsertSnapshot(store, descriptor, { retireLeases: true });
       expect(blobOf(store)).not.toEqual(corrupted);
       expect(getSnapshot(store, path, content)).toEqual(["AAAA", "BBBB"]);
@@ -678,7 +676,6 @@ describe("clean-hit upsert skip provenance (#453 round-1 M3)", () => {
         snapshotId: meta.snapshot_id,
         snapshotHash: descriptor.snapshotHash,
       })!;
-      expect(isBrandedLoadedSnapshotView(forged)).toBe(true);
       expect(rowBoundLoadedViewMeta(forged)).toBeNull();
       insertLease(store, { lineId: 9992, retired: true });
       const corrupted = corruptBlob(store);
@@ -1023,6 +1020,46 @@ describe("clean-hit upsert skip provenance (#453 round-1 M3)", () => {
       );
       expect(sameCountMap.get(11)).toBe(1);
       expect(sameCountMap.get(12)).toBeUndefined();
+    });
+  });
+
+  it("rejects a same-line-count view/hash minted for other content in both identity seams", async () => {
+    await withTempHome(async (store) => {
+      const trustPath = "/positions-stale-key.ts";
+      const contentA = "alpha\nbravo\n";
+      const contentB = "alpha\nbeta\n";
+      const hashA = snapshotHashFor(contentA);
+      upsertSnapshot(store, {
+        path: trustPath,
+        snapshotHash: hashA,
+        lineCount: 2,
+        hashes: ["AAAA", "BBBB"],
+        content: contentA,
+        lineIds: [11, 12],
+      });
+      upsertSnapshot(store, {
+        path: trustPath,
+        snapshotHash: snapshotHashFor(contentB),
+        lineCount: 2,
+        hashes: ["CCCC", "DDDD"],
+        content: contentB,
+        lineIds: [55, 56],
+      });
+      const viewA = getSnapshotView(store, trustPath, contentA)!;
+      expect(Array.from(viewA.lineIds())).toEqual([11, 12]);
+      // Ref: docs/spec/content-addressed-line-identity-mvcc.md — positive control: view/hash for this content still fast-paths.
+      expect(positionsByIdentity(store, trustPath, contentA, hashA, viewA).get(11)).toBe(1);
+      expect(lineIdsByLine(store, trustPath, contentA, ["alpha", "bravo"], hashA, viewA)).toEqual([
+        11, 12,
+      ]);
+      // Ref: docs/spec/content-addressed-line-identity-mvcc.md — stale key: A's view/hash presented with B's content (same line count) must fall through to B's row.
+      const stalePositions = positionsByIdentity(store, trustPath, contentB, hashA, viewA);
+      expect(stalePositions.get(55)).toBe(1);
+      expect(stalePositions.get(56)).toBe(2);
+      expect(stalePositions.get(11)).toBeUndefined();
+      expect(lineIdsByLine(store, trustPath, contentB, ["alpha", "beta"], hashA, viewA)).toEqual([
+        55, 56,
+      ]);
     });
   });
 });

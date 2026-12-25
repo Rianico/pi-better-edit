@@ -413,15 +413,12 @@ export interface LoadedSnapshotView {
 }
 
 /**
- * Provenance brands for loaded views (#453 round-3): `brandedLoadedSnapshotViews` marks any
- * view minted inside this module. That alone is NOT skip-trusted provenance — a caller can mint
- * an unbound view via the public `loadedSnapshotViewFromBlob` with any claimed identity.
- * Skip/identity consumers must instead require a ROW-bound brand: `rowBoundLoadedViewMeta`
- * returns the `{path, snapshotId, snapshotHash}` recorded only by
- * `makeLoadedSnapshotViewFromRow`, the internal constructor the store uses with a committed
- * row it actually read. Views from `loadedSnapshotViewFromBlob` carry no row brand.
+ * Row-bound provenance for loaded views (#453 round-3): `rowBoundLoadedViewMeta` returns the
+ * `{path, snapshotId, snapshotHash}` recorded only by `makeLoadedSnapshotViewFromRow`, the
+ * internal constructor the store uses with a committed row it actually read. Views from
+ * `loadedSnapshotViewFromBlob` (or spoofs) carry no row brand, so skip/identity consumers
+ * must require row-bound meta, never structural fields.
  */
-const brandedLoadedSnapshotViews = new WeakSet<object>();
 
 /** The committed-row identity a row-bound view was minted from. */
 export interface RowBoundLoadedViewMeta {
@@ -431,13 +428,6 @@ export interface RowBoundLoadedViewMeta {
 }
 
 const rowBoundLoadedViewMetas = new WeakMap<object, RowBoundLoadedViewMeta>();
-
-/** True only for a view minted inside this module — never for a cast plain-object spoof. This says nothing about row provenance; use `rowBoundLoadedViewMeta` for that. */
-export function isBrandedLoadedSnapshotView(
-  view: LoadedSnapshotView | undefined | null,
-): view is LoadedSnapshotView {
-  return typeof view === "object" && view !== null && brandedLoadedSnapshotViews.has(view);
-}
 
 /**
  * The row-bound meta for a view minted from a committed store row, or `null` for every other
@@ -531,7 +521,6 @@ function makeLoadedSnapshotView(
     entries: () => decodeAllLinesInBytes(bytes, lineCount),
   };
   Object.freeze(loaded);
-  brandedLoadedSnapshotViews.add(loaded);
   if (rowMeta !== undefined) rowBoundLoadedViewMetas.set(loaded, Object.freeze({ ...rowMeta }));
   return loaded;
 }

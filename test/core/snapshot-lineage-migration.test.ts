@@ -17,9 +17,15 @@ import {
   latestLineageFor,
   positionsByIdentity,
   snapshotHashFor,
+  snapshotIOFor,
   upsertSnapshot,
 } from "../../src/snapshot-store";
-import { ANCHOR_GENERATION, canonDigest, rawDigest } from "../../src/hashline/hash-identity.js";
+import {
+  ANCHOR_GENERATION,
+  canonDigest,
+  defaultHashIdentity,
+  rawDigest,
+} from "../../src/hashline/hash-identity.js";
 import { initHasher } from "../../src/hashline/hasher";
 import { splitLines } from "../../src/utils";
 import { getWritableTempRoot, readDiagnostics } from "../support/fixtures";
@@ -429,7 +435,7 @@ describe("packed snapshot lineage migration (#420)", () => {
     });
   });
 
-  it("migrates an empty snapshot to an empty packed lineage blob", async () => {
+  it("migrates an empty snapshot to an empty packed lineage blob that reads as a miss until rebuilt", async () => {
     await withTempHome(async (home) => {
       const ids = createLegacyStore(home, { includeEmptySnapshot: true });
       const store = await loadHashStore();
@@ -439,8 +445,28 @@ describe("packed snapshot lineage migration (#420)", () => {
         .get(ids.emptySnapshot!) as { lineage: Uint8Array | null; n: number | null };
       expect(row.lineage).not.toBeNull();
       expect(row.n).toBe(0);
-      expect(getSnapshot(store, ids.emptyPath!, "")).toEqual([]);
+      // Ref: docs/spec/content-addressed-line-identity-mvcc.md — the migrated 0-line empty row is a miss, never a hit: content "" walks one empty line, so line_count 0 disagrees with the content and lookupSnapshotRow rejects it (#453); the miss must not delete the row, materialization owns replacement.
+      expect(getSnapshot(store, ids.emptyPath!, "")).toBeUndefined();
+      const missed = store.db
+        .prepare("SELECT length(lineage) AS n FROM file_snapshots WHERE snapshot_id = ?")
+        .get(ids.emptySnapshot!) as { n: number | null };
+      expect(missed.n).toBe(0);
       expect(latestLineageFor(store, ids.emptyPath!)).toBeUndefined();
+      // Ref: docs/spec/content-addressed-line-identity-mvcc.md — the production rebuild path (hashesFor miss -> fresh 1-line allocation -> materialize) replaces the 0-line row with a valid 1-line row the lookup now hits.
+      const rebuilt = await defaultHashIdentity.hashesFor("", {
+        path: ids.emptyPath!,
+        snapshotIO: snapshotIOFor(store),
+      });
+      expect(rebuilt).toHaveLength(1);
+      expect(getSnapshot(store, ids.emptyPath!, "")).toEqual(rebuilt);
+      const healed = store.db
+        .prepare(
+          "SELECT line_count, length(lineage) AS n FROM file_snapshots WHERE path = ? AND snapshot_hash = ?",
+        )
+        .get(ids.emptyPath!, snapshotHashFor("")) as { line_count: number; n: number | null };
+      expect(healed.line_count).toBe(1);
+      expect(healed.n).toBe(16);
+      expect(latestLineageFor(store, ids.emptyPath!)).toHaveLength(1);
     });
   });
 

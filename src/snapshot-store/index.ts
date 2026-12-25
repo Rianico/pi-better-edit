@@ -341,23 +341,27 @@ export function snapshotHashFor(content: string): string {
   return cacheKey(contentChecksum(content));
 }
 
-/** Line count of `content` without materializing the split array (walk total equals `splitLines(content).length`, with empty content counting zero lines). */
+/** Line count of `content` without materializing the split array (walk total equals `splitLines(content).length`, empty content counting its one empty line — the visible count is `visibleLineTotal`, a different quantity no snapshot row stores). */
 function contentLineCount(content: string): number {
-  return content === "" ? 0 : walkLines(content).total;
+  return walkLines(content).total;
 }
 
 /**
  * The one fail-closed view-consumption gate (#453 round-3): a loaded view is honored only when
  * it carries a ROW-bound brand for exactly this path, a precomputed snapshot hash was supplied
- * naming the current epoch, and the view names that exact hash at the exact line count with
- * the row's snapshot id. Caller-minted (`loadedSnapshotViewFromBlob`) views carry no row brand
- * and are always rejected here, as are spoofs and cross-row/cross-path views.
+ * naming the current epoch, the view names that exact hash at the exact line count with the
+ * row's snapshot id, AND that hash is bound to `content` (verified holder token, or the
+ * recomputed `cacheKey(contentChecksum(content))`). Caller-minted (`loadedSnapshotViewFromBlob`)
+ * views carry no row brand and are always rejected here, as are spoofs, cross-row/cross-path
+ * views, and a view/hash minted for different content of the same line count.
  */
 function trustedLoadedView(
   view: LoadedSnapshotView | undefined,
   precomputedSnapshotHash: string | undefined,
   lineCount: number,
   expectedPath: string,
+  content: string,
+  holder?: SnapshotChecksumHolder,
 ): LoadedSnapshotView | undefined {
   if (view === undefined || precomputedSnapshotHash === undefined) return undefined;
   if (!isCurrentSnapshotEpoch(precomputedSnapshotHash)) return undefined;
@@ -367,6 +371,12 @@ function trustedLoadedView(
   if (meta.snapshotId !== view.snapshotId || meta.snapshotHash !== view.snapshotHash)
     return undefined;
   if (view.snapshotHash !== precomputedSnapshotHash || view.lineCount !== lineCount)
+    return undefined;
+  // Ref: docs/spec/content-addressed-line-identity-mvcc.md — a view/hash for content A must never serve identities for content B of the same line count: accept only on a holder token minted from this content string, else on the recomputed key for `content`.
+  if (
+    verifiedSnapshotChecksum(holder, content, precomputedSnapshotHash) === undefined &&
+    cacheKey(contentChecksum(content)) !== precomputedSnapshotHash
+  )
     return undefined;
   return view;
 }
@@ -439,6 +449,8 @@ export function positionsByIdentity(
     precomputedSnapshotHash,
     contentLineCount(content),
     path,
+    content,
+    holder,
   );
   if (trustedView !== undefined) {
     const ids = trustedView.lineIds();
@@ -479,7 +491,14 @@ export function lineIdsByLine(
 ): (number | null)[] {
   const lines = precomputedLines ?? splitLines(content);
   const ids: (number | null)[] = Array.from<number | null>({ length: lines.length }).fill(null);
-  const trustedView = trustedLoadedView(snapshotView, precomputedSnapshotHash, lines.length, path);
+  const trustedView = trustedLoadedView(
+    snapshotView,
+    precomputedSnapshotHash,
+    lines.length,
+    path,
+    content,
+    holder,
+  );
   if (trustedView !== undefined) {
     const viewIds = trustedView.lineIds();
     for (let index = 0; index < viewIds.length; index++) ids[index] = viewIds[index]!;

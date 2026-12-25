@@ -179,7 +179,7 @@ export interface SparseUsedIndexSet {
   promoteAt: number;
 }
 
-/** Non-reserved entries a sparse used-anchor set holds before promotion to the full bitset (#453 round-3): the size crossover where sparse-table bytes meet bitset bytes. The bitset is `BITSET_WORDS` words; the sparse table is a power-of-two `Uint32Array` grown at >50% load, so its length reaches `BITSET_WORDS` (next power of two: 524,288 slots × 4B ≈ the 461,761-word bitset) at ~131k entries. Past that the dense bitset is no larger, so promote there. A 100k-line file (262,144 sparse slots) stays sparse. */
+/** Non-reserved entries a sparse used-anchor set holds before promotion to the full bitset (#453 round-3): the size crossover where sparse-table bytes meet bitset bytes. The bitset is `BITSET_WORDS` words (461,761 words ≈ 1.85MiB); the sparse table is a power-of-two `Uint32Array` grown at >50% load, so at the 131,072-entry threshold its length is 262,144 slots × 4B = 1MiB — past that the dense bitset is no larger, so promote there. A 100k-line file (262,144 sparse slots) stays sparse. */
 export const SPARSE_USED_THRESHOLD = 2 ** Math.floor(Math.log2(BITSET_WORDS)) / 2;
 
 /** Expected used entries above which a *cold-start* used-set (`newDenseUsedBits`) starts as the full bitset instead of sparse (#453 follow-up: sparse only wins below ~1k entries on a cold walk; measured cold-read-30k +101M instructions with `Set`-based sparse at 30k). Whole-file cold walks (content-only, file-scoped, alignment) take this branch once expected >1024 — cache-miss/drift loads included; the edit/splice paths (stable remap, `LineTable` splice) start sparse via `newSparseUsedBits` instead. */
@@ -1064,12 +1064,17 @@ export class HashIdentity {
             options?.snapshotHashHolder,
           );
           if (view !== undefined) {
-            cached = view.anchors();
-            options.snapshotViewOut.view = view;
-            if (options.digestsOut !== undefined) {
-              const digests = view.digests();
-              options.digestsOut.canonHashes = digests.canonHashes;
-              if (digests.rawHashes !== undefined) options.digestsOut.rawHashes = digests.rawHashes;
+            const viewAnchors = view.anchors();
+            // Ref: docs/spec/content-addressed-line-identity-mvcc.md — a zero/short anchor list (e.g. a legacy 0-line empty row) is a miss, never a cache hit the preview walk would serve anchorless.
+            if (viewAnchors.length === (options?.lines?.length ?? splitLines(content).length)) {
+              cached = viewAnchors;
+              options.snapshotViewOut.view = view;
+              if (options.digestsOut !== undefined) {
+                const digests = view.digests();
+                options.digestsOut.canonHashes = digests.canonHashes;
+                if (digests.rawHashes !== undefined)
+                  options.digestsOut.rawHashes = digests.rawHashes;
+              }
             }
           }
         } else {
@@ -1085,7 +1090,8 @@ export class HashIdentity {
         reportDiagnostic("hashline", "Failed to read hash store snapshot:", error);
       }
     }
-    if (cached) return { cached };
+    if (cached && cached.length === (options?.lines?.length ?? splitLines(content).length))
+      return { cached };
     const pathSeed = xxh32(canonicalAnchorPath(path));
     const latest = await this.readLatestLineage(snapshotIO, path);
     if (latest && latest.length > 0) {
@@ -1196,13 +1202,17 @@ export class HashIdentity {
           );
           hitView = view;
           if (view !== undefined) {
-            checksumCache = parseSnapshotEpochShape(view.snapshotHash)?.checksum;
-            cached = view.anchors();
-            options.snapshotViewOut.view = view;
-            if (options.digestsOut !== undefined) {
-              const digests = view.digests();
-              options.digestsOut.canonHashes = digests.canonHashes;
-              if (digests.rawHashes !== undefined) options.digestsOut.rawHashes = digests.rawHashes;
+            const viewAnchors = view.anchors();
+            if (viewAnchors.length === lineCount()) {
+              checksumCache = parseSnapshotEpochShape(view.snapshotHash)?.checksum;
+              cached = viewAnchors;
+              options.snapshotViewOut.view = view;
+              if (options.digestsOut !== undefined) {
+                const digests = view.digests();
+                options.digestsOut.canonHashes = digests.canonHashes;
+                if (digests.rawHashes !== undefined)
+                  options.digestsOut.rawHashes = digests.rawHashes;
+              }
             }
           }
         } else {
@@ -1218,7 +1228,7 @@ export class HashIdentity {
         reportDiagnostic("hashline", "Failed to read hash store snapshot:", error);
       }
     }
-    if (cached) {
+    if (cached && cached.length === lineCount()) {
       if (hitView !== undefined && options?.lineIdsOut !== undefined) {
         options.lineIdsOut.lineIds = Array.from(hitView.lineIds());
       }
