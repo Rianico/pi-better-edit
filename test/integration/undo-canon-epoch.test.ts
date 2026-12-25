@@ -41,11 +41,17 @@ async function plantPinnedUndo(abs: string, snapshotHash: string): Promise<void>
   const hashes = await fileHashesFor(abs, PRE);
   upsertSnapshot(store, {
     path: abs,
-    snapshotHash,
+    snapshotHash: snapshotHashFor(PRE),
     lineCount: splitLines(PRE).length,
     hashes,
     content: PRE,
   });
+  // Ref: docs/adr/0013-anchor-identity-derives-from-raw-bytes.md — plant the foreign-epoch snapshot row by renaming after a current-epoch commit; the undo pin below keeps the foreign hash.
+  if (snapshotHash !== snapshotHashFor(PRE)) {
+    store.db
+      .prepare("UPDATE file_snapshots SET snapshot_hash = ? WHERE path = ? AND snapshot_hash = ?")
+      .run(snapshotHash, abs, snapshotHashFor(PRE));
+  }
   upsertSnapshot(store, {
     path: abs,
     snapshotHash: snapshotHashFor(POST),

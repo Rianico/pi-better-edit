@@ -36,7 +36,18 @@ import {
   type RenderAnchors,
   type ShownRange,
 } from "./preview.js";
-import { findStatSnapshotFor } from "../snapshot-store";
+import {
+  cacheKey,
+  findStatSnapshotFor,
+  isCurrentSnapshotEpoch,
+  snapshotHashFor,
+} from "../snapshot-store";
+import {
+  parseSnapshotEpochShape,
+  registerSnapshotChecksum,
+  snapshotChecksumForHolder,
+  verifiedSnapshotChecksum,
+} from "../hashline/hasher.js";
 import type { ServedRow } from "../served-session/serve-render.js";
 import type { TruncationResult } from "@earendil-works/pi-coding-agent";
 import type { LineEndingCounts } from "../edit-diff.js";
@@ -111,6 +122,8 @@ export interface PrepareResult {
    * paired.
    */
   lineIds?: (number | null)[];
+  /** The one snapshot hash computed for this page (#453 round-1 M2): threaded to the anchor walk and enrollment instead of recomputed per seam. */
+  snapshotHash?: string;
   /**
    * The terminator counts over the WHOLE file's raw bytes, whatever window this page shows. Present
    * for text and absent for the directory, binary and image early returns, which decode no text.
@@ -146,6 +159,8 @@ export interface PrepareOptions {
   preloadedFile?: LFile;
   leadingHeader?: string;
   foldMarkers?: boolean;
+  /** Precomputed snapshot hash for `normalized` (#453 round-1 M2), already derived by an anchor-window plan; validated before use. */
+  precomputedSnapshotHash?: string;
 }
 
 export async function prepareFile(
@@ -270,14 +285,36 @@ export async function prepareFile(
   let retiredHashes: string[] | undefined;
   let alignedLineIds: (number | null)[] | undefined;
   let resolvedLines: string[] | undefined;
+  // Ref: docs/spec/content-addressed-line-identity-mvcc.md — supplied precomputed hash honored only when equal to the hash of this call's decoded norm: by holder-token lookup when `norm` minted it, else by one recompute at this boundary (the separate-decode legacy path); stale keys are ignored and recomputed below.
+  let pageSnapshotHash: string | undefined;
+  if (options?.precomputedSnapshotHash !== undefined) {
+    const suppliedHash = options.precomputedSnapshotHash;
+    const tokenVerified =
+      isCurrentSnapshotEpoch(suppliedHash) &&
+      verifiedSnapshotChecksum(norm, norm.normalized, suppliedHash) !== undefined;
+    if (tokenVerified) {
+      pageSnapshotHash = suppliedHash;
+    } else {
+      const computedHash = snapshotHashFor(norm.normalized);
+      const computedChecksum = parseSnapshotEpochShape(computedHash)?.checksum;
+      if (computedChecksum !== undefined)
+        registerSnapshotChecksum(norm, norm.normalized, computedChecksum);
+      // Ref: docs/spec/content-addressed-line-identity-mvcc.md — retain the computed hash (identical to the `??=` recompute below, minus the second checksum).
+      pageSnapshotHash = computedHash;
+    }
+  }
+  if (statAdoption !== undefined) pageSnapshotHash = statAdoption.snapshotHash;
   if (preview === undefined) {
     let anchors: RenderAnchors = [];
     if (!verbatim) {
       resolvedLines = norm.lines;
+      pageSnapshotHash ??= cacheKey(snapshotChecksumForHolder(norm, norm.normalized));
       const plan = await anchorWalkFor(norm.normalized, norm.absolutePath, {
         ...(options?.store !== undefined ? { store: options.store } : {}),
         ...(options?.noPersist !== undefined ? { noPersist: options.noPersist } : {}),
         ...(resolvedLines !== undefined ? { lines: resolvedLines } : {}),
+        snapshotHash: pageSnapshotHash,
+        snapshotHashHolder: norm,
       });
       anchors = plan;
       retiredHashes = plan.retired;
@@ -322,6 +359,7 @@ export async function prepareFile(
     ...(statAdoption !== undefined ? { statAdoption } : {}),
     ...(retiredHashes !== undefined ? { retiredHashes } : {}),
     ...(alignedLineIds !== undefined ? { lineIds: alignedLineIds } : {}),
+    ...(pageSnapshotHash !== undefined ? { snapshotHash: pageSnapshotHash } : {}),
 
     ...(resolvedLines !== undefined ? { lines: resolvedLines } : {}),
 

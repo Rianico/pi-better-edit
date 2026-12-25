@@ -179,6 +179,11 @@ async function runMutations(
     canonDigests,
     endingCounts,
     retiredHashes: [...loadedRetiredHashes],
+    snapshotHash: loadedSnapshotHash,
+    snapshotView: loadedSnapshotView,
+    canonHashes: loadedCanonHashes,
+    rawHashes: loadedRawHashes,
+    lineIds: loadedLineIds,
   } = await loadEditFile({
     path,
     cwd,
@@ -206,7 +211,11 @@ async function runMutations(
     blockedHashes,
     retiredHashes: loadedRetiredHashes,
     isPreview,
-    usePositionsByIdentity: request.edits.length > 1,
+    ...(loadedSnapshotHash !== undefined ? { snapshotHash: loadedSnapshotHash } : {}),
+    ...(loadedSnapshotView !== undefined ? { snapshotView: loadedSnapshotView } : {}),
+    ...(loadedCanonHashes !== undefined ? { canonHashes: loadedCanonHashes } : {}),
+    ...(loadedRawHashes !== undefined ? { rawHashes: loadedRawHashes } : {}),
+    ...(loadedLineIds !== undefined ? { lineIds: loadedLineIds } : {}),
   });
 
   const { parsed: rawParsed, failures: parseFailures } = await parseEdits(
@@ -247,7 +256,7 @@ async function runMutations(
         absolutePath,
         isPreview,
         lineCount: originalHashes.length,
-        contentHash: isPreview ? undefined : snapshotHashFor(originalNormalized),
+        contentHash: isPreview ? undefined : turn.lineTable.snapshotHash(),
       },
     });
   }
@@ -405,6 +414,7 @@ async function finishCommittedFile(
         content: file.result,
         lineIds: file.resultLineIds,
         ...(resultTable !== undefined ? { lineTable: resultTable } : {}),
+        ...(file.snapshotView !== undefined ? { snapshotView: file.snapshotView } : {}),
       },
       {
         retireLeases: true,

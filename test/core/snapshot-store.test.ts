@@ -127,11 +127,15 @@ describe("snapshot-store — normalized CAS snapshot get / upsert", () => {
       const hashes = ["aB33", "xY77"];
       upsertSnapshot(store, {
         path: "/path/to/file.ts",
-        snapshotHash: `2:${contentChecksum(content)}`,
+        snapshotHash: snapshotHashFor(content),
         lineCount: 2,
         hashes,
         content,
       });
+      // Ref: docs/adr/0013-anchor-identity-derives-from-raw-bytes.md — plant the version-2 key by renaming after a current-epoch commit; upsertSnapshot now rejects foreign-epoch hashes.
+      store.db
+        .prepare("UPDATE file_snapshots SET snapshot_hash = ? WHERE path = ?")
+        .run(`2:${contentChecksum(content)}`, "/path/to/file.ts");
       expect(getSnapshot(store, "/path/to/file.ts", content)).toBeUndefined();
     });
   });

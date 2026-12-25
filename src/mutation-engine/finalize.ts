@@ -17,7 +17,7 @@ import {
 import type { HashStore } from "../hash-store.js";
 import { LineTable } from "../hashline/line-table.js";
 import type { ResolvedRange, ServedRow } from "../served-session/serve-render.js";
-import { getSnapshot, lineIdsByLine } from "../snapshot-store";
+import { getSnapshotView, isCurrentSnapshotEpoch, rowBoundLoadedViewMeta } from "../snapshot-store";
 import type { SpanMode } from "../span-mode-config.js";
 import { splitLines } from "../utils.js";
 import type { MutateLoopState } from "./mutate-loop.js";
@@ -73,6 +73,7 @@ export async function finalizeMutation(input: FinalizeInput): Promise<ProcessedE
         })
       : undefined;
 
+  let snapshotView: import("../snapshot-lineage.js").LoadedSnapshotView | undefined;
   let currentIds: (number | null)[] = state.lineIds;
   const result = state.content;
   const baseTable = state.lineTable ?? LineTable.fromContent(result, state.hashes, state.lineIds);
@@ -82,20 +83,39 @@ export async function finalizeMutation(input: FinalizeInput): Promise<ProcessedE
     resultHashes = state.lastApplied.resultHashes;
     // Ref: docs/spec/content-addressed-line-identity-mvcc.md — the snapshot committed for this exact content is the identity every read serves, so it outranks an anchor a tombstone just forced away from.
     // Ref: docs/spec/content-addressed-line-identity-mvcc.md — a preview reads the same identity but never cleans up: the corrupt-row policy is "keep", so an unpersisted turn cannot delete a row it never owned.
-    const committed = getSnapshot(
-      store,
-      absolutePath,
-      result,
-      isPreview ? "keep" : "delete",
-      baseTable.snapshotHash(),
-    );
-    if (committed !== undefined && committed.length === resultHashes.length) {
-      resultHashes = committed;
-      // Ref: docs/spec/content-addressed-line-identity-mvcc.md — the identity names the ADOPTED snapshot, not the working buffer's spliced ids, because downstream leases and undo claims read `line_id` against the committed rows; `lineIdsByLine` reads that snapshot's identity rows directly.
-      currentIds = lineIdsByLine(store, absolutePath, result);
+    const resultSnapshotHash = baseTable.snapshotHash();
+    const threadedMeta = rowBoundLoadedViewMeta(turn?.snapshotView);
+    const threadedView =
+      turn?.snapshotView !== undefined &&
+      threadedMeta !== null &&
+      threadedMeta.path === absolutePath &&
+      threadedMeta.snapshotHash === resultSnapshotHash &&
+      threadedMeta.snapshotId === turn.snapshotView.snapshotId &&
+      isCurrentSnapshotEpoch(turn.snapshotView.snapshotHash) &&
+      turn.snapshotView.snapshotHash === resultSnapshotHash &&
+      turn.snapshotView.lineCount === resultHashes.length
+        ? turn.snapshotView
+        : undefined;
+    // Ref: docs/spec/content-addressed-line-identity-mvcc.md — threaded load view preferred when row-brand valid; committed lookup fallback only for revert/noop adoption where result content differs from load content.
+    const committedView =
+      threadedView ??
+      getSnapshotView(
+        store,
+        absolutePath,
+        result,
+        isPreview ? "keep" : "delete",
+        resultSnapshotHash,
+        baseTable,
+      );
+    if (committedView !== undefined && committedView.lineCount === resultHashes.length) {
+      resultHashes = committedView.anchors();
+      currentIds = Array.from(committedView.lineIds());
+      snapshotView = committedView;
     }
   }
-  const resultLineIds = isPreview ? [] : currentIds;
+  const resultLineIds = isPreview
+    ? Array.from<number | null>({ length: baseTable.lines.length }).fill(null)
+    : currentIds;
 
   let driftNotice: string | undefined;
   let driftServedRows: ServedRow[] = [];
@@ -163,6 +183,7 @@ export async function finalizeMutation(input: FinalizeInput): Promise<ProcessedE
     literalDeclarations: state.literalDeclarations,
     foreignCuts,
     resultLineTable: resultTable,
+    ...(snapshotView !== undefined ? { snapshotView } : {}),
     ...(spanMode === "hint" ? { served } : {}),
   };
 }

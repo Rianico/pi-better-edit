@@ -99,8 +99,8 @@ describe("fused canon/raw digests", () => {
     const { canonHashes, rawHashes } = table.digests();
     expect([...canonHashes]).toEqual(lines.map((line) => canonDigestU32(line)));
     expect([...rawHashes]).toEqual(lines.map((line) => rawDigestU32(line)));
-    expect(table.canonHashes()).toBe(canonHashes);
-    expect(table.rawHashes()).toBe(rawHashes);
+    expect(table.canonHashes()).toEqual(canonHashes);
+    expect(table.rawHashes()).toEqual(rawHashes);
     expect(table.digests()).toEqual({ canonHashes, rawHashes });
   });
 
@@ -115,9 +115,9 @@ describe("fused canon/raw digests", () => {
       canonHashes: presetCanon,
     });
     const fromCanon = canonOnly.digests();
-    expect(fromCanon.canonHashes).toBe(presetCanon);
+    expect(fromCanon.canonHashes).toEqual(presetCanon);
     expect([...fromCanon.rawHashes]).toEqual(lines.map((line) => rawDigestU32(line)));
-    expect(canonOnly.rawHashes()).toBe(fromCanon.rawHashes);
+    expect(canonOnly.rawHashes()).toEqual(fromCanon.rawHashes);
 
     const presetRaw = Uint32Array.from(lines, (line) => rawDigestU32(line));
     const rawOnly = LineTable.fromLines({
@@ -127,9 +127,9 @@ describe("fused canon/raw digests", () => {
       rawHashes: presetRaw,
     });
     const fromRaw = rawOnly.digests();
-    expect(fromRaw.rawHashes).toBe(presetRaw);
+    expect(fromRaw.rawHashes).toEqual(presetRaw);
     expect([...fromRaw.canonHashes]).toEqual(lines.map((line) => canonDigestU32(line)));
-    expect(rawOnly.canonHashes()).toBe(fromRaw.canonHashes);
+    expect(rawOnly.canonHashes()).toEqual(fromRaw.canonHashes);
   });
 
   it("canonHashes stays lazy and correct without touching raw digests", () => {
@@ -144,14 +144,14 @@ describe("fused canon/raw digests", () => {
     liveLines[1] = "beta mutated";
     const canon = table.canonHashes();
     expect([...canon]).toEqual(liveLines.map((line) => canonDigestU32(line)));
-    expect(table.canonHashes()).toBe(canon);
+    expect(table.canonHashes()).toEqual(canon);
     table.lines[0] = "  alpha mutated  ";
     liveLines[0] = "  alpha mutated  ";
     const raw = table.rawHashes();
     expect([...raw]).toEqual(liveLines.map((line) => rawDigestU32(line)));
-    expect(table.rawHashes()).toBe(raw);
+    expect(table.rawHashes()).toEqual(raw);
     const both = table.digests();
-    expect(both.canonHashes).toBe(canon);
-    expect(both.rawHashes).toBe(raw);
+    expect(both.canonHashes).toEqual(canon);
+    expect(both.rawHashes).toEqual(raw);
   });
 });

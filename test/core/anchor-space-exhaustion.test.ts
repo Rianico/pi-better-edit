@@ -14,6 +14,7 @@ import {
   HASH_SPACE,
   HASH_SPACE_EXHAUSTED_PAYLOAD,
   HashIdentity,
+  nextFreeBit,
   USABLE_HASH_SPACE,
   contentOnlyHashes,
 } from "../../src/hashline/hash-identity.js";
@@ -34,7 +35,6 @@ const WORDS = Math.ceil(HASH_SPACE / 32);
 // SAFETY: the cast exposes the private per-line allocator the public paths call, the only way to reach the last usable bit without 14.7M anchors.
 const allocator = new HashIdentity() as unknown as {
   assignHash(used: Used, baseIdx: number, hint: { value: number }): string;
-  nextZeroBit(used: Used, start: number): number;
 };
 
 function spellingOf(idx: number): string {
@@ -130,15 +130,17 @@ describe("hash-space boundary (#389)", () => {
     });
     // SAFETY: the stand-in answers only the word index `getBit` reads, so it needs no typed-array internals.
     const used = { bits: bits as unknown as Uint32Array, count: HASH_SPACE };
-    expect(() => allocator.nextZeroBit(used, 0)).toThrow("E_LARGE_FILE");
+    expect(() => nextFreeBit(used, 0)).toThrow("E_LARGE_FILE");
     expect(reads).toBe(0);
   });
 
-  it("seeds occupancy at one factory and four per-call sites, and writes bits in one place", () => {
+  it("seeds occupancy at one factory, three cold dense sites plus one sparse site, and writes bits in one place", () => {
     const source = stripComments(readFileSync("src/hashline/hash-identity.ts", "utf-8"));
     expect(source.match(/\.set\(RESERVED_BITS\)/g)).toHaveLength(1);
-    expect(source.match(/const used = newUsedBits\(\)/g)).toHaveLength(4);
-    expect(source.match(/\.bits\[[^\]]*\] \|=/g)).toHaveLength(1);
+    expect(source.match(/const used = newDenseUsedBits\(/g)).toHaveLength(3);
+    expect(source.match(/const used = newSparseUsedBits\(/g)).toHaveLength(1);
+    expect(source.match(/\|= 1 << \(idx & 31\)/g)).toHaveLength(1);
+    expect(source.match(/\.bits\[[^\]]*\] \|=/g) ?? []).toHaveLength(0);
   });
 });
 

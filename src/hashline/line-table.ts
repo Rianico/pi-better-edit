@@ -3,7 +3,8 @@
  * position views, plus the used-anchor bits and allocation state a span-local splice clones.
  */
 import { DomainError } from "../domain-errors.js";
-import { snapshotHashFor } from "../snapshot-store";
+import { cacheKey } from "../snapshot-store";
+import { snapshotChecksumForHolder } from "./hasher.js";
 import { splitLines } from "../utils.js";
 import {
   HASH_PROBE_STRIDE,
@@ -14,7 +15,8 @@ import {
   fileBaseIndex,
   fillLineDigests,
   markAnchorUsedBit,
-  newAnchorUsedBits,
+  newSparseAnchorUsedBits,
+  lineDigestsU32,
   rawDigestU32,
 } from "./hash-identity.js";
 
@@ -34,7 +36,9 @@ export interface LineTableInit {
   usedBits?: AnchorUsedBits;
   usedMaxIndex?: number;
   snapshotHash?: string;
+  /** Seeded canon digests: length-gated only here — callers must validate them against `lines` before seeding (TurnFileState/materialize do). */
   canonHashes?: Uint32Array;
+  /** Seeded raw digests: length-gated only here — callers must validate them against `lines` before seeding. */
   rawHashes?: Uint32Array;
   lineStarts?: readonly number[];
 }
@@ -84,6 +88,13 @@ export class LineTable {
   private snapshotHashCache: string | undefined;
 
   private constructor(init: LineTableInit, owned: boolean) {
+    if (init.lineIds !== undefined && init.lineIds.length !== init.lines.length) {
+      throw new DomainError("E_INTERNAL_INVARIANT", {
+        message:
+          `LineTable carries ${init.lineIds.length} lineIds for ${init.lines.length} lines; ` +
+          "identity arrays must align one-per-line or be omitted (right-length nulls for unallocated).",
+      });
+    }
     this.content = init.content;
     this.lines = owned ? (init.lines as string[]) : [...init.lines];
     this.anchors = owned ? (init.anchors as string[]) : [...init.anchors];
@@ -96,8 +107,18 @@ export class LineTable {
     this.blockedSeed = init.blockedHashes === undefined ? [] : [...init.blockedHashes];
     this.usedBits = init.usedBits;
     this.usedMaxIndex = init.usedMaxIndex ?? -1;
-    this.canonCache = init.canonHashes;
-    this.rawCache = init.rawHashes;
+    this.canonCache =
+      init.canonHashes !== undefined && init.canonHashes.length === init.lines.length
+        ? owned
+          ? init.canonHashes
+          : Uint32Array.from(init.canonHashes)
+        : undefined;
+    this.rawCache =
+      init.rawHashes !== undefined && init.rawHashes.length === init.lines.length
+        ? owned
+          ? init.rawHashes
+          : Uint32Array.from(init.rawHashes)
+        : undefined;
     this.startsCache = init.lineStarts;
     this.snapshotHashCache = init.snapshotHash;
   }
@@ -127,7 +148,7 @@ export class LineTable {
 
   private ensureUsedBits(): void {
     if (this.usedBits !== undefined) return;
-    const bits = newAnchorUsedBits();
+    const bits = newSparseAnchorUsedBits();
     let maxIndex = -1;
     for (const anchor of this.anchors) {
       const index = markAnchorUsedBit(bits, anchor);
@@ -149,7 +170,7 @@ export class LineTable {
       }
       this.canonCache = out;
     }
-    return this.canonCache;
+    return Uint32Array.from(this.canonCache);
   }
 
   rawHashes(): Uint32Array {
@@ -160,12 +181,15 @@ export class LineTable {
       }
       this.rawCache = out;
     }
-    return this.rawCache;
+    return Uint32Array.from(this.rawCache);
   }
 
   digests(): { canonHashes: Uint32Array; rawHashes: Uint32Array } {
     if (this.canonCache !== undefined && this.rawCache !== undefined) {
-      return { canonHashes: this.canonCache, rawHashes: this.rawCache };
+      return {
+        canonHashes: Uint32Array.from(this.canonCache),
+        rawHashes: Uint32Array.from(this.rawCache),
+      };
     }
     if (this.canonCache === undefined && this.rawCache === undefined) {
       const canonHashes = new Uint32Array(this.lines.length);
@@ -178,7 +202,10 @@ export class LineTable {
     } else {
       this.rawCache = Uint32Array.from(this.lines, (line) => rawDigestU32(line));
     }
-    return { canonHashes: this.canonCache!, rawHashes: this.rawCache! };
+    return {
+      canonHashes: Uint32Array.from(this.canonCache!),
+      rawHashes: Uint32Array.from(this.rawCache!),
+    };
   }
 
   lineStarts(): readonly number[] {
@@ -187,7 +214,8 @@ export class LineTable {
   }
 
   snapshotHash(): string {
-    this.snapshotHashCache ??= snapshotHashFor(this.content);
+    // Ref: docs/spec/content-addressed-line-identity-mvcc.md — mint this table's holder token from its own content so finalize's committed lookup verifies by lookup.
+    this.snapshotHashCache ??= cacheKey(snapshotChecksumForHolder(this, this.content));
     return this.snapshotHashCache;
   }
 
@@ -269,6 +297,50 @@ export class LineTable {
       anchors[index] = allocated.anchor;
       if (allocated.index > maxIndex) maxIndex = allocated.index;
     }
+    const ascending = [...ordered].reverse();
+    const spliceDigestPair = (): {
+      canonHashes: Uint32Array | undefined;
+      rawHashes: Uint32Array | undefined;
+    } => {
+      const wantCanon =
+        this.canonCache !== undefined && this.canonCache.length === this.lines.length;
+      const wantRaw = this.rawCache !== undefined && this.rawCache.length === this.lines.length;
+      if (!wantCanon && !wantRaw) return { canonHashes: undefined, rawHashes: undefined };
+      const canonOut = wantCanon ? new Uint32Array(resultLines.length) : undefined;
+      const rawOut = wantRaw ? new Uint32Array(resultLines.length) : undefined;
+      let src = 0;
+      let dst = 0;
+      const copyRun = (end: number): void => {
+        if (canonOut !== undefined) canonOut.set(this.canonCache!.subarray(src, end), dst);
+        if (rawOut !== undefined) rawOut.set(this.rawCache!.subarray(src, end), dst);
+        dst += end - src;
+        src = end;
+      };
+      for (const span of ascending) {
+        const start = Math.min(this.lines.length, Math.max(0, span.startLine - 1));
+        const replaced =
+          span.startLine <= span.endLine
+            ? Math.min(this.lines.length - start, span.endLine - span.startLine + 1)
+            : 0;
+        copyRun(start);
+        for (const line of span.lines) {
+          if (canonOut !== undefined && rawOut !== undefined) {
+            const fused = lineDigestsU32(line);
+            canonOut[dst] = fused.canonHash;
+            rawOut[dst] = fused.rawHash;
+          } else if (canonOut !== undefined) {
+            canonOut[dst] = canonDigestU32(line);
+          } else {
+            rawOut![dst] = rawDigestU32(line);
+          }
+          dst++;
+        }
+        src += replaced;
+      }
+      copyRun(this.lines.length);
+      return { canonHashes: canonOut, rawHashes: rawOut };
+    };
+    const { canonHashes, rawHashes } = spliceDigestPair();
     return LineTable.fromOwned({
       content: input.content,
       lines: resultLines,
@@ -277,6 +349,8 @@ export class LineTable {
       ...(this.blockedSeed.length > 0 ? { blockedHashes: this.blockedSeed } : {}),
       usedBits: used,
       usedMaxIndex: maxIndex,
+      ...(canonHashes !== undefined ? { canonHashes } : {}),
+      ...(rawHashes !== undefined ? { rawHashes } : {}),
     });
   }
 }

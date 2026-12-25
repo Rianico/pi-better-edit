@@ -14,6 +14,7 @@ import {
   HASH_LEN,
   HASH_SPACE,
   HashIdentity,
+  allocateAnchorBit,
   MAX_HASH_LINES,
   USABLE_HASH_SPACE,
   contentOnlyHashes,
@@ -45,9 +46,6 @@ function indexToSpelling(idx: number): string {
   return out;
 }
 const SUBCUBE_START = spellingToIndex("0".repeat(HASH_LEN));
-const productionProbe = new HashIdentity() as unknown as {
-  nextZeroBit(used: { bits: Uint32Array; count: number }, start: number): number;
-};
 describe("all-digit anchor reservation", () => {
   it("derives the usable space from the alphabet with no new literals", () => {
     expect(USABLE_HASH_SPACE).toBe(HASH_SPACE - 10 ** HASH_LEN);
@@ -103,18 +101,21 @@ describe("all-digit anchor reservation", () => {
       }
       reservedOnly[idx >>> 5]! |= 1 << (idx & 31);
     }
-    const landed = productionProbe.nextZeroBit(
+    const landed = allocateAnchorBit(
       { bits: reservedOnly, count: digitIdx.length ** HASH_LEN },
       SUBCUBE_START,
-    );
+      { value: SUBCUBE_START },
+    ).index;
     expect(DIGIT_ANCHOR_RE.test(indexToSpelling(landed))).toBe(false);
     const FREE = 100;
     expect(DIGIT_ANCHOR_RE.test(indexToSpelling(FREE))).toBe(false);
-    const singleFree = new Uint32Array(words).fill(0xff_ff_ff_ff);
-    singleFree[FREE >>> 5]! &= ~(1 << (FREE & 31));
-    const singleFreeUsed = { bits: singleFree, count: HASH_SPACE - 1 };
     for (const start of [0, SUBCUBE_START, HASH_SPACE - 1]) {
-      expect(productionProbe.nextZeroBit(singleFreeUsed, start)).toBe(FREE);
+      const singleFree = new Uint32Array(words).fill(0xff_ff_ff_ff);
+      singleFree[FREE >>> 5]! &= ~(1 << (FREE & 31));
+      const singleFreeUsed = { bits: singleFree, count: HASH_SPACE - 1 };
+      expect(spellingToIndex(allocateAnchorBit(singleFreeUsed, 0, { value: start }).anchor)).toBe(
+        FREE,
+      );
     }
   });
 

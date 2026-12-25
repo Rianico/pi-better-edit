@@ -144,14 +144,14 @@ describe("hash store open error handling", () => {
 
   it("retries a transient busy error on statement execution", async () => {
     const { loadHashStore, shutdownHashStore } = await import("../../src/hash-store");
-    const { upsertSnapshot } = await import("../../src/snapshot-store");
+    const { snapshotHashFor, upsertSnapshot } = await import("../../src/snapshot-store");
     shutdownHashStore();
     const store = await loadHashStore();
     state.busyOnce = busyError("database is locked");
     expect(() => {
       upsertSnapshot(store, {
         path: "/p.ts",
-        snapshotHash: "checksum",
+        snapshotHash: snapshotHashFor("x\n"),
         lineCount: 1,
         hashes: ["AAAA"],
         content: "x\n",
@@ -162,7 +162,7 @@ describe("hash store open error handling", () => {
 
   it("propagates a persistent busy error after exhausting retries", async () => {
     const { loadHashStore, shutdownHashStore } = await import("../../src/hash-store");
-    const { upsertSnapshot } = await import("../../src/snapshot-store");
+    const { snapshotHashFor, upsertSnapshot } = await import("../../src/snapshot-store");
     shutdownHashStore();
     const store = await loadHashStore();
     state.busyOnce = busyError("database is locked");
@@ -171,7 +171,7 @@ describe("hash store open error handling", () => {
     expect(() => {
       upsertSnapshot(store, {
         path: "/p.ts",
-        snapshotHash: "checksum",
+        snapshotHash: snapshotHashFor("x\n"),
         lineCount: 1,
         hashes: ["AAAA"],
         content: "x\n",

@@ -4,17 +4,24 @@
  * outlives the turn.
  */
 import type { HashStore } from "../hash-store.js";
-import { canonicalAnchorPath } from "../hashline/hash-identity.js";
+import { canonicalAnchorPath, fillLineDigests } from "../hashline/hash-identity.js";
 import type { LeaseSpanSource } from "../hashline/resolve.js";
-import { xxh32 } from "../hashline/hasher.js";
+import { xxh32, type SnapshotChecksumHolder } from "../hashline/hasher.js";
 import { LineTable, type LineSpliceSpan } from "../hashline/line-table.js";
 import { splitLines } from "../utils.js";
-import { lineIdsByLine, positionsByIdentity } from "../snapshot-store";
+import {
+  digestsMatchLines,
+  isCurrentSnapshotEpoch,
+  lineIdsByLine,
+  rowBoundLoadedViewMeta,
+  snapshotHashFor,
+} from "../snapshot-store";
 import {
   buildServedAnchorEvidence,
   type ServedAnchorEvidence,
 } from "../served-session/serve-render.js";
 import { activeLeasesByAnchor, createLeaseSpanSource } from "./lease-span-source.js";
+import type { LoadedSnapshotView } from "../snapshot-lineage.js";
 
 export interface TurnFileStateInput {
   store: HashStore;
@@ -29,9 +36,93 @@ export interface TurnFileStateInput {
   retiredHashes?: Iterable<string>;
   lineIds?: readonly (number | null)[];
   isPreview?: boolean;
-  usePositionsByIdentity?: boolean;
+  snapshotHash?: string;
+  snapshotView?: LoadedSnapshotView;
+  canonHashes?: Uint32Array;
+  rawHashes?: Uint32Array;
+  snapshotHashHolder?: SnapshotChecksumHolder;
 }
 
+/** Cheap content-binding check for view-seeded digests (#453 round-2): the view's canon (and raw, when the row carries raw evidence) must reproduce `lines` exactly before either seeds the table. */
+function viewDigestsMatchLines(
+  lines: readonly string[],
+  canonHashes: Uint32Array,
+  rawHashes: Uint32Array | undefined,
+): boolean {
+  if (rawHashes !== undefined) return digestsMatchLines(lines, canonHashes, rawHashes);
+  if (canonHashes.length !== lines.length) return false;
+  const expectedCanon = new Uint32Array(lines.length);
+  const expectedRaw = new Uint32Array(lines.length);
+  fillLineDigests(lines, expectedCanon, expectedRaw);
+  for (let index = 0; index < lines.length; index++) {
+    if (canonHashes[index] !== expectedCanon[index]) return false;
+  }
+  return true;
+}
+
+/**
+ * Validate every supplied digest seed against `lines` (#453 round-3): a pair is kept only when
+ * `digestsMatchLines` reproduces the lines exactly; a single supplied array is kept only when
+ * it matches on its own. Anything mismatched is dropped (never seeded), so a stale caller cache
+ * cannot poison the table — the view digests or a fresh fill take its place.
+ */
+function validatedSuppliedDigests(
+  lines: readonly string[],
+  canonHashes: Uint32Array | undefined,
+  rawHashes: Uint32Array | undefined,
+): { canonHashes?: Uint32Array; rawHashes?: Uint32Array } | undefined {
+  if (canonHashes !== undefined && rawHashes !== undefined) {
+    return digestsMatchLines(lines, canonHashes, rawHashes)
+      ? { canonHashes, rawHashes }
+      : undefined;
+  }
+  if (canonHashes !== undefined) {
+    return viewDigestsMatchLines(lines, canonHashes, undefined) ? { canonHashes } : undefined;
+  }
+  if (rawHashes !== undefined) {
+    if (rawHashes.length !== lines.length) return undefined;
+    const expectedCanon = new Uint32Array(lines.length);
+    const expectedRaw = new Uint32Array(lines.length);
+    fillLineDigests(lines, expectedCanon, expectedRaw);
+    for (let index = 0; index < lines.length; index++) {
+      if (rawHashes[index] !== expectedRaw[index]) return undefined;
+    }
+    return { rawHashes };
+  }
+  return undefined;
+}
+/** Elementwise equality for two same-length digest words (#453 round-3 follow-up: the cheap view-vs-supplied compare that replaces a second whole-file digest fill). */
+function digestWordsEqual(a: Uint32Array, b: Uint32Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let index = 0; index < a.length; index++) if (a[index] !== b[index]) return false;
+  return true;
+}
+
+/**
+ * The decoded view digests when already-validated supplied digests bound them (#453 round-3
+ * follow-up): supplied digests are a deterministic function of `lines`, so a view whose
+ * digests equal the validated supplied words matches `lines` too — no second fill. Shapes
+ * the supplied words cannot bound (raw-only supplied, or a raw-bearing view under canon-only
+ * supplied) drop the view conservatively; the no-supplied path still fills and compares.
+ */
+function viewDigestsBoundBySupplied(
+  decoded: { canonHashes: Uint32Array; rawHashes: Uint32Array | undefined },
+  supplied: { canonHashes?: Uint32Array; rawHashes?: Uint32Array },
+): { canonHashes: Uint32Array; rawHashes: Uint32Array | undefined } | undefined {
+  if (supplied.canonHashes !== undefined && supplied.rawHashes !== undefined) {
+    return digestWordsEqual(decoded.canonHashes, supplied.canonHashes) &&
+      (decoded.rawHashes === undefined || digestWordsEqual(decoded.rawHashes, supplied.rawHashes))
+      ? decoded
+      : undefined;
+  }
+  if (supplied.canonHashes !== undefined) {
+    return decoded.rawHashes === undefined &&
+      digestWordsEqual(decoded.canonHashes, supplied.canonHashes)
+      ? decoded
+      : undefined;
+  }
+  return undefined;
+}
 export class TurnFileState {
   readonly store: HashStore;
   readonly sessionKey: string;
@@ -41,6 +132,8 @@ export class TurnFileState {
   readonly servedEvidence: ServedAnchorEvidence;
   readonly blockedHashes: Set<string>;
   readonly isPreview: boolean;
+  /** The load view this state actually consumed (branded, hash-equal, digest-verified #453 round-2); `undefined` when seeding fell back to lookup/fresh hashing. Threaded to finalize/upsert. */
+  readonly snapshotView: LoadedSnapshotView | undefined;
   private readonly leasedPositions = new Map<number, number>();
   private readonly leaseSource: LeaseSpanSource;
   private table: LineTable;
@@ -64,28 +157,64 @@ export class TurnFileState {
     }
     const lines = input.lines ?? splitLines(input.content);
     this.originalLineCount = lines.length;
+    const suppliedDigests = validatedSuppliedDigests(lines, input.canonHashes, input.rawHashes);
+    const expectedHash = input.snapshotHash ?? snapshotHashFor(input.content);
+    const view = input.snapshotView;
+    const viewMeta = rowBoundLoadedViewMeta(view);
+    const viewIdentityValid =
+      view !== undefined &&
+      viewMeta !== null &&
+      viewMeta.path === this.absolutePath &&
+      viewMeta.snapshotHash === expectedHash &&
+      view.snapshotHash === expectedHash &&
+      viewMeta.snapshotId === view.snapshotId &&
+      view.lineCount === lines.length &&
+      isCurrentSnapshotEpoch(view.snapshotHash);
+    const decodedViewDigests = viewIdentityValid ? view!.digests() : undefined;
+    // Ref: docs/spec/content-addressed-line-identity-mvcc.md — at most one whole-file digest fill validates this turn's seeds: validated supplied digests bound the view by comparison; with no supplied digests the view itself is filled-and-compared, exactly as round-3.
+    const viewDigests =
+      decodedViewDigests === undefined
+        ? undefined
+        : suppliedDigests !== undefined
+          ? viewDigestsBoundBySupplied(decodedViewDigests, suppliedDigests)
+          : viewDigestsMatchLines(
+                lines,
+                decodedViewDigests.canonHashes,
+                decodedViewDigests.rawHashes,
+              )
+            ? decodedViewDigests
+            : undefined;
+    this.snapshotView = viewDigests !== undefined ? view : undefined;
     const lineIds =
-      input.lineIds ?? lineIdsByLine(this.store, this.absolutePath, input.content, lines);
+      input.lineIds ??
+      (viewDigests !== undefined && view !== undefined
+        ? Array.from(view.lineIds())
+        : lineIdsByLine(
+            this.store,
+            this.absolutePath,
+            input.content,
+            lines,
+            input.snapshotHash,
+            undefined,
+            input.snapshotHashHolder,
+          ));
+    const canonSeed = suppliedDigests?.canonHashes ?? viewDigests?.canonHashes;
+    const rawSeed = suppliedDigests?.rawHashes ?? viewDigests?.rawHashes;
     this.table = LineTable.fromLines({
       content: input.content,
       lines,
       anchors: input.anchors,
       lineIds,
       blockedHashes: this.blockedHashes,
+      ...(input.snapshotHash !== undefined ? { snapshotHash: input.snapshotHash } : {}),
+      ...(canonSeed !== undefined ? { canonHashes: canonSeed } : {}),
+      ...(rawSeed !== undefined ? { rawHashes: rawSeed } : {}),
     });
 
     const byAnchor = activeLeasesByAnchor(this.store, this.sessionKey, this.absolutePath);
     const leasedIds = new Set<number>();
     for (const lease of byAnchor.values()) leasedIds.add(lease.line_id);
-    if (input.usePositionsByIdentity === true) {
-      for (const [lineId, line] of positionsByIdentity(
-        this.store,
-        this.absolutePath,
-        input.content,
-      )) {
-        if (leasedIds.has(lineId)) this.leasedPositions.set(lineId, line);
-      }
-    } else if (leasedIds.size > 0) {
+    if (leasedIds.size > 0) {
       for (let index = 0; index < lineIds.length; index++) {
         const id = lineIds[index];
         if (typeof id === "number" && leasedIds.has(id)) {

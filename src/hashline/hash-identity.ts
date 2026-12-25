@@ -7,7 +7,15 @@ import type {
   SnapshotLineageLine,
 } from "../snapshot-store";
 import { pairLineage, type LineageLine } from "./patience-pairing.js";
-import { xxh32, contentChecksum, initHasher } from "./hasher.js";
+import {
+  xxh32,
+  contentChecksum,
+  initHasher,
+  parseSnapshotEpochShape,
+  registerSnapshotChecksum,
+  verifiedSnapshotChecksum,
+  type SnapshotChecksumHolder,
+} from "./hasher.js";
 import { HASH_LEN, ALPHA, ALPHA_RE, HASH_CLASS } from "./alphabet.js";
 import { reportDiagnostic } from "../diagnostics.js";
 
@@ -45,6 +53,25 @@ export interface HashOptions {
    * alignment entirely.
    */
   retiredHashes?: Set<string>;
+  /**
+   * Precomputed `file_snapshots.snapshot_hash` for `content` (#453): a lookup hint only. The
+   * store lookup verifies it against `content` (one checksum) before honoring it, and upserts
+   * never reuse its checksum — a stale key with no matching row is recomputed, never trusted.
+   */
+  snapshotHash?: string;
+  /**
+   * Decoded-content holder the snapshot hash was minted from (#453 round-3 follow-up):
+   * when the store lookup's token registry binds this holder to this `content` string and
+   * the supplied hash, verification is a lookup instead of a recompute. Absent on
+   * external/legacy paths, which recompute once at the boundary as before.
+   */
+  snapshotHashHolder?: SnapshotChecksumHolder;
+  /** OUT-param: on a store cache hit reached through `HashSnapshotIO.getView`, the byte-backed view (#453). */
+  snapshotViewOut?: { view?: import("../snapshot-lineage.js").LoadedSnapshotView };
+  /** OUT-param: digests decoded from a cache-hit view, single pass (#453). */
+  digestsOut?: { canonHashes?: Uint32Array; rawHashes?: Uint32Array };
+  /** OUT-param: aligned/cache-hit line identities in line order (`null` = unpaired/fresh), single pass (#453 round-1 M2). */
+  lineIdsOut?: { lineIds?: (number | null)[] };
 }
 
 /**
@@ -92,6 +119,11 @@ const DIGIT_CHARS = ALPHA.split("").filter((c) => c >= "0" && c <= "9");
 const RESERVED_HASH_SPELLINGS = DIGIT_CHARS.length ** HASH_LEN;
 export const USABLE_HASH_SPACE = HASH_SPACE - RESERVED_HASH_SPELLINGS;
 export const DIGIT_ANCHOR_RE = new RegExp(`^[${DIGIT_CHARS.join("")}]{${HASH_LEN}}$`);
+/** The single dense-bit writer (#453 round-2 P3): every bitset mutation — reserved band, sparse promotion, allocation — funnels here so occupancy can never be written in two shapes. */
+function writeUsedBit(words: Uint32Array, idx: number): void {
+  words[idx >>> 5] |= 1 << (idx & 31);
+}
+
 const RESERVED_BITS: Uint32Array = (() => {
   const digitIdx = DIGIT_CHARS.map((c) => ALPHA.indexOf(c));
   const radix = digitIdx.length;
@@ -106,7 +138,7 @@ const RESERVED_BITS: Uint32Array = (() => {
       m = Math.floor(m / radix);
       mult *= base;
     }
-    bits[idx >>> 5] |= 1 << (idx & 31);
+    writeUsedBit(bits, idx);
   }
   return bits;
 })();
@@ -123,16 +155,116 @@ export const HASH_SPACE_EXHAUSTED_PAYLOAD = {
  * per call, matching the bitset lifetime, and both start with the reserved all-digit band.
  */
 interface UsedBits {
-  readonly bits: Uint32Array;
+  bits: Uint32Array;
   count: number;
+  /** Sparse mode (#453): the open-addressed index set below; `undefined` once promoted to the full bitset. */
+  sparse?: SparseUsedIndexSet | undefined;
 }
 
-function newUsedBits(): UsedBits {
+/** Empty-slot sentinel for the sparse index table. Every valid anchor index is `< HASH_SPACE` (14,776,336), so `UINT32_MAX` can never collide with a real entry. */
+export const SPARSE_INDEX_EMPTY = 0xffff_ffff;
+
+/**
+ * Open-addressed used-anchor index set (#453 round-2): a power-of-two `Uint32Array` table keyed by
+ * anchor index, linear probing, doubling growth at 50% load. Capacity stays sub-linear in the file
+ * size (a 100k-line file needs a 262,144-slot / 1MiB table vs the 1.85MiB / 461,761-word bitset a
+ * clone would otherwise slice per span) and promotion to the dense bitset happens only near
+ * saturation of the usable hash space — practically unreachable for any real file.
+ */
+export interface SparseUsedIndexSet {
+  table: Uint32Array;
+  /** Non-reserved entries held (excludes the all-digit reservation, which sparse mode checks by predicate). */
+  size: number;
+  /** Promotion threshold: past this many entries the set promotes to the full bitset. */
+  promoteAt: number;
+}
+
+/** Non-reserved entries a sparse used-anchor set holds before promotion to the full bitset (#453 round-3): the size crossover where sparse-table bytes meet bitset bytes. The bitset is `BITSET_WORDS` words (461,761 words ≈ 1.85MiB); the sparse table is a power-of-two `Uint32Array` grown at >50% load, so at the 131,072-entry threshold its length is 262,144 slots × 4B = 1MiB — past that the dense bitset is no larger, so promote there. A 100k-line file (262,144 sparse slots) stays sparse. */
+export const SPARSE_USED_THRESHOLD = 2 ** Math.floor(Math.log2(BITSET_WORDS)) / 2;
+
+/** Expected used entries above which a *cold-start* used-set (`newDenseUsedBits`) starts as the full bitset instead of sparse (#453 follow-up: sparse only wins below ~1k entries on a cold walk; measured cold-read-30k +101M instructions with `Set`-based sparse at 30k). Whole-file cold walks (content-only, file-scoped, alignment) take this branch once expected >1024 — cache-miss/drift loads included; the edit/splice paths (stable remap, `LineTable` splice) start sparse via `newSparseUsedBits` instead. */
+export const BITSET_MIN_EXPECTED_USED = 1024;
+const DIGIT_INDEX: readonly boolean[] = (() => {
+  const flags = Array.from<boolean>({ length: ALPHA.length }).fill(false);
+  for (const ch of DIGIT_CHARS) flags[ALPHA.indexOf(ch)] = true;
+  return flags;
+})();
+
+/** The all-digit reservation as a predicate on an anchor index (#453 sparse mode): every base-`ALPHA` digit is a digit char. */
+function isReservedIndex(idx: number): boolean {
+  let rest = idx;
+  for (let j = 0; j < HASH_LEN; j++) {
+    if (!DIGIT_INDEX[rest % ALPHA.length]) return false;
+    rest = (rest / ALPHA.length) | 0;
+  }
+  return true;
+}
+
+function sparseSlot(table: Uint32Array, idx: number): number {
+  return (Math.imul(idx, 2654435761) >>> 0) & (table.length - 1);
+}
+
+function sparseHas(set: SparseUsedIndexSet, idx: number): boolean {
+  const { table } = set;
+  const mask = table.length - 1;
+  let slot = sparseSlot(table, idx);
+  for (;;) {
+    const value = table[slot]!;
+    if (value === SPARSE_INDEX_EMPTY) return false;
+    if (value === idx) return true;
+    slot = (slot + 1) & mask;
+  }
+}
+
+function sparseInsertRaw(table: Uint32Array, idx: number): void {
+  const mask = table.length - 1;
+  let slot = sparseSlot(table, idx);
+  while (table[slot] !== SPARSE_INDEX_EMPTY) slot = (slot + 1) & mask;
+  table[slot] = idx;
+}
+
+function sparseGrow(set: SparseUsedIndexSet): void {
+  const grown = new Uint32Array(set.table.length * 2).fill(SPARSE_INDEX_EMPTY);
+  for (const idx of set.table) {
+    if (idx !== SPARSE_INDEX_EMPTY) sparseInsertRaw(grown, idx);
+  }
+  set.table = grown;
+}
+
+function newSparseIndexSet(promoteAt: number): SparseUsedIndexSet {
+  return { table: new Uint32Array(16).fill(SPARSE_INDEX_EMPTY), size: 0, promoteAt };
+}
+
+function fullUsedBits(): UsedBits {
   const bits = new Uint32Array(BITSET_WORDS);
   bits.set(RESERVED_BITS);
   return { bits, count: RESERVED_HASH_SPELLINGS };
 }
 
+/** Cold-start used-set (#453 round-2): dense when the expected size dwarfs the sparse crossover, sparse otherwise. Only whole-file walks that allocate every anchor up front may use this. */
+function newDenseUsedBits(expectedUsed = 0): UsedBits {
+  if (expectedUsed > BITSET_MIN_EXPECTED_USED) return fullUsedBits();
+  return newSparseUsedBits();
+}
+
+/** Sparse used-set regardless of expected size (#453 round-2): the splice/edit path clones this per span, so it must never allocate the 1.85MB bitset for a large file; promotion past `SPARSE_USED_THRESHOLD` (the sparse/bitset byte crossover, ~131k entries) falls back to the full bitset. `promoteAt` exists so tests can pin promotion at a small threshold without filling the hash space. */
+function newSparseUsedBits(promoteAt: number = SPARSE_USED_THRESHOLD): UsedBits {
+  return {
+    bits: new Uint32Array(0),
+    count: RESERVED_HASH_SPELLINGS,
+    sparse: newSparseIndexSet(promoteAt),
+  };
+}
+
+function promoteUsedBits(used: UsedBits): void {
+  const promoted = fullUsedBits();
+  for (const idx of used.sparse!.table) {
+    if (idx !== SPARSE_INDEX_EMPTY) writeUsedBit(promoted.bits, idx);
+  }
+  used.bits = promoted.bits;
+  used.count = promoted.count + used.sparse!.size;
+  used.sparse = undefined;
+}
 export const HASH_PROBE_STRIDE = ALPHA.length ** 2 + ALPHA.length + 1;
 
 /**
@@ -163,6 +295,14 @@ export const CANON_VERSION = 4;
  */
 export const ANCHOR_GENERATION = 2;
 
+/** A precomputed snapshot hash is trusted only when it parses under the single epoch-shape validator (`hasher.ts`, shared with `snapshot-store/epoch.ts`) naming the current epoch (#453 round-3): malformed keys like `4:2:`, `4:2:a:b` or a non-16-hex checksum fall back to a recomputed checksum. Shape alone does not bind the key to any content — callers verify that separately (see `hashesFor`). */
+function currentEpochSnapshotHash(hash: string | undefined): string | undefined {
+  const epoch = parseSnapshotEpochShape(hash);
+  if (epoch === undefined) return undefined;
+  return epoch.canonVersion === CANON_VERSION && epoch.anchorGeneration === ANCHOR_GENERATION
+    ? hash
+    : undefined;
+}
 /**
  * An explicit code-point list, never a Unicode property escape: \p{White_Space} and \p{Cf}
  * drift with engine versions while a versioned canon must be a frozen function (issue #22).
@@ -264,6 +404,61 @@ export function fillLineDigests(
     rawOut[index] = rawHash;
   }
 }
+/**
+ * Provenance token for in-process-computed line digests (#453 round-3): module-private
+ * registries keyed by the exact pair `mintBrandedLineDigests` returned, holding the registry's
+ * own copies. `alignToLatestLineage` mints the pair it just computed from the same lines it
+ * aligned, so snapshot materialization can trust the registry copies (fetched via
+ * `brandedLineDigestsOf`, which slice-copies again) instead of rehashing every line. This is
+ * module-boundary provenance, not cryptographic unforgeability: any code inside this process
+ * that obtains the returned pair object holds the token, by design.
+ */
+const brandedDigestCopies = new WeakMap<
+  Uint32Array,
+  { canonHashes: Uint32Array; rawHashes: Uint32Array }
+>();
+const brandedDigestCanonByRaw = new WeakMap<Uint32Array, Uint32Array>();
+
+/**
+ * Mint a branded digest pair from digests just computed in-process (alignment site only,
+ * #453 round-3; deliberately NOT exported, so no caller outside this module can mint one).
+ * The returned arrays are fresh copies; the registry privately stores its OWN copies keyed by
+ * the returned pair, so later mutation of the returned arrays cannot corrupt what
+ * `brandedLineDigestsOf` hands materialization. Provenance is module-boundary only: within
+ * this process, holding the returned pair is the token.
+ */
+function mintBrandedLineDigests(
+  canonHashes: Uint32Array,
+  rawHashes: Uint32Array,
+): { canonHashes: Uint32Array; rawHashes: Uint32Array } {
+  const returnedCanon = Uint32Array.from(canonHashes);
+  const returnedRaw = Uint32Array.from(rawHashes);
+  brandedDigestCopies.set(returnedCanon, {
+    canonHashes: Uint32Array.from(canonHashes),
+    rawHashes: Uint32Array.from(rawHashes),
+  });
+  brandedDigestCanonByRaw.set(returnedRaw, returnedCanon);
+  return { canonHashes: returnedCanon, rawHashes: returnedRaw };
+}
+
+/** True only for the exact canon/raw pair `mintBrandedLineDigests` minted — never for copies or caller arrays. */
+export function isBrandedLineDigests(canonHashes: Uint32Array, rawHashes: Uint32Array): boolean {
+  return brandedDigestCanonByRaw.get(rawHashes) === canonHashes;
+}
+
+/** Fresh copies of the registry's private digests for a branded pair, or `undefined` when unbranded. Materialization slice-copies at this trust site so neither the registry copies nor the caller's arrays are ever persisted by reference. */
+export function brandedLineDigestsOf(
+  canonHashes: Uint32Array,
+  rawHashes: Uint32Array,
+): { canonHashes: Uint32Array; rawHashes: Uint32Array } | undefined {
+  if (!isBrandedLineDigests(canonHashes, rawHashes)) return undefined;
+  const stored = brandedDigestCopies.get(canonHashes)!;
+  return {
+    canonHashes: Uint32Array.from(stored.canonHashes),
+    rawHashes: Uint32Array.from(stored.rawHashes),
+  };
+}
+
 const ALPHA_INDEX = new Int16Array(256).fill(-1);
 for (let i = 0; i < ALPHA.length; i++) ALPHA_INDEX[ALPHA.charCodeAt(i)] = i;
 
@@ -346,18 +541,34 @@ function anchorSpelling(idx: number): string {
 }
 
 function getUsedBit(used: UsedBits, idx: number): boolean {
+  if (used.sparse !== undefined) return isReservedIndex(idx) || sparseHas(used.sparse, idx);
   return ((used.bits[idx >>> 5] >>> (idx & 31)) & 1) !== 0;
 }
 
 function setUsedBit(used: UsedBits, idx: number): void {
+  if (used.sparse !== undefined) {
+    const sparse = used.sparse;
+    if (isReservedIndex(idx) || sparseHas(sparse, idx)) return;
+    if (sparse.size + 1 > sparse.promoteAt) {
+      promoteUsedBits(used);
+      writeUsedBit(used.bits, idx);
+      used.count++;
+      return;
+    }
+    if ((sparse.size + 1) * 2 > sparse.table.length) sparseGrow(sparse);
+    sparseInsertRaw(sparse.table, idx);
+    sparse.size++;
+    used.count++;
+    return;
+  }
   const word = idx >>> 5;
   const mask = 1 << (idx & 31);
   if ((used.bits[word] & mask) !== 0) return;
-  used.bits[word] |= mask;
+  writeUsedBit(used.bits, idx);
   used.count++;
 }
 
-function nextFreeBit(used: UsedBits, start: number): number {
+export function nextFreeBit(used: UsedBits, start: number): number {
   const totalBits = HASH_SPACE;
   if (used.count === totalBits) {
     throw new DomainError("E_LARGE_FILE", HASH_SPACE_EXHAUSTED_PAYLOAD);
@@ -385,12 +596,33 @@ function allocateUsedIndex(used: UsedBits, baseIdx: number, hint: { value: numbe
 
 export type AnchorUsedBits = UsedBits;
 
+/** Default used-set (#453 round-3): the one sparse constructor path. Dense cold walks ask `newDenseAnchorUsedBits` explicitly. */
 export function newAnchorUsedBits(): AnchorUsedBits {
-  const state = newUsedBits();
-  return state;
+  return newSparseUsedBits();
+}
+
+/** Cold-start used-set (#453 round-2): dense above `BITSET_MIN_EXPECTED_USED`, sparse below. Whole-file walks only — never the splice/edit path. */
+export function newDenseAnchorUsedBits(expectedUsed = 0): AnchorUsedBits {
+  return newDenseUsedBits(expectedUsed);
+}
+
+/** Sparse-first used-set for the LineTable splice path (#453 round-2): never eager-dense for a large expected count. `promoteAt` is a test seam for pinning promotion at a small threshold. */
+export function newSparseAnchorUsedBits(promoteAt: number = SPARSE_USED_THRESHOLD): AnchorUsedBits {
+  return newSparseUsedBits(promoteAt);
 }
 
 export function cloneAnchorUsedBits(used: AnchorUsedBits): AnchorUsedBits {
+  if (used.sparse !== undefined) {
+    return {
+      bits: new Uint32Array(0),
+      count: used.count,
+      sparse: {
+        table: used.sparse.table.slice(),
+        size: used.sparse.size,
+        promoteAt: used.sparse.promoteAt,
+      },
+    };
+  }
   return { bits: used.bits.slice(), count: used.count };
 }
 
@@ -410,30 +642,8 @@ export function allocateAnchorBit(
 }
 
 export class HashIdentity {
-  private idxToHash(idx: number): string {
-    return anchorSpelling(idx);
-  }
-
-  /**
-   * Direct materialization, no memo (#384): the char-code table makes one anchor ~12 ns, cheaper
-   * than the Map hit (~24 ns) it would avoid, and the memo was pure overhead on the exhaustion
-   * path (every allocation a miss, plus a clear per 200k entries). The former
-   * `HASH_CACHE_MAX_ENTRIES` bound is retired with it; `idxToHash` is pure, so output is unchanged.
-   */
-  private hashAt(idx: number): string {
-    return anchorSpelling(idx);
-  }
-
-  private getBit(used: UsedBits, idx: number): boolean {
-    return getUsedBit(used, idx);
-  }
-
   private setBit(used: UsedBits, idx: number): void {
     setUsedBit(used, idx);
-  }
-
-  private nextZeroBit(used: UsedBits, start: number): number {
-    return nextFreeBit(used, start);
   }
 
   private assignHash(used: UsedBits, baseIdx: number, hint: { value: number }): string {
@@ -454,8 +664,9 @@ export class HashIdentity {
   private newLineAssigner(
     blockedHashes?: ReadonlySet<string>,
     pathSeed?: number,
+    expectedUsed = 0,
   ): (line: string) => string {
-    const used = newUsedBits();
+    const used = newDenseUsedBits(expectedUsed + (blockedHashes?.size ?? 0));
     const hint = { value: 0 };
     if (blockedHashes) {
       for (const h of blockedHashes) this.markHashUsed(h, used, hint);
@@ -468,9 +679,10 @@ export class HashIdentity {
   }
 
   private lineHashesPure(content: string, blockedHashes?: ReadonlySet<string>): string[] {
-    const assign = this.newLineAssigner(blockedHashes);
+    const lines = splitLines(content);
+    const assign = this.newLineAssigner(blockedHashes, undefined, lines.length);
     const hashes: string[] = [];
-    for (const line of splitLines(content)) hashes.push(assign(line));
+    for (const line of lines) hashes.push(assign(line));
     return hashes;
   }
 
@@ -482,7 +694,7 @@ export class HashIdentity {
   ): string[] {
     const lines = precomputedLines ?? splitLines(content);
     const hashes = Array.from<string>({ length: lines.length });
-    const used = newUsedBits();
+    const used = newDenseUsedBits(lines.length + (blockedHashes?.size ?? 0));
     const hint = { value: 0 };
     if (blockedHashes) {
       for (const h of blockedHashes) this.markHashUsed(h, used, hint);
@@ -513,7 +725,12 @@ export class HashIdentity {
     blockedHashes?: ReadonlySet<string>,
     retiredHashes?: Set<string>,
     precomputedLines?: readonly string[],
-  ): { hashes: string[]; lineIds: (number | null)[] } {
+  ): {
+    hashes: string[];
+    lineIds: (number | null)[];
+    canonHashes: Uint32Array;
+    rawHashes: Uint32Array;
+  } {
     const lines = precomputedLines ?? splitLines(content);
     const contiguous = latest.every((row, index) => row.lineNumber === index + 1);
     const prev: readonly LineageLine[] = latest;
@@ -557,7 +774,7 @@ export class HashIdentity {
       if (!isPaired(row.lineNumber)) retiredCandidates.push(row.anchor);
     }
 
-    const used = newUsedBits();
+    const used = newDenseUsedBits(lines.length + latest.length + (blockedHashes?.size ?? 0));
     const hint = { value: 0 };
     for (const row of latest) {
       if (isPaired(row.lineNumber) || twinCanons.has(row.canonHash)) {
@@ -578,7 +795,13 @@ export class HashIdentity {
         if (!liveAnchors.has(anchor)) retiredHashes.add(anchor);
       }
     }
-    return { hashes: newHashes, lineIds };
+    const branded = mintBrandedLineDigests(currCanon, currRaw);
+    return {
+      hashes: newHashes,
+      lineIds,
+      canonHashes: branded.canonHashes,
+      rawHashes: branded.rawHashes,
+    };
   }
   /** Best-effort lineage read: a failed or absent store loses alignment, never correctness. */
   private async readLatestLineage(
@@ -711,7 +934,7 @@ export class HashIdentity {
     const newLines = splitLines(newContent);
     const newHashes: string[] = [];
     newHashes.length = newLines.length;
-    const used = newUsedBits();
+    const used = newSparseUsedBits();
     const hint = { value: 0 };
     const removed = removedHashes ?? new Set<string>();
     const oldHashIndex = this.buildOldHashIndex(oldHashes, used);
@@ -831,12 +1054,44 @@ export class HashIdentity {
     let cached: string[] | undefined;
     if (snapshotIO) {
       try {
-        cached = await snapshotIO.get(path, content, persist);
+        const precomputed = currentEpochSnapshotHash(options?.snapshotHash);
+        if (options?.snapshotViewOut !== undefined && snapshotIO.getView !== undefined) {
+          const view = await snapshotIO.getView(
+            path,
+            content,
+            persist,
+            precomputed,
+            options?.snapshotHashHolder,
+          );
+          if (view !== undefined) {
+            const viewAnchors = view.anchors();
+            // Ref: docs/spec/content-addressed-line-identity-mvcc.md — a zero/short anchor list (e.g. a legacy 0-line empty row) is a miss, never a cache hit the preview walk would serve anchorless.
+            if (viewAnchors.length === (options?.lines?.length ?? splitLines(content).length)) {
+              cached = viewAnchors;
+              options.snapshotViewOut.view = view;
+              if (options.digestsOut !== undefined) {
+                const digests = view.digests();
+                options.digestsOut.canonHashes = digests.canonHashes;
+                if (digests.rawHashes !== undefined)
+                  options.digestsOut.rawHashes = digests.rawHashes;
+              }
+            }
+          }
+        } else {
+          cached = await snapshotIO.get(
+            path,
+            content,
+            persist,
+            precomputed,
+            options?.snapshotHashHolder,
+          );
+        }
       } catch (error) {
         reportDiagnostic("hashline", "Failed to read hash store snapshot:", error);
       }
     }
-    if (cached) return { cached };
+    if (cached && cached.length === (options?.lines?.length ?? splitLines(content).length))
+      return { cached };
     const pathSeed = xxh32(canonicalAnchorPath(path));
     const latest = await this.readLatestLineage(snapshotIO, path);
     if (latest && latest.length > 0) {
@@ -848,10 +1103,14 @@ export class HashIdentity {
         collected,
         options?.lines,
       );
+      if (options?.digestsOut !== undefined) {
+        options.digestsOut.canonHashes = aligned.canonHashes;
+        options.digestsOut.rawHashes = aligned.rawHashes;
+      }
       return this.walkPlan(aligned.hashes, collected, options?.retiredHashes, aligned.lineIds);
     }
     return {
-      assign: this.newLineAssigner(options?.blockedHashes, pathSeed),
+      assign: this.newLineAssigner(options?.blockedHashes, pathSeed, options?.lines?.length ?? 0),
     };
   }
 
@@ -881,6 +1140,21 @@ export class HashIdentity {
     const prior = options?.prior;
     const persist = options?.persist ?? true;
     const snapshotIO = options?.snapshotIO;
+    const precomputedHash = currentEpochSnapshotHash(options?.snapshotHash);
+    const snapshotHashHolder = options?.snapshotHashHolder;
+    // Ref: docs/spec/content-addressed-line-identity-mvcc.md — verified token checksum reused for the upsert key only because the registry binds it to this holder's exact content string.
+    let checksumCache: string | undefined =
+      precomputedHash !== undefined
+        ? verifiedSnapshotChecksum(snapshotHashHolder, content, precomputedHash)
+        : undefined;
+    const checksumFor = (): string => {
+      if (checksumCache === undefined) {
+        checksumCache = contentChecksum(content);
+        if (snapshotHashHolder !== undefined)
+          registerSnapshotChecksum(snapshotHashHolder, content, checksumCache);
+      }
+      return checksumCache;
+    };
     const lineCount = (): number =>
       options?.lines !== undefined ? options.lines.length : splitLines(content).length;
     const upsertOptions: HashSnapshotUpsertOptions = {
@@ -901,7 +1175,7 @@ export class HashIdentity {
         try {
           await snapshotIO.upsert(
             path,
-            contentChecksum(content),
+            checksumFor(),
             lineCount(),
             newHashes,
             content,
@@ -915,24 +1189,55 @@ export class HashIdentity {
     }
 
     let cached: string[] | undefined;
+    let hitView: import("../snapshot-lineage.js").LoadedSnapshotView | undefined;
     if (snapshotIO) {
       try {
-        cached = await snapshotIO.get(path, content, persist);
+        if (options?.snapshotViewOut !== undefined && snapshotIO.getView !== undefined) {
+          const view = await snapshotIO.getView(
+            path,
+            content,
+            persist,
+            precomputedHash,
+            snapshotHashHolder,
+          );
+          hitView = view;
+          if (view !== undefined) {
+            const viewAnchors = view.anchors();
+            if (viewAnchors.length === lineCount()) {
+              checksumCache = parseSnapshotEpochShape(view.snapshotHash)?.checksum;
+              cached = viewAnchors;
+              options.snapshotViewOut.view = view;
+              if (options.digestsOut !== undefined) {
+                const digests = view.digests();
+                options.digestsOut.canonHashes = digests.canonHashes;
+                if (digests.rawHashes !== undefined)
+                  options.digestsOut.rawHashes = digests.rawHashes;
+              }
+            }
+          }
+        } else {
+          cached = await snapshotIO.get(
+            path,
+            content,
+            persist,
+            precomputedHash,
+            snapshotHashHolder,
+          );
+        }
       } catch (error) {
         reportDiagnostic("hashline", "Failed to read hash store snapshot:", error);
       }
     }
-    if (cached) {
+    if (cached && cached.length === lineCount()) {
+      if (hitView !== undefined && options?.lineIdsOut !== undefined) {
+        options.lineIdsOut.lineIds = Array.from(hitView.lineIds());
+      }
       if (persist && snapshotIO) {
         try {
-          await snapshotIO.upsert(
-            path,
-            contentChecksum(content),
-            lineCount(),
-            cached,
-            content,
-            upsertOptions,
-          );
+          await snapshotIO.upsert(path, checksumFor(), lineCount(), cached, content, {
+            ...upsertOptions,
+            ...(hitView !== undefined ? { snapshotView: hitView } : {}),
+          });
         } catch (error) {
           reportDiagnostic("hashline", "Failed to re-adopt hash snapshot:", error);
         }
@@ -952,6 +1257,13 @@ export class HashIdentity {
             options?.lines,
           )
         : undefined;
+    if (aligned !== undefined && options?.digestsOut !== undefined) {
+      options.digestsOut.canonHashes = aligned.canonHashes;
+      options.digestsOut.rawHashes = aligned.rawHashes;
+    }
+    if (aligned !== undefined && options?.lineIdsOut !== undefined) {
+      options.lineIdsOut.lineIds = aligned.lineIds;
+    }
     const newHashes =
       aligned?.hashes ??
       this.fileScopedHashes(content, pathSeed, options?.blockedHashes, options?.lines);
@@ -959,11 +1271,13 @@ export class HashIdentity {
       try {
         await snapshotIO.upsert(
           path,
-          contentChecksum(content),
+          checksumFor(),
           lineCount(),
           newHashes,
           content,
-          upsertOptions,
+          aligned !== undefined
+            ? { ...upsertOptions, canonHashes: aligned.canonHashes, rawHashes: aligned.rawHashes }
+            : upsertOptions,
           aligned?.lineIds,
         );
       } catch (error) {

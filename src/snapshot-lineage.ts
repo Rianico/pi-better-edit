@@ -389,6 +389,189 @@ export function prepareSnapshotLineage(
   return makeBoundLineage(internalBytes, lineCount, snapshotId, snapshotHash);
 }
 
+/**
+ * Immutable byte-backed view of one committed snapshot's packed lineage (#453): the raw
+ * 16-byte/line records stay behind this module, `bytes` slices on access (no external
+ * mutation can reach the internal buffer), and anchors/ids/digests decode lazily per
+ * record or in one cached pass — callers thread this single view instead of re-decoding
+ * the BLOB at every seam. `rawHashAt` is `null` on a legacy row with no raw evidence.
+ */
+export interface LoadedSnapshotView {
+  readonly snapshotId: number;
+  readonly snapshotHash: string;
+  readonly lineCount: number;
+  readonly bytes: Uint8Array;
+  anchorAt(index: number): string;
+  lineIdAt(index: number): number;
+  canonHashAt(index: number): number;
+  rawHashAt(index: number): number | null;
+  anchors(): string[];
+  lineIds(): Uint32Array;
+  /** One pass over the records; `rawHashes` is `undefined` when any row lacks raw evidence. */
+  digests(): { canonHashes: Uint32Array; rawHashes: Uint32Array | undefined };
+  entries(): DecodedSnapshotLineageLine[];
+}
+
+/**
+ * Row-bound provenance for loaded views (#453 round-3): `rowBoundLoadedViewMeta` returns the
+ * `{path, snapshotId, snapshotHash}` recorded only by `makeLoadedSnapshotViewFromRow`, the
+ * internal constructor the store uses with a committed row it actually read. Views from
+ * `loadedSnapshotViewFromBlob` (or spoofs) carry no row brand, so skip/identity consumers
+ * must require row-bound meta, never structural fields.
+ */
+
+/** The committed-row identity a row-bound view was minted from. */
+export interface RowBoundLoadedViewMeta {
+  readonly path: string;
+  readonly snapshotId: number;
+  readonly snapshotHash: string;
+}
+
+const rowBoundLoadedViewMetas = new WeakMap<object, RowBoundLoadedViewMeta>();
+
+/**
+ * The row-bound meta for a view minted from a committed store row, or `null` for every other
+ * view (caller-minted via `loadedSnapshotViewFromBlob`, or a spoof). Provenance consumers
+ * (snapshot-store skip/identity seams, finalize) gate on this, never on structural fields.
+ */
+export function rowBoundLoadedViewMeta(
+  view: LoadedSnapshotView | undefined | null,
+): RowBoundLoadedViewMeta | null {
+  if (typeof view !== "object" || view === null) return null;
+  return rowBoundLoadedViewMetas.get(view) ?? null;
+}
+
+function makeLoadedSnapshotView(
+  record: BoundSnapshotLineage,
+  rowMeta?: RowBoundLoadedViewMeta,
+): LoadedSnapshotView {
+  const { bytes, lineCount, snapshotId, snapshotHash } = record;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let idsCache: Uint32Array | undefined;
+  let digestsCache: { canonHashes: Uint32Array; rawHashes: Uint32Array | undefined } | undefined;
+  let anchorsCache: string[] | undefined;
+  const at = (index: number): number => {
+    if (!Number.isInteger(index) || index < 0 || index >= lineCount) {
+      throw new Error(`snapshot lineage index ${index} out of range for ${lineCount} lines`);
+    }
+    return index * SNAPSHOT_LINEAGE_BYTES_PER_LINE;
+  };
+  const loaded: LoadedSnapshotView = {
+    snapshotId,
+    snapshotHash,
+    lineCount,
+    get bytes(): Uint8Array {
+      return bytes.slice();
+    },
+    anchorAt: (index) => {
+      const offset = at(index) + ANCHOR_OFFSET;
+      return String.fromCharCode(
+        bytes[offset]! & ANCHOR_MASK,
+        bytes[offset + 1]!,
+        bytes[offset + 2]!,
+        bytes[offset + 3]!,
+      );
+    },
+    lineIdAt: (index) => view.getUint32(at(index), true),
+    canonHashAt: (index) => view.getUint32(at(index) + 4, true),
+    rawHashAt: (index) => {
+      const offset = at(index);
+      return (bytes[offset + ANCHOR_OFFSET]! & NO_RAW_HASH_BIT) !== 0
+        ? null
+        : view.getUint32(offset + 8, true);
+    },
+    anchors: () => {
+      anchorsCache ??= Array.from({ length: lineCount }, (_, index) =>
+        String.fromCharCode(
+          bytes[index * SNAPSHOT_LINEAGE_BYTES_PER_LINE + ANCHOR_OFFSET]! & ANCHOR_MASK,
+          bytes[index * SNAPSHOT_LINEAGE_BYTES_PER_LINE + ANCHOR_OFFSET + 1]!,
+          bytes[index * SNAPSHOT_LINEAGE_BYTES_PER_LINE + ANCHOR_OFFSET + 2]!,
+          bytes[index * SNAPSHOT_LINEAGE_BYTES_PER_LINE + ANCHOR_OFFSET + 3]!,
+        ),
+      );
+      return [...anchorsCache];
+    },
+    lineIds: () => {
+      idsCache ??= Uint32Array.from({ length: lineCount }, (_, index) =>
+        view.getUint32(index * SNAPSHOT_LINEAGE_BYTES_PER_LINE, true),
+      );
+      return Uint32Array.from(idsCache);
+    },
+    digests: () => {
+      if (digestsCache === undefined) {
+        const canonHashes = new Uint32Array(lineCount);
+        const rawHashes = new Uint32Array(lineCount);
+        let rawMissing = false;
+        for (let index = 0; index < lineCount; index++) {
+          const offset = index * SNAPSHOT_LINEAGE_BYTES_PER_LINE;
+          canonHashes[index] = view.getUint32(offset + 4, true);
+          if ((bytes[offset + ANCHOR_OFFSET]! & NO_RAW_HASH_BIT) !== 0) rawMissing = true;
+          else rawHashes[index] = view.getUint32(offset + 8, true);
+        }
+        digestsCache = { canonHashes, rawHashes: rawMissing ? undefined : rawHashes };
+      }
+      return {
+        canonHashes: Uint32Array.from(digestsCache.canonHashes),
+        rawHashes:
+          digestsCache.rawHashes === undefined
+            ? undefined
+            : Uint32Array.from(digestsCache.rawHashes),
+      };
+    },
+    entries: () => decodeAllLinesInBytes(bytes, lineCount),
+  };
+  Object.freeze(loaded);
+  if (rowMeta !== undefined) rowBoundLoadedViewMetas.set(loaded, Object.freeze({ ...rowMeta }));
+  return loaded;
+}
+
+/**
+ * Validates one persisted BLOB (exact length + anchor spellings) and copies it into private
+ * backing bytes, so later caller mutation of `blob` cannot reach the view or its lazy caches.
+ * The view carries NO row-bound brand: the caller-supplied identity is a claim, not provenance,
+ * so skip/identity consumers must reject it (`rowBoundLoadedViewMeta` returns `null`).
+ */
+export function loadedSnapshotViewFromBlob(
+  blob: Uint8Array | ArrayBuffer | null | undefined,
+  lineCount: number,
+  identity: { snapshotId: number; snapshotHash: string },
+): LoadedSnapshotView | null {
+  if (typeof identity !== "object" || identity === null) return null;
+  const { snapshotId, snapshotHash } = identity;
+  if (!Number.isSafeInteger(snapshotId) || snapshotId < 0) return null;
+  if (typeof snapshotHash !== "string" || snapshotHash.length === 0) return null;
+  const validated = validateSnapshotLineageBlob(blob, lineCount);
+  if (validated === null) return null;
+  const internalBytes = validated.slice();
+  return makeLoadedSnapshotView({ bytes: internalBytes, lineCount, snapshotId, snapshotHash });
+}
+
+/**
+ * The ONLY row-bound constructor (#453 round-3): mints a view stamped with the committed
+ * row's `{path, snapshotId, snapshotHash}`. Internal-exported for the snapshot store's lookup
+ * paths (`getSnapshotView`); calling it with an identity the caller did not read from a
+ * committed row would forge provenance, so production callers must pass a row they read.
+ */
+export function makeLoadedSnapshotViewFromRow(row: {
+  path: string;
+  snapshotId: number;
+  snapshotHash: string;
+  lineCount: number;
+  lineage: Uint8Array | ArrayBuffer | null | undefined;
+}): LoadedSnapshotView | null {
+  const { path, snapshotId, snapshotHash, lineCount } = row;
+  if (typeof path !== "string" || path.length === 0) return null;
+  if (!Number.isSafeInteger(snapshotId) || snapshotId < 0) return null;
+  if (typeof snapshotHash !== "string" || snapshotHash.length === 0) return null;
+  const validated = validateSnapshotLineageBlob(row.lineage, lineCount);
+  if (validated === null) return null;
+  const internalBytes = validated.slice();
+  return makeLoadedSnapshotView(
+    { bytes: internalBytes, lineCount, snapshotId, snapshotHash },
+    { path, snapshotId, snapshotHash },
+  );
+}
+
 /** True only for a prepared bound lineage whose identity equals the given snapshot row. */
 export function validatedSnapshotLineageMatches(
   lineage: ValidatedSnapshotLineage,
@@ -578,6 +761,32 @@ export function decodeSnapshotLineageAnchors(
     );
   }
   return anchors;
+}
+
+/**
+ * True when `blob`'s packed anchors equal `anchors` record-for-record, compared byte-wise
+ * (first byte masked like `decodeSnapshotLineageAnchors`) instead of decoding every anchor
+ * string to compare them (#453 round-3 follow-up: materialize adoption).
+ */
+export function snapshotLineageAnchorsMatch(
+  blob: Uint8Array | ArrayBuffer | null | undefined,
+  anchors: readonly string[],
+): boolean {
+  const bytes = asBytes(blob);
+  if (bytes.byteLength !== anchors.length * SNAPSHOT_LINEAGE_BYTES_PER_LINE) return false;
+  for (let index = 0; index < anchors.length; index++) {
+    const anchor = anchors[index]!;
+    if (anchor.length !== 4) return false;
+    const offset = index * SNAPSHOT_LINEAGE_BYTES_PER_LINE + ANCHOR_OFFSET;
+    if (
+      (bytes[offset]! & ANCHOR_MASK) !== anchor.charCodeAt(0) ||
+      bytes[offset + 1]! !== anchor.charCodeAt(1) ||
+      bytes[offset + 2]! !== anchor.charCodeAt(2) ||
+      bytes[offset + 3]! !== anchor.charCodeAt(3)
+    )
+      return false;
+  }
+  return true;
 }
 
 export function decodeSnapshotLineageIds(

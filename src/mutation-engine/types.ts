@@ -126,6 +126,8 @@ export interface ProcessedEditFile {
   served?: (string | null)[];
   /** Immutable content version of `result`, shared with commit materialization. */
   resultLineTable?: LineTable;
+  /** Byte-backed committed view of `result` when finalize adopted one (#453). */
+  snapshotView?: import("../snapshot-lineage.js").LoadedSnapshotView;
 }
 
 export interface MutationSuccess {

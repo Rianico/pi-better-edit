@@ -10,6 +10,7 @@
  * Ref: docs/adr/0013-anchor-identity-derives-from-raw-bytes.md
  */
 import { ANCHOR_GENERATION, CANON_VERSION } from "../hashline/hash-identity.js";
+import { parseSnapshotEpochShape } from "../hashline/hasher.js";
 
 /** The three components of a cache key. Internal: callers ask the predicates below, never the parts. */
 interface SnapshotEpoch {
@@ -20,21 +21,12 @@ interface SnapshotEpoch {
 
 /**
  * Splits a cache key into its components. `undefined` unless the key carries exactly three
- * `:`-separated parts whose first two are integers, so a pre-epoch two-part row, a pre-rename key
- * and malformed text are all unparseable rather than silently foreign.
+ * `:`-separated parts whose first two are integers and whose checksum is the 16-hex rendering
+ * `contentChecksum` mints, so a pre-epoch two-part row, a pre-rename key and malformed text are
+ * all unparseable rather than silently foreign.
  */
 export function parseEpoch(hash: string | null | undefined): SnapshotEpoch | undefined {
-  if (hash === null || hash === undefined) return undefined;
-  const parts = hash.split(":");
-  if (parts.length !== 3) return undefined;
-  const [canon, generation, checksum] = parts;
-  if (canon === undefined || generation === undefined || checksum === undefined) return undefined;
-  if (!/^\d+$/.test(canon) || !/^\d+$/.test(generation)) return undefined;
-  return {
-    canonVersion: Number(canon),
-    anchorGeneration: Number(generation),
-    checksum,
-  };
+  return parseSnapshotEpochShape(hash);
 }
 
 /** The epoch prefix of a cache key — `CANON_VERSION:ANCHOR_GENERATION:` — with the checksum left out. */
