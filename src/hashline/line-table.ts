@@ -140,7 +140,7 @@ export class LineTable {
 
   private ensureUsedBits(): void {
     if (this.usedBits !== undefined) return;
-    const bits = newAnchorUsedBits();
+    const bits = newAnchorUsedBits(this.anchors.length + this.blockedSeed.length);
     let maxIndex = -1;
     for (const anchor of this.anchors) {
       const index = markAnchorUsedBit(bits, anchor);

@@ -137,7 +137,7 @@ describe("hash-space boundary (#389)", () => {
   it("seeds occupancy at one factory and four per-call sites, and writes bits in one place", () => {
     const source = stripComments(readFileSync("src/hashline/hash-identity.ts", "utf-8"));
     expect(source.match(/\.set\(RESERVED_BITS\)/g)).toHaveLength(1);
-    expect(source.match(/const used = newUsedBits\(\)/g)).toHaveLength(4);
+    expect(source.match(/const used = newUsedBits\(/g)).toHaveLength(4);
     expect(source.match(/\.bits\[[^\]]*\] \|=/g)).toHaveLength(1);
   });
 });

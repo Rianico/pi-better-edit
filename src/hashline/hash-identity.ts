@@ -142,6 +142,9 @@ interface UsedBits {
 /** Non-reserved entries a sparse used-anchor set holds before promotion to the full bitset (#453). */
 export const SPARSE_USED_THRESHOLD = 65_536;
 
+/** Expected used entries above which a fresh used-set starts as the full bitset, not sparse (#453 follow-up: a `Set` op costs ~3k instructions vs a 1.8MB zeroed bitset, so sparse only wins below ~1k entries; measured cold-read-30k +101M instructions with sparse at 30k). Unknown-size sets still start sparse and promote past `SPARSE_USED_THRESHOLD`. */
+export const BITSET_MIN_EXPECTED_USED = 1024;
+
 const DIGIT_INDEX: readonly boolean[] = (() => {
   const flags = Array.from<boolean>({ length: ALPHA.length }).fill(false);
   for (const ch of DIGIT_CHARS) flags[ALPHA.indexOf(ch)] = true;
@@ -158,15 +161,24 @@ function isReservedIndex(idx: number): boolean {
   return true;
 }
 
-function newUsedBits(): UsedBits {
+function fullUsedBits(): UsedBits {
+  const bits = new Uint32Array(BITSET_WORDS);
+  bits.set(RESERVED_BITS);
+  return { bits, count: RESERVED_HASH_SPELLINGS };
+}
+
+function newUsedBits(expectedUsed = 0): UsedBits {
+  if (expectedUsed > BITSET_MIN_EXPECTED_USED) return fullUsedBits();
   return { bits: new Uint32Array(0), count: RESERVED_HASH_SPELLINGS, sparse: new Set<number>() };
 }
 
 function promoteUsedBits(used: UsedBits): void {
-  const bits = new Uint32Array(BITSET_WORDS);
-  bits.set(RESERVED_BITS);
-  for (const idx of used.sparse!) bits[idx >>> 5] = bits[idx >>> 5]! | (1 << (idx & 31));
-  used.bits = bits;
+  const promoted = fullUsedBits();
+  for (const idx of used.sparse!) {
+    promoted.bits[idx >>> 5] = promoted.bits[idx >>> 5]! | (1 << (idx & 31));
+  }
+  used.bits = promoted.bits;
+  used.count = promoted.count + used.sparse!.size;
   used.sparse = undefined;
 }
 export const HASH_PROBE_STRIDE = ALPHA.length ** 2 + ALPHA.length + 1;
@@ -429,8 +441,8 @@ function allocateUsedIndex(used: UsedBits, baseIdx: number, hint: { value: numbe
 
 export type AnchorUsedBits = UsedBits;
 
-export function newAnchorUsedBits(): AnchorUsedBits {
-  const state = newUsedBits();
+export function newAnchorUsedBits(expectedUsed = 0): AnchorUsedBits {
+  const state = newUsedBits(expectedUsed);
   return state;
 }
 
@@ -501,8 +513,9 @@ export class HashIdentity {
   private newLineAssigner(
     blockedHashes?: ReadonlySet<string>,
     pathSeed?: number,
+    expectedUsed = 0,
   ): (line: string) => string {
-    const used = newUsedBits();
+    const used = newUsedBits(expectedUsed + (blockedHashes?.size ?? 0));
     const hint = { value: 0 };
     if (blockedHashes) {
       for (const h of blockedHashes) this.markHashUsed(h, used, hint);
@@ -515,9 +528,10 @@ export class HashIdentity {
   }
 
   private lineHashesPure(content: string, blockedHashes?: ReadonlySet<string>): string[] {
-    const assign = this.newLineAssigner(blockedHashes);
+    const lines = splitLines(content);
+    const assign = this.newLineAssigner(blockedHashes, undefined, lines.length);
     const hashes: string[] = [];
-    for (const line of splitLines(content)) hashes.push(assign(line));
+    for (const line of lines) hashes.push(assign(line));
     return hashes;
   }
 
@@ -529,7 +543,7 @@ export class HashIdentity {
   ): string[] {
     const lines = precomputedLines ?? splitLines(content);
     const hashes = Array.from<string>({ length: lines.length });
-    const used = newUsedBits();
+    const used = newUsedBits(lines.length + (blockedHashes?.size ?? 0));
     const hint = { value: 0 };
     if (blockedHashes) {
       for (const h of blockedHashes) this.markHashUsed(h, used, hint);
@@ -609,7 +623,7 @@ export class HashIdentity {
       if (!isPaired(row.lineNumber)) retiredCandidates.push(row.anchor);
     }
 
-    const used = newUsedBits();
+    const used = newUsedBits(lines.length + latest.length + (blockedHashes?.size ?? 0));
     const hint = { value: 0 };
     for (const row of latest) {
       if (isPaired(row.lineNumber) || twinCanons.has(row.canonHash)) {
@@ -763,7 +777,7 @@ export class HashIdentity {
     const newLines = splitLines(newContent);
     const newHashes: string[] = [];
     newHashes.length = newLines.length;
-    const used = newUsedBits();
+    const used = newUsedBits(oldHashes.length + newLines.length + (blockedHashes?.size ?? 0));
     const hint = { value: 0 };
     const removed = removedHashes ?? new Set<string>();
     const oldHashIndex = this.buildOldHashIndex(oldHashes, used);
@@ -925,7 +939,7 @@ export class HashIdentity {
       return this.walkPlan(aligned.hashes, collected, options?.retiredHashes, aligned.lineIds);
     }
     return {
-      assign: this.newLineAssigner(options?.blockedHashes, pathSeed),
+      assign: this.newLineAssigner(options?.blockedHashes, pathSeed, options?.lines?.length ?? 0),
     };
   }
 

@@ -24,6 +24,7 @@ vi.mock("../../src/hashline/hasher.js", async (importOriginal) => {
 
 import { ALPHA } from "../../src/hashline/alphabet.js";
 import {
+  BITSET_MIN_EXPECTED_USED,
   SPARSE_USED_THRESHOLD,
   canonDigestU32,
   canonicalAnchorPath,
@@ -209,8 +210,17 @@ describe("sparse used-anchor accounting (#453)", () => {
     const again = markAnchorUsedBit(used, anchorAt(200_000));
     expect(again).toBe(200_000);
   });
+  it("starts as the full bitset when the expected used count is large", () => {
+    const used = newAnchorUsedBits(BITSET_MIN_EXPECTED_USED + 1) as unknown as {
+      sparse?: Set<number> | undefined;
+      bits: Uint32Array;
+    };
+    expect(used.sparse).toBeUndefined();
+    expect(used.bits.length).toBeGreaterThan(0);
+    const small = newAnchorUsedBits() as unknown as { sparse?: Set<number> };
+    expect(small.sparse).toBeInstanceOf(Set);
+  });
 });
-
 async function withTempHome(
   run: (store: Awaited<ReturnType<typeof loadHashStore>>) => Promise<void>,
 ): Promise<void> {
