@@ -16,6 +16,8 @@
 
 * **read:** add O(window) stat-hit warm-read scanning with fail-closed `line_count` validation, a 1 MiB capture budget with fallback decode, and slices-only observer seams (preserving full content for full-interest observers and accounting bridge drops via `dropCount`); collapse `pairLineage` to a single sort/assert pass reusing `forcedBoundaryRun` frequency maps; and pass `oldLines`/`newLines` directly into `genDiff` to eliminate double full-content splits and prefix/suffix joins. (#463)
 
+* **store:** bump `HASH_STORE_VERSION` with a transactional, idempotent migration replacing dense JSON `served_session_meta.hashes` writes with compact snapshot-anchored `mirror_mode` representations, guarded 60s TTL refresh (`DENSE_MIRROR_REFRESH_MS`), post-write `mirrorOnly` commits, transactional write-before-lease ordering with `INVALIDATED_MIRROR_VIEW` re-grant repair, and word-membership undo anchor helpers without full restored `Set<string>` allocations. (#464)
+
 ## [2.25.0] - 2026-12-25
 
 ### Features
