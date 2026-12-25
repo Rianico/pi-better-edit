@@ -83,20 +83,31 @@ export async function finalizeMutation(input: FinalizeInput): Promise<ProcessedE
     resultHashes = state.lastApplied.resultHashes;
     // Ref: docs/spec/content-addressed-line-identity-mvcc.md — the snapshot committed for this exact content is the identity every read serves, so it outranks an anchor a tombstone just forced away from.
     // Ref: docs/spec/content-addressed-line-identity-mvcc.md — a preview reads the same identity but never cleans up: the corrupt-row policy is "keep", so an unpersisted turn cannot delete a row it never owned.
-    const committedView = getSnapshotView(
-      store,
-      absolutePath,
-      result,
-      isPreview ? "keep" : "delete",
-      baseTable.snapshotHash(),
-    );
+    const resultSnapshotHash = baseTable.snapshotHash();
+    const threadedView =
+      turn?.snapshotView !== undefined &&
+      turn.snapshotView.snapshotHash === resultSnapshotHash &&
+      turn.snapshotView.lineCount === resultHashes.length
+        ? turn.snapshotView
+        : undefined;
+    const committedView =
+      threadedView ??
+      getSnapshotView(
+        store,
+        absolutePath,
+        result,
+        isPreview ? "keep" : "delete",
+        resultSnapshotHash,
+      );
     if (committedView !== undefined && committedView.lineCount === resultHashes.length) {
       resultHashes = committedView.anchors();
       currentIds = Array.from(committedView.lineIds());
       snapshotView = committedView;
     }
   }
-  const resultLineIds = isPreview ? [] : currentIds;
+  const resultLineIds = isPreview
+    ? Array.from<number | null>({ length: baseTable.lines.length }).fill(null)
+    : currentIds;
 
   let driftNotice: string | undefined;
   let driftServedRows: ServedRow[] = [];

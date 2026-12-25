@@ -4,12 +4,12 @@
  * outlives the turn.
  */
 import type { HashStore } from "../hash-store.js";
-import { canonicalAnchorPath } from "../hashline/hash-identity.js";
+import { canonicalAnchorPath, fillLineDigests } from "../hashline/hash-identity.js";
 import type { LeaseSpanSource } from "../hashline/resolve.js";
 import { xxh32 } from "../hashline/hasher.js";
 import { LineTable, type LineSpliceSpan } from "../hashline/line-table.js";
 import { splitLines } from "../utils.js";
-import { lineIdsByLine } from "../snapshot-store";
+import { digestsMatchLines, isBrandedLoadedSnapshotView, lineIdsByLine } from "../snapshot-store";
 import {
   buildServedAnchorEvidence,
   type ServedAnchorEvidence,
@@ -30,11 +30,27 @@ export interface TurnFileStateInput {
   retiredHashes?: Iterable<string>;
   lineIds?: readonly (number | null)[];
   isPreview?: boolean;
-  usePositionsByIdentity?: boolean;
   snapshotHash?: string;
   snapshotView?: LoadedSnapshotView;
   canonHashes?: Uint32Array;
   rawHashes?: Uint32Array;
+}
+
+/** Cheap content-binding check for view-seeded digests (#453 round-2): the view's canon (and raw, when the row carries raw evidence) must reproduce `lines` exactly before either seeds the table. */
+function viewDigestsMatchLines(
+  lines: readonly string[],
+  canonHashes: Uint32Array,
+  rawHashes: Uint32Array | undefined,
+): boolean {
+  if (rawHashes !== undefined) return digestsMatchLines(lines, canonHashes, rawHashes);
+  if (canonHashes.length !== lines.length) return false;
+  const expectedCanon = new Uint32Array(lines.length);
+  const expectedRaw = new Uint32Array(lines.length);
+  fillLineDigests(lines, expectedCanon, expectedRaw);
+  for (let index = 0; index < lines.length; index++) {
+    if (canonHashes[index] !== expectedCanon[index]) return false;
+  }
+  return true;
 }
 
 export class TurnFileState {
@@ -46,6 +62,8 @@ export class TurnFileState {
   readonly servedEvidence: ServedAnchorEvidence;
   readonly blockedHashes: Set<string>;
   readonly isPreview: boolean;
+  /** The load view this state actually consumed (branded, hash-equal, digest-verified #453 round-2); `undefined` when seeding fell back to lookup/fresh hashing. Threaded to finalize/upsert. */
+  readonly snapshotView: LoadedSnapshotView | undefined;
   private readonly leasedPositions = new Map<number, number>();
   private readonly leaseSource: LeaseSpanSource;
   private table: LineTable;
@@ -79,15 +97,27 @@ export class TurnFileState {
         input.snapshotHash,
         input.snapshotView,
       );
-    const viewDigests =
+    const viewUsable =
       input.snapshotView !== undefined &&
+      input.snapshotHash !== undefined &&
+      isBrandedLoadedSnapshotView(input.snapshotView) &&
+      input.snapshotView.snapshotHash === input.snapshotHash &&
       input.snapshotView.lineCount === lines.length &&
       input.canonHashes === undefined &&
-      input.rawHashes === undefined
-        ? input.snapshotView.digests()
+      input.rawHashes === undefined;
+    const decodedViewDigests = viewUsable ? input.snapshotView!.digests() : undefined;
+    const viewDigests =
+      decodedViewDigests !== undefined &&
+      viewDigestsMatchLines(lines, decodedViewDigests.canonHashes, decodedViewDigests.rawHashes)
+        ? decodedViewDigests
         : undefined;
+    this.snapshotView = viewDigests !== undefined ? input.snapshotView : undefined;
     const canonSeed = input.canonHashes ?? viewDigests?.canonHashes;
     const rawSeed = input.rawHashes ?? viewDigests?.rawHashes;
+    const lineageSeed =
+      this.snapshotView !== undefined
+        ? LineTable.lineageBytesFromView(this.snapshotView)
+        : undefined;
     this.table = LineTable.fromLines({
       content: input.content,
       lines,
@@ -97,12 +127,12 @@ export class TurnFileState {
       ...(input.snapshotHash !== undefined ? { snapshotHash: input.snapshotHash } : {}),
       ...(canonSeed !== undefined ? { canonHashes: canonSeed } : {}),
       ...(rawSeed !== undefined ? { rawHashes: rawSeed } : {}),
+      ...(lineageSeed !== undefined ? { lineageBytes: lineageSeed } : {}),
     });
 
     const byAnchor = activeLeasesByAnchor(this.store, this.sessionKey, this.absolutePath);
     const leasedIds = new Set<number>();
     for (const lease of byAnchor.values()) leasedIds.add(lease.line_id);
-    void input.usePositionsByIdentity;
     if (leasedIds.size > 0) {
       for (let index = 0; index < lineIds.length; index++) {
         const id = lineIds[index];

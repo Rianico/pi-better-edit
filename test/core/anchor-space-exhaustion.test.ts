@@ -134,11 +134,13 @@ describe("hash-space boundary (#389)", () => {
     expect(reads).toBe(0);
   });
 
-  it("seeds occupancy at one factory and four per-call sites, and writes bits in one place", () => {
+  it("seeds occupancy at one factory, three cold dense sites plus one sparse site, and writes bits in one place", () => {
     const source = stripComments(readFileSync("src/hashline/hash-identity.ts", "utf-8"));
     expect(source.match(/\.set\(RESERVED_BITS\)/g)).toHaveLength(1);
-    expect(source.match(/const used = newUsedBits\(/g)).toHaveLength(4);
-    expect(source.match(/\.bits\[[^\]]*\] \|=/g)).toHaveLength(1);
+    expect(source.match(/const used = newDenseUsedBits\(/g)).toHaveLength(3);
+    expect(source.match(/const used = newUsedBits\(/g)).toHaveLength(1);
+    expect(source.match(/\|= 1 << \(idx & 31\)/g)).toHaveLength(1);
+    expect(source.match(/\.bits\[[^\]]*\] \|=/g) ?? []).toHaveLength(0);
   });
 });
 

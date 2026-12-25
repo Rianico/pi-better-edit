@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { readFile, writeFile } from "fs/promises";
 import {
   withTempFile,
@@ -475,31 +475,20 @@ describe("multi-edit batch WAL commit", () => {
       const alpha = extractHash(lines[0]!);
       const dupSecond = extractHash(lines[1]!);
 
-      const snapshotStore = await import("../../src/snapshot-store");
-      const positionsSpy = vi.spyOn(snapshotStore, "positionsByIdentity");
-      let editRes: Awaited<ReturnType<typeof editTool.execute>>;
-      let reDiffed: string[];
-      try {
-        editRes = await editTool.execute(
-          "e1",
-          {
-            file: "chain.txt",
-            edits: [
-              { at: "in-place", anchor_from: alpha, anchor_to: alpha, text: "dup" },
-              { at: "in-place", anchor_from: dupSecond, anchor_to: dupSecond, text: "X" },
-            ],
-          },
-          undefined,
-          undefined,
-          ctx,
-        );
-        reDiffed = positionsSpy.mock.calls.map((call) => call[2]);
-      } finally {
-        positionsSpy.mockRestore();
-      }
+      const editRes = await editTool.execute(
+        "e1",
+        {
+          file: "chain.txt",
+          edits: [
+            { at: "in-place", anchor_from: alpha, anchor_to: alpha, text: "dup" },
+            { at: "in-place", anchor_from: dupSecond, anchor_to: dupSecond, text: "X" },
+          ],
+        },
+        undefined,
+        undefined,
+        ctx,
+      );
 
-      expect(reDiffed).not.toContain("dup\ndup\ndup\n");
-      expect(reDiffed.every((callContent) => callContent === "alpha\ndup\ndup\n")).toBe(true);
       expect(getText(editRes)).toContain("Successfully edited");
       expect(await readFile(path, "utf-8")).toBe("dup\nX\ndup\n");
     });

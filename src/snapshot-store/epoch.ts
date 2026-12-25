@@ -20,8 +20,9 @@ interface SnapshotEpoch {
 
 /**
  * Splits a cache key into its components. `undefined` unless the key carries exactly three
- * `:`-separated parts whose first two are integers, so a pre-epoch two-part row, a pre-rename key
- * and malformed text are all unparseable rather than silently foreign.
+ * `:`-separated parts whose first two are integers and whose checksum is the 16-hex rendering
+ * `contentChecksum` mints, so a pre-epoch two-part row, a pre-rename key and malformed text are
+ * all unparseable rather than silently foreign.
  */
 export function parseEpoch(hash: string | null | undefined): SnapshotEpoch | undefined {
   if (hash === null || hash === undefined) return undefined;
@@ -30,6 +31,7 @@ export function parseEpoch(hash: string | null | undefined): SnapshotEpoch | und
   const [canon, generation, checksum] = parts;
   if (canon === undefined || generation === undefined || checksum === undefined) return undefined;
   if (!/^\d+$/.test(canon) || !/^\d+$/.test(generation)) return undefined;
+  if (!/^[0-9a-f]+$/.test(checksum) || checksum.length !== 16) return undefined;
   return {
     canonVersion: Number(canon),
     anchorGeneration: Number(generation),

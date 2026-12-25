@@ -209,16 +209,16 @@ export function leaseSpanSource(input: {
 }): LeaseSpanSource {
   const currentIds =
     input.currentIds ?? (input.lineIds !== undefined ? [...input.lineIds] : undefined);
+  const snapshotHash = input.snapshotHash ?? snapshotHashFor(input.content);
   const positions = currentIds
     ? identityPositions(currentIds)
     : positionsByIdentity(
         input.store,
         input.absolutePath,
         input.content,
-        input.snapshotHash,
+        snapshotHash,
         input.snapshotView,
       );
-  const snapshotHash = input.snapshotHash ?? snapshotHashFor(input.content);
   return createLeaseSpanSource({
     store: input.store,
     sessionKey: input.sessionKey,

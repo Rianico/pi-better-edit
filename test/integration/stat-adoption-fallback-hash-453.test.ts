@@ -53,7 +53,7 @@ describe("stat-adoption fallback hash (#453 round-1 P2)", () => {
         .prepare("UPDATE file_snapshots SET stat_key = ? WHERE snapshot_hash = ?")
         .run(currentStatKey, snapshotHashFor(CONTENT_A));
 
-      await readTool.execute(
+      const fallbackRead = await readTool.execute(
         "r1",
         { file: "stat-fallback-hash.txt", offset: 1, limit: 2 },
         undefined,
@@ -72,6 +72,17 @@ describe("stat-adoption fallback hash (#453 round-1 P2)", () => {
         )
         .all(canonicalPath) as unknown as Array<{ served_snapshot_hash: string }>;
       expect(leases.map((row) => row.served_snapshot_hash)).toContain(snapshotHashFor(CONTENT_B));
+
+      const details = (fallbackRead as { details?: { snapshotId?: string } }).details;
+      expect(details?.snapshotId).toBeUndefined();
+      const epochRows = store.db
+        .prepare(
+          "SELECT epoch_id FROM served_session_meta WHERE file_path = ? AND epoch_id IS NOT NULL",
+        )
+        .all(canonicalPath) as unknown as Array<{ epoch_id: string }>;
+      const epochIds = epochRows.map((row) => row.epoch_id).join("\n");
+      expect(epochIds).toContain(snapshotHashFor(CONTENT_A).split(":")[2]!);
+      expect(epochIds).not.toContain(snapshotHashFor(CONTENT_B));
     });
   });
 

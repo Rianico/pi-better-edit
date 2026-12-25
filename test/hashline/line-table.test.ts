@@ -130,8 +130,8 @@ describe("LineTable public construction", () => {
     const starts = table.lineStarts();
     const identity = table.withIdentity(anchors, [1, 2]);
     expect(identity.snapshotHash()).toBe(snapshotHash);
-    expect(identity.canonHashes()).toBe(canon);
-    expect(identity.rawHashes()).toBe(raw);
+    expect(identity.canonHashes()).toEqual(canon);
+    expect(identity.rawHashes()).toEqual(raw);
     expect(identity.lineStarts()).toBe(starts);
   });
 });

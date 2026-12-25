@@ -409,7 +409,24 @@ export interface LoadedSnapshotView {
   lineIds(): Uint32Array;
   /** One pass over the records; `rawHashes` is `undefined` when any row lacks raw evidence. */
   digests(): { canonHashes: Uint32Array; rawHashes: Uint32Array | undefined };
+  /** A copy of the packed 16-byte lineage records (validated at mint; safe to retain and splice). */
+  lineageBytes(): Uint8Array;
   entries(): DecodedSnapshotLineageLine[];
+}
+
+/**
+ * Provenance brand for loaded views (#453 round-2): only `makeLoadedSnapshotView` (reached via
+ * `loadedSnapshotViewFromBlob` / the store's bound-lineage path) can mint a member, and
+ * `WeakSet` membership cannot be forged by a structurally-identical plain object. Store seams
+ * that skip validation on a view's word must ask `isBrandedLoadedSnapshotView` first.
+ */
+const brandedLoadedSnapshotViews = new WeakSet<object>();
+
+/** True only for a view minted inside this module — never for a cast plain-object spoof. */
+export function isBrandedLoadedSnapshotView(
+  view: LoadedSnapshotView | undefined | null,
+): view is LoadedSnapshotView {
+  return typeof view === "object" && view !== null && brandedLoadedSnapshotViews.has(view);
 }
 
 function makeLoadedSnapshotView(record: BoundSnapshotLineage): LoadedSnapshotView {
@@ -487,8 +504,10 @@ function makeLoadedSnapshotView(record: BoundSnapshotLineage): LoadedSnapshotVie
       };
     },
     entries: () => decodeAllLinesInBytes(bytes, lineCount),
+    lineageBytes: () => bytes.slice(),
   };
   Object.freeze(loaded);
+  brandedLoadedSnapshotViews.add(loaded);
   return loaded;
 }
 

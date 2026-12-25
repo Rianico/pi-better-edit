@@ -211,7 +211,6 @@ async function runMutations(
     blockedHashes,
     retiredHashes: loadedRetiredHashes,
     isPreview,
-    usePositionsByIdentity: request.edits.length > 1,
     ...(loadedSnapshotHash !== undefined ? { snapshotHash: loadedSnapshotHash } : {}),
     ...(loadedSnapshotView !== undefined ? { snapshotView: loadedSnapshotView } : {}),
     ...(loadedCanonHashes !== undefined ? { canonHashes: loadedCanonHashes } : {}),

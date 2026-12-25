@@ -228,9 +228,7 @@ interface PreparedTarget {
 function preparedSnapshotHash(entry: PreparedTarget): string {
   if (entry.snapshotHashCache !== undefined) return entry.snapshotHashCache;
   const adopted = entry.prepared.statAdoption;
-  if (adopted !== undefined && entry.statAdoptionCommitted === undefined) {
-    return adopted.snapshotHash;
-  }
+  // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md — the stat snapshot hash keys this entry only after adoption committed; undefined/false commitment keys on the decoded content hash (#453 round-2).
   entry.snapshotHashCache =
     adopted !== undefined && entry.statAdoptionCommitted === true
       ? adopted.snapshotHash
@@ -449,6 +447,8 @@ interface ReadPageInput {
   readonly store: HashStore | undefined;
   readonly signal: AbortSignal | undefined;
   readonly precomputedSnapshotHash?: string;
+  /** The file body already read for the resolver/note (#453 round-2): threaded into `prepareFile` so the page decode binds to the same bytes the precomputed hash was derived from, instead of a second disk read. */
+  readonly preloadedFile?: LFile;
 }
 
 async function prepareReadPage(input: ReadPageInput): Promise<ReadPageOutcome> {
@@ -494,6 +494,7 @@ async function prepareReadPage(input: ReadPageInput): Promise<ReadPageOutcome> {
     ...(input.precomputedSnapshotHash !== undefined
       ? { precomputedSnapshotHash: input.precomputedSnapshotHash }
       : {}),
+    ...(input.preloadedFile !== undefined ? { preloadedFile: input.preloadedFile } : {}),
   });
   if (prepared.kind === "image") return { kind: "image", absolutePath: prepared.absolutePath };
   if (prepared.kind !== "text") throw unsupportedFile(request, prepared);
@@ -508,7 +509,9 @@ async function prepareReadPage(input: ReadPageInput): Promise<ReadPageOutcome> {
         ? { noteClause: input.note.clauses[0] }
         : {}),
       prepared,
-      ...(prepared.snapshotHash !== undefined ? { snapshotHashCache: prepared.snapshotHash } : {}),
+      ...(prepared.snapshotHash !== undefined && prepared.statAdoption === undefined
+        ? { snapshotHashCache: prepared.snapshotHash }
+        : {}),
       ...(readWarning !== undefined ? { readWarning } : {}),
       ...(plan.windows.omittedAll
         ? {}
@@ -716,6 +719,7 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
             ...(preloadedSnapshotHash !== undefined
               ? { precomputedSnapshotHash: preloadedSnapshotHash }
               : {}),
+            ...(preloaded !== undefined ? { preloadedFile: preloaded } : {}),
           });
           if (page.kind === "image") {
             const imageResult = await readImageViaBuiltin(page.absolutePath);
@@ -819,7 +823,10 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
                 { retireLeases: true, leases: { sessionKey, rows: servedRowsOf(entry) } },
               );
               entry.statAdoptionCommitted = committed;
-              if (!entry.statAdoptionCommitted) delete entry.snapshotHashCache;
+              if (!entry.statAdoptionCommitted) {
+                delete entry.snapshotHashCache;
+                entry.snapshotId = undefined;
+              }
               if (!committed) unmatched.push(entry);
             }
             if (unmatched.length > 0) {

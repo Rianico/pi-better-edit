@@ -104,6 +104,11 @@ const DIGIT_CHARS = ALPHA.split("").filter((c) => c >= "0" && c <= "9");
 const RESERVED_HASH_SPELLINGS = DIGIT_CHARS.length ** HASH_LEN;
 export const USABLE_HASH_SPACE = HASH_SPACE - RESERVED_HASH_SPELLINGS;
 export const DIGIT_ANCHOR_RE = new RegExp(`^[${DIGIT_CHARS.join("")}]{${HASH_LEN}}$`);
+/** The single dense-bit writer (#453 round-2 P3): every bitset mutation — reserved band, sparse promotion, allocation — funnels here so occupancy can never be written in two shapes. */
+function writeUsedBit(words: Uint32Array, idx: number): void {
+  words[idx >>> 5] |= 1 << (idx & 31);
+}
+
 const RESERVED_BITS: Uint32Array = (() => {
   const digitIdx = DIGIT_CHARS.map((c) => ALPHA.indexOf(c));
   const radix = digitIdx.length;
@@ -118,7 +123,7 @@ const RESERVED_BITS: Uint32Array = (() => {
       m = Math.floor(m / radix);
       mult *= base;
     }
-    bits[idx >>> 5] |= 1 << (idx & 31);
+    writeUsedBit(bits, idx);
   }
   return bits;
 })();
@@ -137,14 +142,32 @@ export const HASH_SPACE_EXHAUSTED_PAYLOAD = {
 interface UsedBits {
   bits: Uint32Array;
   count: number;
-  /** Sparse mode (#453): non-reserved used indices; gated off once promoted to the full bitset. */
-  sparse?: Set<number> | undefined;
+  /** Sparse mode (#453): the open-addressed index set below; `undefined` once promoted to the full bitset. */
+  sparse?: SparseUsedIndexSet | undefined;
 }
 
-/** Non-reserved entries a sparse used-anchor set holds before promotion to the full bitset (#453). */
-export const SPARSE_USED_THRESHOLD = 65_536;
+/** Empty-slot sentinel for the sparse index table. Every valid anchor index is `< HASH_SPACE` (14,776,336), so `UINT32_MAX` can never collide with a real entry. */
+export const SPARSE_INDEX_EMPTY = 0xffff_ffff;
 
-/** Expected used entries above which a fresh used-set starts as the full bitset, not sparse (#453 follow-up: a `Set` op costs ~3k instructions vs a 1.8MB zeroed bitset, so sparse only wins below ~1k entries; measured cold-read-30k +101M instructions with sparse at 30k). Unknown-size sets still start sparse and promote past `SPARSE_USED_THRESHOLD`. */
+/**
+ * Open-addressed used-anchor index set (#453 round-2): a power-of-two `Uint32Array` table keyed by
+ * anchor index, linear probing, doubling growth at 50% load. Capacity stays sub-linear in the file
+ * size (a 100k-line file needs a 262,144-slot / 1MiB table vs the 1.85MiB / 461,761-word bitset a
+ * clone would otherwise slice per span) and promotion to the dense bitset happens only near
+ * saturation of the usable hash space — practically unreachable for any real file.
+ */
+export interface SparseUsedIndexSet {
+  table: Uint32Array;
+  /** Non-reserved entries held (excludes the all-digit reservation, which sparse mode checks by predicate). */
+  size: number;
+  /** Promotion threshold: past this many entries the set promotes to the full bitset. */
+  promoteAt: number;
+}
+
+/** Non-reserved entries a sparse used-anchor set holds before promotion to the full bitset: half the usable hash space (#453 round-2; the previous 65,536 cap promoted a 100k-line file to the 1.85MiB bitset). */
+export const SPARSE_USED_THRESHOLD = Math.floor(USABLE_HASH_SPACE / 2);
+
+/** Expected used entries above which a *cold-start* used-set (`newDenseUsedBits`) starts as the full bitset instead of sparse (#453 follow-up: sparse only wins below ~1k entries on a cold walk; measured cold-read-30k +101M instructions with `Set`-based sparse at 30k). Edit/splice paths never take this branch — they always start sparse. */
 export const BITSET_MIN_EXPECTED_USED = 1024;
 
 const DIGIT_INDEX: readonly boolean[] = (() => {
@@ -163,26 +186,73 @@ function isReservedIndex(idx: number): boolean {
   return true;
 }
 
+function sparseSlot(table: Uint32Array, idx: number): number {
+  return (Math.imul(idx, 2654435761) >>> 0) & (table.length - 1);
+}
+
+function sparseHas(set: SparseUsedIndexSet, idx: number): boolean {
+  const { table } = set;
+  const mask = table.length - 1;
+  let slot = sparseSlot(table, idx);
+  for (;;) {
+    const value = table[slot]!;
+    if (value === SPARSE_INDEX_EMPTY) return false;
+    if (value === idx) return true;
+    slot = (slot + 1) & mask;
+  }
+}
+
+function sparseInsertRaw(table: Uint32Array, idx: number): void {
+  const mask = table.length - 1;
+  let slot = sparseSlot(table, idx);
+  while (table[slot] !== SPARSE_INDEX_EMPTY) slot = (slot + 1) & mask;
+  table[slot] = idx;
+}
+
+function sparseGrow(set: SparseUsedIndexSet): void {
+  const grown = new Uint32Array(set.table.length * 2).fill(SPARSE_INDEX_EMPTY);
+  for (const idx of set.table) {
+    if (idx !== SPARSE_INDEX_EMPTY) sparseInsertRaw(grown, idx);
+  }
+  set.table = grown;
+}
+
+function newSparseIndexSet(promoteAt: number): SparseUsedIndexSet {
+  return { table: new Uint32Array(16).fill(SPARSE_INDEX_EMPTY), size: 0, promoteAt };
+}
+
 function fullUsedBits(): UsedBits {
   const bits = new Uint32Array(BITSET_WORDS);
   bits.set(RESERVED_BITS);
   return { bits, count: RESERVED_HASH_SPELLINGS };
 }
 
-function newUsedBits(expectedUsed = 0): UsedBits {
+/** Default used-set: always sparse regardless of expected size (#453 round-2). Dense is opt-in via `newDenseUsedBits`, scoped to cold-start walks that fill the set before serving lines. */
+function newUsedBits(expectedUsed = 0, options?: { dense?: boolean }): UsedBits {
+  void expectedUsed;
+  if (options?.dense === true) return newDenseUsedBits(expectedUsed);
+  return newSparseUsedBits();
+}
+
+/** Cold-start used-set (#453 round-2): dense when the expected size dwarfs the sparse crossover, sparse otherwise. Only whole-file walks that allocate every anchor up front may use this. */
+function newDenseUsedBits(expectedUsed = 0): UsedBits {
   if (expectedUsed > BITSET_MIN_EXPECTED_USED) return fullUsedBits();
   return newSparseUsedBits();
 }
 
-/** Sparse used-set regardless of expected size (#453 round-1 P1): the splice/edit path clones this per span, so it must never allocate the 1.85MB bitset for a large file; promotion past `SPARSE_USED_THRESHOLD` still falls back to the full bitset. */
-function newSparseUsedBits(): UsedBits {
-  return { bits: new Uint32Array(0), count: RESERVED_HASH_SPELLINGS, sparse: new Set<number>() };
+/** Sparse used-set regardless of expected size (#453 round-2): the splice/edit path clones this per span, so it must never allocate the 1.85MB bitset for a large file; promotion past `SPARSE_USED_THRESHOLD` (half the usable space) still falls back to the full bitset. `promoteAt` exists so tests can pin promotion at a small threshold without filling the hash space. */
+function newSparseUsedBits(promoteAt: number = SPARSE_USED_THRESHOLD): UsedBits {
+  return {
+    bits: new Uint32Array(0),
+    count: RESERVED_HASH_SPELLINGS,
+    sparse: newSparseIndexSet(promoteAt),
+  };
 }
 
 function promoteUsedBits(used: UsedBits): void {
   const promoted = fullUsedBits();
-  for (const idx of used.sparse!) {
-    promoted.bits[idx >>> 5] = promoted.bits[idx >>> 5]! | (1 << (idx & 31));
+  for (const idx of used.sparse!.table) {
+    if (idx !== SPARSE_INDEX_EMPTY) writeUsedBit(promoted.bits, idx);
   }
   used.bits = promoted.bits;
   used.count = promoted.count + used.sparse!.size;
@@ -218,14 +288,15 @@ export const CANON_VERSION = 4;
  */
 export const ANCHOR_GENERATION = 2;
 
-/** A precomputed snapshot hash is trusted only when it parses as exactly `<canon>:<generation>:<non-empty checksum>` naming the current epoch (#453 round-1 P3); malformed keys like `4:2:` or `4:2:a:b` fall back to a recomputed checksum. */
+/** A precomputed snapshot hash is trusted only when it parses as exactly `<canon>:<generation>:<non-empty checksum>` naming the current epoch with a 16-hex checksum (#453 round-2 P3); malformed keys like `4:2:`, `4:2:a:b` or a non-hex checksum fall back to a recomputed checksum. */
 function currentEpochSnapshotHash(hash: string | undefined): string | undefined {
   if (hash === undefined) return undefined;
   const parts = hash.split(":");
   if (parts.length !== 3) return undefined;
   const [canon, generation, checksum] = parts;
   if (canon !== String(CANON_VERSION) || generation !== String(ANCHOR_GENERATION)) return undefined;
-  if (checksum === undefined || checksum.length === 0) return undefined;
+  if (checksum === undefined || !/^[0-9a-f]+$/.test(checksum) || checksum.length !== 16)
+    return undefined;
   return hash;
 }
 
@@ -330,6 +401,27 @@ export function fillLineDigests(
     rawOut[index] = rawHash;
   }
 }
+/**
+ * Provenance token for in-process-computed line digests (#453 round-2): a module-private
+ * `WeakMap` from a canon array to the raw array minted beside it by `fillLineDigests`'s callers.
+ * `alignToLatestLineage` brands the pair it just computed from the same lines it aligned, so
+ * snapshot materialization can trust those arrays verbatim (length-checked) instead of rehashing
+ * every line to re-prove them. Copies and caller-fabricated arrays are never branded — the token
+ * is unforgeable outside this module because the map itself is private and only the alignment
+ * site (which computed the digests from the content) can mint an entry.
+ */
+const brandedDigestRawByCanon = new WeakMap<Uint32Array, Uint32Array>();
+
+/** Brand a canon/raw pair just computed from `lines` in-process (alignment site only, #453 round-2). */
+export function brandLineDigests(canonHashes: Uint32Array, rawHashes: Uint32Array): void {
+  brandedDigestRawByCanon.set(canonHashes, rawHashes);
+}
+
+/** True only for the exact canon/raw pair `brandLineDigests` minted — never for copies or caller arrays. */
+export function isBrandedLineDigests(canonHashes: Uint32Array, rawHashes: Uint32Array): boolean {
+  return brandedDigestRawByCanon.get(canonHashes) === rawHashes;
+}
+
 const ALPHA_INDEX = new Int16Array(256).fill(-1);
 for (let i = 0; i < ALPHA.length; i++) ALPHA_INDEX[ALPHA.charCodeAt(i)] = i;
 
@@ -412,22 +504,30 @@ function anchorSpelling(idx: number): string {
 }
 
 function getUsedBit(used: UsedBits, idx: number): boolean {
-  if (used.sparse !== undefined) return isReservedIndex(idx) || used.sparse.has(idx);
+  if (used.sparse !== undefined) return isReservedIndex(idx) || sparseHas(used.sparse, idx);
   return ((used.bits[idx >>> 5] >>> (idx & 31)) & 1) !== 0;
 }
 
 function setUsedBit(used: UsedBits, idx: number): void {
   if (used.sparse !== undefined) {
-    if (isReservedIndex(idx) || used.sparse.has(idx)) return;
-    used.sparse.add(idx);
+    const sparse = used.sparse;
+    if (isReservedIndex(idx) || sparseHas(sparse, idx)) return;
+    if (sparse.size + 1 > sparse.promoteAt) {
+      promoteUsedBits(used);
+      writeUsedBit(used.bits, idx);
+      used.count++;
+      return;
+    }
+    if ((sparse.size + 1) * 2 > sparse.table.length) sparseGrow(sparse);
+    sparseInsertRaw(sparse.table, idx);
+    sparse.size++;
     used.count++;
-    if (used.sparse.size > SPARSE_USED_THRESHOLD) promoteUsedBits(used);
     return;
   }
   const word = idx >>> 5;
   const mask = 1 << (idx & 31);
   if ((used.bits[word] & mask) !== 0) return;
-  used.bits[word] |= mask;
+  writeUsedBit(used.bits, idx);
   used.count++;
 }
 
@@ -459,19 +559,32 @@ function allocateUsedIndex(used: UsedBits, baseIdx: number, hint: { value: numbe
 
 export type AnchorUsedBits = UsedBits;
 
+/** Default used-set (#453 round-2): sparse for every expected size — the eager-dense branch is no longer reachable through this constructor. `expectedUsed` is retained for call-site compatibility and ignored; dense cold walks ask `newDenseAnchorUsedBits` explicitly. */
 export function newAnchorUsedBits(expectedUsed = 0): AnchorUsedBits {
-  const state = newUsedBits(expectedUsed);
-  return state;
+  return newUsedBits(expectedUsed);
 }
 
-/** Sparse-first used-set for the LineTable splice path (#453 round-1 P1): never eager-dense for a large expected count. */
-export function newSparseAnchorUsedBits(): AnchorUsedBits {
-  return newSparseUsedBits();
+/** Cold-start used-set (#453 round-2): dense above `BITSET_MIN_EXPECTED_USED`, sparse below. Whole-file walks only — never the splice/edit path. */
+export function newDenseAnchorUsedBits(expectedUsed = 0): AnchorUsedBits {
+  return newDenseUsedBits(expectedUsed);
+}
+
+/** Sparse-first used-set for the LineTable splice path (#453 round-2): never eager-dense for a large expected count. `promoteAt` is a test seam for pinning promotion at a small threshold. */
+export function newSparseAnchorUsedBits(promoteAt: number = SPARSE_USED_THRESHOLD): AnchorUsedBits {
+  return newSparseUsedBits(promoteAt);
 }
 
 export function cloneAnchorUsedBits(used: AnchorUsedBits): AnchorUsedBits {
   if (used.sparse !== undefined) {
-    return { bits: new Uint32Array(0), count: used.count, sparse: new Set(used.sparse) };
+    return {
+      bits: new Uint32Array(0),
+      count: used.count,
+      sparse: {
+        table: used.sparse.table.slice(),
+        size: used.sparse.size,
+        promoteAt: used.sparse.promoteAt,
+      },
+    };
   }
   return { bits: used.bits.slice(), count: used.count };
 }
@@ -528,7 +641,7 @@ export class HashIdentity {
     pathSeed?: number,
     expectedUsed = 0,
   ): (line: string) => string {
-    const used = newUsedBits(expectedUsed + (blockedHashes?.size ?? 0));
+    const used = newDenseUsedBits(expectedUsed + (blockedHashes?.size ?? 0));
     const hint = { value: 0 };
     if (blockedHashes) {
       for (const h of blockedHashes) this.markHashUsed(h, used, hint);
@@ -556,7 +669,7 @@ export class HashIdentity {
   ): string[] {
     const lines = precomputedLines ?? splitLines(content);
     const hashes = Array.from<string>({ length: lines.length });
-    const used = newUsedBits(lines.length + (blockedHashes?.size ?? 0));
+    const used = newDenseUsedBits(lines.length + (blockedHashes?.size ?? 0));
     const hint = { value: 0 };
     if (blockedHashes) {
       for (const h of blockedHashes) this.markHashUsed(h, used, hint);
@@ -636,7 +749,7 @@ export class HashIdentity {
       if (!isPaired(row.lineNumber)) retiredCandidates.push(row.anchor);
     }
 
-    const used = newUsedBits(lines.length + latest.length + (blockedHashes?.size ?? 0));
+    const used = newDenseUsedBits(lines.length + latest.length + (blockedHashes?.size ?? 0));
     const hint = { value: 0 };
     for (const row of latest) {
       if (isPaired(row.lineNumber) || twinCanons.has(row.canonHash)) {
@@ -657,6 +770,7 @@ export class HashIdentity {
         if (!liveAnchors.has(anchor)) retiredHashes.add(anchor);
       }
     }
+    brandLineDigests(currCanon, currRaw);
     return { hashes: newHashes, lineIds, canonHashes: currCanon, rawHashes: currRaw };
   }
   /** Best-effort lineage read: a failed or absent store loses alignment, never correctness. */

@@ -117,7 +117,9 @@ export function normalizeReadPayload(params: RawReadParams): RawReadParams {
     try {
       const parsed = JSON.parse(namedWindows) as unknown;
       if (Array.isArray(parsed)) namedWindows = parsed;
-    } catch {}
+    } catch {
+      namedWindows = raw.windows;
+    }
   }
   const windows =
     raw.windows !== undefined
@@ -205,9 +207,6 @@ export interface AnchorResolver {
   store: HashStore;
   /** The one snapshot hash for `normalized` (#453 round-1 M2), threaded to the lease source instead of recomputed there. */
   snapshotHash?: string;
-  snapshotView?: import("../snapshot-lineage.js").LoadedSnapshotView;
-  /** Aligned line identities for `normalized`, when the planner already derived them. */
-  lineIds?: readonly (number | null)[];
 }
 
 /**
@@ -226,8 +225,6 @@ function resolveAnchorWindow(
     absolutePath: resolver.absolutePath,
     content: resolver.normalized,
     ...(resolver.snapshotHash !== undefined ? { snapshotHash: resolver.snapshotHash } : {}),
-    ...(resolver.snapshotView !== undefined ? { snapshotView: resolver.snapshotView } : {}),
-    ...(resolver.lineIds !== undefined ? { lineIds: resolver.lineIds } : {}),
   });
   const lease = source.leaseFor(window.anchor);
   if (lease === undefined) return undefined;
