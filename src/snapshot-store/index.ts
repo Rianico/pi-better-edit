@@ -53,6 +53,7 @@ import {
   recordServedMirrorInTransaction,
   retireAbsentLeases,
   retireAbsentLeasesInRange,
+  type ResolvedLineageRange,
 } from "../served-session/session.js";
 import { pairLineage, type LineageLine } from "../hashline/patience-pairing.js";
 import { vacuumSnapshots } from "./vacuum.js";
@@ -1028,17 +1029,17 @@ export async function adoptStatSnapshotFor(
         for (let index = 0; index < plan.servedMirror.denseHashes.length; index++)
           servedPositions.push(index);
       }
-      let rangeBytes: Uint8Array | null;
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — per-window spans, never one min..max span: each contiguous run of served positions resolves ONLY its overlapping chunks (a multi-window read never fetches the intermediate chunks), and the resolved bytes are threaded into the lease grant below so the range is resolved once per adoption.
+      const resolvedRanges: ResolvedLineageRange[] = [];
+      let rangesValid: boolean;
       if (lineageRow === undefined) {
-        rangeBytes = null;
+        rangesValid = false;
       } else if (servedPositions.length === 0) {
-        // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — empty-span adoption still fail-closes: chunked rows validate their first chunk fully (length+hash+anchors, catches line_count/manifest drift) without assembling the rest; legacy rows validate the blob already in hand.
+        // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — empty-span adoption still fail-closes: chunked rows validate their first chunk fully (length+hash+anchors, catches line_count/manifest drift) without assembling the rest; legacy rows validate the blob already in hand. Retirement defers on an empty span (no validated range proves anything).
         if (lineageRow.lineage_mode === "chunked") {
-          rangeBytes =
+          rangesValid =
             lineageRow.line_count === 0
-              ? chunkHashKeysOfManifest(lineageRow.lineage, 0) === null
-                ? null
-                : new Uint8Array(0)
+              ? chunkHashKeysOfManifest(lineageRow.lineage, 0) !== null
               : resolveSnapshotLineageRangeBytes(
                   store.db,
                   lineageRow.lineage_mode,
@@ -1046,13 +1047,13 @@ export async function adoptStatSnapshotFor(
                   lineageRow.line_count,
                   0,
                   Math.min(lineageRow.line_count, 1024),
-                );
+                ) !== null;
         } else {
-          const prepared = prepareSnapshotLineage(lineageRow.lineage, lineageRow.line_count, {
-            snapshotId: row.snapshot_id,
-            snapshotHash: row.snapshot_hash,
-          });
-          rangeBytes = prepared === null ? null : prepared.bytes;
+          rangesValid =
+            prepareSnapshotLineage(lineageRow.lineage, lineageRow.line_count, {
+              snapshotId: row.snapshot_id,
+              snapshotHash: row.snapshot_hash,
+            }) !== null;
         }
       } else if (
         servedPositions.some(
@@ -1060,29 +1061,71 @@ export async function adoptStatSnapshotFor(
             !Number.isInteger(position) || position < 0 || position >= lineageRow.line_count,
         )
       ) {
-        rangeBytes = null;
+        rangesValid = false;
       } else {
-        rangeBytes = resolveSnapshotLineageRangeBytes(
-          store.db,
-          lineageRow.lineage_mode,
-          lineageRow.lineage,
-          lineageRow.line_count,
-          Math.min(...servedPositions),
-          Math.max(...servedPositions) + 1,
-        );
+        rangesValid = true;
+        const sorted = [...new Set(servedPositions)].sort((a, b) => a - b);
+        let runStart = sorted[0]!;
+        let previous = sorted[0]!;
+        const runs: Array<{ start: number; endExclusive: number }> = [];
+        for (let index = 1; index <= sorted.length; index++) {
+          const position = sorted[index];
+          if (position !== previous + 1) {
+            runs.push({ start: runStart, endExclusive: previous + 1 });
+            runStart = position!;
+          }
+          previous = position ?? previous;
+        }
+        for (const run of runs) {
+          const bytes = resolveSnapshotLineageRangeBytes(
+            store.db,
+            lineageRow.lineage_mode,
+            lineageRow.lineage,
+            lineageRow.line_count,
+            run.start,
+            run.endExclusive,
+          );
+          if (bytes === null) {
+            rangesValid = false;
+            break;
+          }
+          resolvedRanges.push({ startIndex: run.start, bytes });
+        }
       }
-      if (rangeBytes === null) {
+      if (!rangesValid) {
         store.db.exec("ROLLBACK");
         return false;
       }
       const now = Date.now();
       // Ref: docs/.archive_adrs/0042-retention-runs-only-on-fresh-snapshot-commits.md
       if (plan.retireLeases) {
-        retireAbsentLeasesInRange(store.db, adoption.path, row.snapshot_hash, now, rangeBytes);
+        retireAbsentLeasesInRange(
+          store.db,
+          adoption.path,
+          row.snapshot_hash,
+          now,
+          resolvedRanges.map((range) => range.bytes),
+          () =>
+            lineageRow === undefined
+              ? null
+              : resolveSnapshotLineageBytes(
+                  store.db,
+                  lineageRow.lineage_mode,
+                  lineageRow.lineage,
+                  lineageRow.line_count,
+                ),
+        );
       }
       // Ref: https://github.com/Rianico/pi-better-edit/issues/455 — mirror BEFORE grant: a corrupt/detached old binding dropped by the mirror write must not delete the just-granted leases (mirror-without-leases commit); the grant lands after any drop, in the same transaction.
       recordMaterializedMirror(store.db, plan.servedMirror, adoption.path, adoption.snapshotHash);
-      grantMaterializedLeases(store.db, plan.leases, adoption.path, adoption.snapshotHash);
+      grantMaterializedLeases(
+        store.db,
+        plan.leases,
+        adoption.path,
+        adoption.snapshotHash,
+        undefined,
+        resolvedRanges,
+      );
       store.db.exec("COMMIT");
       return true;
     } catch (error) {
@@ -1261,11 +1304,13 @@ function grantMaterializedLeases(
   path: string,
   snapshotHash: string,
   validatedLineage?: ValidatedSnapshotLineage | null,
+  resolvedRanges?: readonly ResolvedLineageRange[],
 ): void {
   if (!leases) return;
   const grantOptions = {
     ...(leases.refreshRemaining === true ? { refreshRemaining: true } : {}),
     ...(validatedLineage !== undefined ? { validatedLineage } : {}),
+    ...(resolvedRanges !== undefined ? { resolvedLineageRanges: resolvedRanges } : {}),
   };
   const strategy =
     leases.denseHashes !== undefined
@@ -1572,30 +1617,12 @@ function materializeSnapshotInTxn(
     (bytes) => {
       // Ref: https://github.com/Rianico/pi-better-edit/issues/456
       const predecessor = stmts.latestLineageMeta(path);
-      const predecessorPacked =
-        predecessor !== undefined && predecessor.lineage_mode === "chunked"
-          ? resolveSnapshotLineageBytes(
-              store.db,
-              predecessor.lineage_mode,
-              predecessor.lineage,
-              predecessor.line_count,
-            )
-          : null;
-      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — predecessor keys derive ONLY from the validated predecessorPacked manifest; when predecessor resolution failed (packed null) no keys are passed at all.
-      const predecessorKeys =
-        predecessor !== undefined && predecessorPacked !== null
-          ? chunkHashKeysOfManifest(predecessor.lineage, predecessor.line_count)
-          : null;
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — predecessor reuse needs only its manifest + line count: persist hashes the new chunks, bulk-checks existence/length, and byte-compares only dirty/cache-miss chunks. No full predecessor assembly, no predecessor key set. (A legacy packed predecessor manifest parses to null and takes the dirty path.)
       const manifest = persistLineageChunks(
         store.db,
         bytes,
-        predecessorKeys ?? undefined,
-        predecessor !== undefined && predecessorPacked !== null
-          ? {
-              manifest: predecessor.lineage,
-              lineCount: predecessor.line_count,
-              packed: predecessorPacked,
-            }
+        predecessor !== undefined
+          ? { manifest: predecessor.lineage, lineCount: predecessor.line_count }
           : undefined,
         { anchorsValidated: true },
       );

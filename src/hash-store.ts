@@ -473,12 +473,12 @@ const SNAPSHOT_CHUNK_BYTES_TRIGGERS: readonly SnapshotChunkBytesTrigger[] = [
       "WHERE id = 1; END",
   },
   {
-    // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — any update to a chunk row (the store itself never updates chunks) bumps the generation, invalidating process-local assembled-lineage caches so a tampered chunk revalidates fail-closed instead of serving cached bytes.
+    // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — any update to a chunk row bumps the generation (invalidating process-local caches) AND re-prices bytes by the length delta, so an UPDATE of `data` can never strand the counter; heal uses DELETE+INSERT, this trigger is the backstop for any other UPDATE writer.
     name: "trg_snapshot_chunk_generation_update",
     sql:
       "CREATE TRIGGER trg_snapshot_chunk_generation_update " +
       "AFTER UPDATE ON lineage_chunks BEGIN " +
-      "UPDATE snapshot_chunk_bytes SET generation = generation + 1 " +
+      "UPDATE snapshot_chunk_bytes SET bytes = bytes - length(OLD.data) + length(NEW.data), generation = generation + 1 " +
       "WHERE id = 1; END",
   },
 ];

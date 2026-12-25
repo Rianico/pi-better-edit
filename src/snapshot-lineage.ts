@@ -1081,8 +1081,14 @@ function lineageChunkBytesEqual(left: Uint8Array, right: Uint8Array): boolean {
  */
 const VALIDATED_LINEAGE_CHUNK_CACHE_MAX_BYTES = 16 * 1024 * 1024;
 
+interface ValidatedLineageChunkEntry {
+  data: Uint8Array;
+  /** Chunk-table generation (`snapshot_chunk_bytes.generation`) at which `data` was validated, or `null` when unknown/untrustworthy for skip-fetch. Any chunk INSERT/UPDATE/DELETE bumps the generation, so equality with the current generation proves the stored row is untouched since validation. */
+  generation: number | null;
+}
+
 interface ValidatedLineageChunkCache {
-  byHash: Map<string, Uint8Array>;
+  byHash: Map<string, ValidatedLineageChunkEntry>;
   totalBytes: number;
 }
 
@@ -1097,20 +1103,49 @@ function validatedLineageChunkCacheOf(db: DatabaseSync): ValidatedLineageChunkCa
   return cache;
 }
 
-function rememberValidatedLineageChunk(db: DatabaseSync, hashHex: string, data: Uint8Array): void {
+function rememberValidatedLineageChunk(
+  db: DatabaseSync,
+  hashHex: string,
+  data: Uint8Array,
+  generation: number | null = null,
+): void {
   const cache = validatedLineageChunkCacheOf(db);
   const existing = cache.byHash.get(hashHex);
+  if (existing !== undefined && lineageChunkBytesEqual(existing.data, data)) {
+    // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — no-op re-remember: byte-equal bytes are already cached, so skip the copy (refresh only the generation stamp when supplied).
+    if (generation !== null) existing.generation = generation;
+    return;
+  }
   if (existing !== undefined) {
-    cache.totalBytes -= existing.byteLength;
+    cache.totalBytes -= existing.data.byteLength;
     cache.byHash.delete(hashHex);
   }
   const copy = data.slice();
-  cache.byHash.set(hashHex, copy);
+  cache.byHash.set(hashHex, { data: copy, generation });
   cache.totalBytes += copy.byteLength;
   while (cache.totalBytes > VALIDATED_LINEAGE_CHUNK_CACHE_MAX_BYTES && cache.byHash.size > 1) {
     const oldestHex = cache.byHash.keys().next().value as string;
-    cache.totalBytes -= cache.byHash.get(oldestHex)!.byteLength;
+    cache.totalBytes -= cache.byHash.get(oldestHex)!.data.byteLength;
     cache.byHash.delete(oldestHex);
+  }
+}
+
+/** Generation stamp of a validated-chunk cache entry, or `null` on miss/unstamped. */
+function validatedLineageChunkGeneration(db: DatabaseSync, hashHex: string): number | null {
+  return validatedLineageChunkCacheOf(db).byHash.get(hashHex)?.generation ?? null;
+}
+
+/** Re-stamp entries validated during a persist with the generation observed at its end (own inserts bump the counter; stamping at the end keeps this persist's entries generation-current after COMMIT, while any later external mutation misses). */
+function stampValidatedLineageChunks(
+  db: DatabaseSync,
+  hashHexes: Iterable<string>,
+  generation: number | null,
+): void {
+  if (generation === null) return;
+  const cache = validatedLineageChunkCacheOf(db);
+  for (const hashHex of hashHexes) {
+    const entry = cache.byHash.get(hashHex);
+    if (entry !== undefined) entry.generation = generation;
   }
 }
 
@@ -1118,7 +1153,7 @@ function forgetValidatedLineageChunk(db: DatabaseSync, hashHex: string): void {
   const cache = validatedLineageChunkCacheOf(db);
   const existing = cache.byHash.get(hashHex);
   if (existing !== undefined) {
-    cache.totalBytes -= existing.byteLength;
+    cache.totalBytes -= existing.data.byteLength;
     cache.byHash.delete(hashHex);
   }
 }
@@ -1164,6 +1199,7 @@ function assembledLineageCacheKey(
 function rememberAssembledLineage(db: DatabaseSync, cacheKey: string, bytes: Uint8Array): void {
   const cache = assembledLineageCacheOf(db);
   const existing = cache.byKey.get(cacheKey);
+  if (existing !== undefined && lineageChunkBytesEqual(existing, bytes)) return;
   if (existing !== undefined) {
     cache.totalBytes -= existing.byteLength;
     cache.byKey.delete(cacheKey);
@@ -1177,7 +1213,6 @@ function rememberAssembledLineage(db: DatabaseSync, cacheKey: string, bytes: Uin
     cache.byKey.delete(oldestKey);
   }
 }
-
 /** Chunk count covering `lineCount` lines: zero lines cover zero chunks (empty manifest). */
 function snapshotLineageChunkCount(lineCount: number): number {
   return lineCount <= 0 ? 0 : Math.ceil(lineCount / SNAPSHOT_LINEAGE_CHUNK_LINES);
@@ -1231,6 +1266,8 @@ interface LineageChunkStmts {
   getChunk: (hash: Uint8Array) => { data: Uint8Array } | undefined;
   /** Batch-fetch chunks by hash in one IN query, keyed by chunk-hash hex. */
   getChunks: (hashes: readonly Uint8Array[]) => Map<string, Uint8Array>;
+  /** Batch-fetch `length(data)` per chunk hash in IN queries, keyed by chunk-hash hex (existence/length proof without fetching bytes). */
+  getChunkLengths: (hashes: readonly Uint8Array[]) => Map<string, number>;
   /** Trigger-maintained chunk generation (#456 bench follow-up), or `null` when unavailable. */
   chunkGeneration: () => number | null;
   insertChunk: (hash: Uint8Array, data: Uint8Array) => void;
@@ -1245,10 +1282,22 @@ function lineageChunkStmts(db: DatabaseSync): LineageChunkStmts {
     const insertStmt = db.prepare(
       `INSERT OR IGNORE INTO lineage_chunks (chunk_hash, data) VALUES (?, ?)`,
     );
-    const replaceStmt = db.prepare(
-      `INSERT OR REPLACE INTO lineage_chunks (chunk_hash, data) VALUES (?, ?)`,
-    );
+    // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — heal replacement is explicit DELETE + INSERT, never INSERT OR REPLACE: REPLACE's implicit delete does not fire DELETE triggers (recursive_triggers OFF), so the trigger-maintained byte counter would keep the old length plus the new one. DELETE subtracts and bumps generation; the INSERT re-adds.
+    const deleteStmt = db.prepare(`DELETE FROM lineage_chunks WHERE chunk_hash = ?`);
     const getManyStmts = new Map<number, ReturnType<DatabaseSync["prepare"]>>();
+    const getLengthStmts = new Map<number, ReturnType<DatabaseSync["prepare"]>>();
+    const getLengthStmtFor = (count: number): ReturnType<DatabaseSync["prepare"]> => {
+      let stmt = getLengthStmts.get(count);
+      if (stmt === undefined) {
+        const placeholders = Array.from({ length: count }, () => "?").join(", ");
+        // pi-lens-ignore: sql-injection -- placeholders are generated '?' tokens only; every hash value is bound as a parameter
+        stmt = db.prepare(
+          `SELECT chunk_hash, length(data) AS n FROM lineage_chunks WHERE chunk_hash IN (${placeholders})`,
+        );
+        getLengthStmts.set(count, stmt);
+      }
+      return stmt;
+    };
     let generationStmt: ReturnType<DatabaseSync["prepare"]> | undefined;
     const getManyStmtFor = (count: number): ReturnType<DatabaseSync["prepare"]> => {
       let stmt = getManyStmts.get(count);
@@ -1284,6 +1333,23 @@ function lineageChunkStmts(db: DatabaseSync): LineageChunkStmts {
         }
         return byHex;
       },
+      getChunkLengths: (hashes) => {
+        const unique = new Map<string, Uint8Array>();
+        for (const hash of hashes) unique.set(chunkHashHex(hash), hash);
+        const byHex = new Map<string, number>();
+        if (unique.size === 0) return byHex;
+        const uniqueValues = [...unique.values()];
+        for (let batchStart = 0; batchStart < uniqueValues.length; batchStart += 256) {
+          const batch = uniqueValues.slice(batchStart, batchStart + 256);
+          // SAFETY: the SELECT names exactly `chunk_hash, n`; node:sqlite rows are untyped.
+          const rows = getLengthStmtFor(batch.length).all(...batch) as {
+            chunk_hash: Uint8Array;
+            n: number;
+          }[];
+          for (const row of rows) byHex.set(chunkHashHex(asBytes(row.chunk_hash)), row.n);
+        }
+        return byHex;
+      },
       chunkGeneration: () => {
         try {
           generationStmt ??= db.prepare(`SELECT generation FROM snapshot_chunk_bytes WHERE id = 1`);
@@ -1303,7 +1369,8 @@ function lineageChunkStmts(db: DatabaseSync): LineageChunkStmts {
         insertStmt.run(hash, data);
       },
       replaceChunk: (hash, data) => {
-        replaceStmt.run(hash, data);
+        deleteStmt.run(hash);
+        insertStmt.run(hash, data);
       },
     };
     lineageChunkStmtsCache.set(db, cached);
@@ -1326,10 +1393,10 @@ function validatedLineageChunk(
   if (data.byteLength !== linesInChunk * SNAPSHOT_LINEAGE_BYTES_PER_LINE) return null;
   const hashHex = chunkHashHex(expectedHash);
   const cached = validatedLineageChunkCacheOf(db).byHash.get(hashHex);
-  if (cached !== undefined && lineageChunkBytesEqual(cached, data)) return data;
+  if (cached !== undefined && lineageChunkBytesEqual(cached.data, data)) return data;
   if (!lineageBytesEqual(lineageChunkHash(data), expectedHash)) return null;
   if (validateSnapshotLineageBlob(data, linesInChunk) === null) return null;
-  rememberValidatedLineageChunk(db, hashHex, data);
+  rememberValidatedLineageChunk(db, hashHex, data, lineageChunkStmts(db).chunkGeneration());
   return data;
 }
 
@@ -1523,22 +1590,18 @@ export function chunkPackedLineageBytes(packed: Uint8Array): {
 export interface PersistLineagePredecessor {
   manifest: Uint8Array | ArrayBuffer | null | undefined;
   lineCount: number;
-  packed: Uint8Array;
 }
 
 /**
- * Persist one packed lineage as content-addressed chunks and return its manifest. Chunks
- * the predecessor snapshot already referenced (by manifest hash — byte-identical by
- * construction, or by position-wise byte equality against the predecessor's validated
- * packed bytes) are not rewritten and not re-hashed; every other chunk is hashed,
- * insert-or-ignored by hash, then byte-compared against the stored row so a 64-bit
- * collision fails the transaction closed instead of silently deduping two different
- * chunks. Runs on the caller's transaction.
+ * Persist one packed lineage as content-addressed chunks and return its manifest, on the caller's transaction.
+ *
+ * Predecessor reuse (unchanged chunks): a chunk whose freshly computed content hash equals the predecessor manifest hash at the same position reuses that hash. The stored row is NOT fetched when ALL of the following hold: one batched `length(data)` fetch proves the row exists at the expected length, and the generation-keyed validated-chunk cache holds the hash stamped with the CURRENT chunk generation. Soundness invariant: any chunk INSERT/UPDATE/DELETE bumps the generation (triggers), so a current-generation stamp proves no writer touched any chunk row since this process validated those exact stored bytes (hash + anchors); a corrupt predecessor chunk therefore misses (generation moved, or the cache was cold) and falls into the byte-compare path below, never a silent reuse. Legacy (non-chunked) predecessors parse to no manifest and simply take the dirty path.
+ *
+ * Every other chunk (dirty, new, cache miss, length/existence mismatch, or unavailable generation): byte-compare against the stored row — missing rows insert, corrupt rows (stored bytes whose own hash is not the key) heal via DELETE+INSERT, and self-consistent-but-different rows are a true hash collision that fails the transaction closed. Runs on the caller's transaction.
  */
 export function persistLineageChunks(
   db: DatabaseSync,
   packed: Uint8Array,
-  predecessorHashKeys?: ReadonlySet<string>,
   predecessor?: PersistLineagePredecessor,
   options?: { anchorsValidated?: boolean },
 ): Uint8Array {
@@ -1548,68 +1611,129 @@ export function persistLineageChunks(
     );
   }
   const lineCount = packed.byteLength / SNAPSHOT_LINEAGE_BYTES_PER_LINE;
+  // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — persist/upsert-side bound (parseChunkManifest's bound guards reads only): a packed input above the served admission budget fails closed here instead of minting an unreadable manifest.
+  if (lineCount > SERVED_MAX_LINES) {
+    throw new Error(
+      `packed lineage line count ${lineCount} exceeds SERVED_MAX_LINES ${SERVED_MAX_LINES}`,
+    );
+  }
   const chunkCount = snapshotLineageChunkCount(lineCount);
   const manifest = new Uint8Array(chunkCount * SNAPSHOT_LINEAGE_CHUNK_HASH_BYTES);
   const predecessorHashes =
-    predecessor !== undefined &&
-    predecessor.packed.byteLength === predecessor.lineCount * SNAPSHOT_LINEAGE_BYTES_PER_LINE
+    predecessor !== undefined
       ? parseChunkManifest(predecessor.manifest, predecessor.lineCount)
       : null;
-  const { getChunk, insertChunk, replaceChunk } = lineageChunkStmts(db);
-  // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — corrupt-vs-collision rule: stored bytes whose OWN recomputed hash differs from the key row are corrupt (replace in place so heal completes); stored bytes self-consistent yet different from the new bytes are a true collision and fail the transaction closed.
-  const ensureStored = (hash: Uint8Array, data: Uint8Array): void => {
-    const stored = getChunk(hash);
+  const { getChunk, getChunks, getChunkLengths, insertChunk, replaceChunk, chunkGeneration } =
+    lineageChunkStmts(db);
+  const generationAtStart = chunkGeneration();
+  // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — hash every chunk once up front: the hash decides predecessor-position equality, the manifest, and the bulk fetches below.
+  const hashes: Uint8Array[] = [];
+  const hashHexes: string[] = [];
+  for (let index = 0; index < chunkCount; index++) {
+    const offset = index * SNAPSHOT_LINEAGE_CHUNK_BYTES;
+    const hash = lineageChunkHash(packed.subarray(offset, offset + SNAPSHOT_LINEAGE_CHUNK_BYTES));
+    hashes.push(hash);
+    hashHexes.push(chunkHashHex(hash));
+    manifest.set(hash, index * SNAPSHOT_LINEAGE_CHUNK_HASH_BYTES);
+  }
+  const isUnchanged = (index: number): boolean =>
+    predecessorHashes !== null &&
+    predecessor !== undefined &&
+    index < predecessorHashes.length &&
+    chunkHashHex(predecessorHashes[index]!) === hashHexes[index] &&
+    chunkLinesAt(predecessor.lineCount, index) * SNAPSHOT_LINEAGE_BYTES_PER_LINE ===
+      Math.min(
+        packed.byteLength - index * SNAPSHOT_LINEAGE_CHUNK_BYTES,
+        SNAPSHOT_LINEAGE_CHUNK_BYTES,
+      );
+  // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — one batched existence/length fetch for every chunk, reused for the predecessor diff and dirty-chunk storage verification; `null` = listing unavailable (no skip-fetch, no assumed-absent rows).
+  let storedLengths: Map<string, number> | null;
+  try {
+    storedLengths = getChunkLengths(hashes);
+  } catch {
+    storedLengths = null;
+  }
+  const chunkByteLength = (index: number): number =>
+    Math.min(
+      packed.byteLength - index * SNAPSHOT_LINEAGE_CHUNK_BYTES,
+      SNAPSHOT_LINEAGE_CHUNK_BYTES,
+    );
+  const skipFetch = (index: number): boolean =>
+    generationAtStart !== null &&
+    storedLengths?.get(hashHexes[index]!) === chunkByteLength(index) &&
+    validatedLineageChunkGeneration(db, hashHexes[index]!) === generationAtStart;
+  // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — cache-miss unchanged chunks take one batched byte fetch (compared + healed below), never per-chunk SELECTs.
+  const cacheMissHashes: Uint8Array[] = [];
+  for (let index = 0; index < chunkCount; index++) {
+    if (isUnchanged(index) && !skipFetch(index)) cacheMissHashes.push(hashes[index]!);
+  }
+  let bulkStored: Map<string, Uint8Array> | null = null;
+  if (cacheMissHashes.length > 0) {
+    try {
+      bulkStored = getChunks(cacheMissHashes);
+    } catch {
+      bulkStored = null;
+    }
+  }
+  // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — corrupt-vs-collision rule: stored bytes whose OWN recomputed hash differs from the key row are corrupt (replace so heal completes); stored bytes self-consistent yet different from the new bytes are a true collision and fail the transaction closed. `stored === undefined` means "not fetched" (fetch now); `null` means known-absent from a successful bulk fetch.
+  const ensureStored = (index: number, stored: Uint8Array | null | undefined): void => {
+    const hash = hashes[index]!;
+    const data = packed.subarray(
+      index * SNAPSHOT_LINEAGE_CHUNK_BYTES,
+      index * SNAPSHOT_LINEAGE_CHUNK_BYTES + chunkByteLength(index),
+    );
+    let storedBytes: Uint8Array | null;
     if (stored === undefined) {
+      const row = getChunk(hash);
+      storedBytes = row === undefined ? null : asBytes(row.data);
+    } else {
+      storedBytes = stored;
+    }
+    if (storedBytes === null) {
       insertChunk(hash, data.slice());
       return;
     }
-    const storedBytes = asBytes(stored.data);
     if (lineageChunkBytesEqual(storedBytes, data)) return;
     if (!lineageBytesEqual(lineageChunkHash(storedBytes), hash)) {
-      forgetValidatedLineageChunk(db, chunkHashHex(hash));
+      forgetValidatedLineageChunk(db, hashHexes[index]!);
       replaceChunk(hash, data.slice());
       return;
     }
     throw new Error("lineage chunk hash collision: stored bytes differ for one chunk hash");
   };
+  const validatedHexes = new Set<string>();
+  const rememberVerified = (index: number): void => {
+    // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — checked-encode callers pass anchorsValidated so the cold path reuses encode-time anchor validation instead of re-scanning every chunk; otherwise each verified chunk is anchor-scanned before it may enter the generation-stamped cache.
+    const data = packed.subarray(
+      index * SNAPSHOT_LINEAGE_CHUNK_BYTES,
+      index * SNAPSHOT_LINEAGE_CHUNK_BYTES + chunkByteLength(index),
+    );
+    if (
+      options?.anchorsValidated !== true &&
+      validateSnapshotLineageBlob(data, data.byteLength / SNAPSHOT_LINEAGE_BYTES_PER_LINE) === null
+    ) {
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — anchor-invalid bytes are still persisted (read paths validate + heal; fixtures plant corrupt lineages through this seam) but never enter the validated cache.
+      return;
+    }
+    rememberValidatedLineageChunk(db, hashHexes[index]!, data);
+    validatedHexes.add(hashHexes[index]!);
+  };
   for (let index = 0; index < chunkCount; index++) {
-    const offset = index * SNAPSHOT_LINEAGE_CHUNK_BYTES;
-    const data = packed.subarray(offset, offset + SNAPSHOT_LINEAGE_CHUNK_BYTES);
-    if (
-      predecessorHashes !== null &&
-      predecessor !== undefined &&
-      index < predecessorHashes.length
+    if (isUnchanged(index) && skipFetch(index)) continue;
+    if (isUnchanged(index) && bulkStored !== null) {
+      ensureStored(index, bulkStored.get(hashHexes[index]!) ?? null);
+    } else if (
+      !isUnchanged(index) &&
+      storedLengths !== null &&
+      !storedLengths.has(hashHexes[index]!)
     ) {
-      const predecessorOffset = index * SNAPSHOT_LINEAGE_CHUNK_BYTES;
-      const predecessorData = predecessor.packed.subarray(
-        predecessorOffset,
-        predecessorOffset + SNAPSHOT_LINEAGE_CHUNK_BYTES,
-      );
-      if (
-        predecessorData.byteLength === data.byteLength &&
-        lineageChunkBytesEqual(predecessorData, data)
-      ) {
-        manifest.set(predecessorHashes[index]!, index * SNAPSHOT_LINEAGE_CHUNK_HASH_BYTES);
-        // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — predecessor shortcuts still fetch+byte-compare the stored row: a missing predecessor chunk is re-inserted and a corrupt one replaced, never silently reused.
-        ensureStored(predecessorHashes[index]!, data);
-        rememberValidatedLineageChunk(db, chunkHashHex(predecessorHashes[index]!), data);
-        continue;
-      }
+      ensureStored(index, null);
+    } else {
+      ensureStored(index, undefined);
     }
-    const hash = lineageChunkHash(data);
-    manifest.set(hash, index * SNAPSHOT_LINEAGE_CHUNK_HASH_BYTES);
-    const hashHex = chunkHashHex(hash);
-    // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — no predecessorHashKeys skip: always fetch+byte-compare (presence, equality, corrupt-replace or collision-throw via ensureStored) before treating the chunk as stored.
-    void predecessorHashKeys;
-    ensureStored(hash, data);
-    // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — checked-encode callers pass anchorsValidated so the cold heal path reuses the encode-time anchor validation instead of re-scanning every chunk.
-    if (
-      options?.anchorsValidated === true ||
-      validateSnapshotLineageBlob(data, data.byteLength / SNAPSHOT_LINEAGE_BYTES_PER_LINE) !== null
-    ) {
-      rememberValidatedLineageChunk(db, hashHex, data);
-    }
+    rememberVerified(index);
   }
+  stampValidatedLineageChunks(db, validatedHexes, chunkGeneration());
   return manifest;
 }
 
@@ -1659,18 +1783,40 @@ export function reclaimUnreferencedLineageChunks(db: DatabaseSync): {
   chunks: number;
   bytes: number;
 } {
-  const orphans = findUnreferencedLineageChunkHashes(db);
-  if (orphans.length === 0) return { chunks: 0, bytes: 0 };
-  const deleteChunk = db.prepare(`DELETE FROM lineage_chunks WHERE chunk_hash = ?`);
-  let bytes = 0;
-  for (const hash of orphans) {
-    const row = db
-      .prepare(`SELECT length(data) AS n FROM lineage_chunks WHERE chunk_hash = ?`)
-      .get(hash) as { n?: unknown } | undefined;
-    if (typeof row?.n === "number" && Number.isSafeInteger(row.n) && row.n >= 0) bytes += row.n;
-    deleteChunk.run(hash);
+  // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — scan + deletes run in ONE BEGIN IMMEDIATE when the caller is not already in a transaction: a concurrent commit cannot reference a scanned-orphan chunk between the scan and its DELETE. Callers already in a transaction (vacuum) join theirs.
+  const ownedTransaction = !isTransaction(db);
+  if (ownedTransaction) db.exec("BEGIN IMMEDIATE");
+  try {
+    const orphans = findUnreferencedLineageChunkHashes(db);
+    if (orphans.length === 0) {
+      if (ownedTransaction) db.exec("COMMIT");
+      return { chunks: 0, bytes: 0 };
+    }
+    const deleteChunk = db.prepare(`DELETE FROM lineage_chunks WHERE chunk_hash = ?`);
+    let bytes = 0;
+    for (const hash of orphans) {
+      const row = db
+        .prepare(`SELECT length(data) AS n FROM lineage_chunks WHERE chunk_hash = ?`)
+        .get(hash) as { n?: unknown } | undefined;
+      if (typeof row?.n === "number" && Number.isSafeInteger(row.n) && row.n >= 0) bytes += row.n;
+      deleteChunk.run(hash);
+    }
+    if (ownedTransaction) db.exec("COMMIT");
+    return { chunks: orphans.length, bytes };
+  } catch (error) {
+    if (ownedTransaction) {
+      try {
+        db.exec("ROLLBACK");
+      } catch (rollbackError: unknown) {
+        reportDiagnostic(
+          "snapshot-lineage",
+          "[snapshot-lineage] failed to rollback lineage chunk reclaim:",
+          rollbackError,
+        );
+      }
+    }
+    throw error;
   }
-  return { chunks: orphans.length, bytes };
 }
 
 function parseLegacyDigest(value: unknown): number | null {
@@ -2018,7 +2164,7 @@ export function migrateLineageToChunked(db: DatabaseSync): void {
     for (const row of rows) {
       const packed = validateSnapshotLineageBlob(row.lineage, row.line_count);
       if (packed === null) continue;
-      const manifest = persistLineageChunks(db, packed, undefined, undefined, {
+      const manifest = persistLineageChunks(db, packed, undefined, {
         anchorsValidated: true,
       });
       update.run(manifest, SNAPSHOT_LINEAGE_CHUNKED_MODE, row.snapshot_id);

@@ -371,7 +371,8 @@ export function vacuumSnapshots(db: DatabaseSync, options: VacuumOptions = {}): 
   };
   if (rows.length === 0) {
     stmts.reconcileCommittedBytes(0);
-    deleteVacuumSnapshots(db, []);
+    // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — an empty store's orphan scan is trivial (no manifests to parse); keep it so a drained store still reclaims.
+    deleteVacuumSnapshots(db, [], true);
     return empty;
   }
 
@@ -389,7 +390,15 @@ export function vacuumSnapshots(db: DatabaseSync, options: VacuumOptions = {}): 
     let keys: string[] = [];
     if (row.lineage_mode === SNAPSHOT_LINEAGE_CHUNKED_MODE) {
       base = row.lineage?.byteLength ?? Number(row.lineage_bytes ?? 0);
-      const hashes = parseChunkManifest(row.lineage, row.line_count) ?? [];
+      const parsedHashes = parseChunkManifest(row.lineage, row.line_count);
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — a malformed chunked manifest is priced at its manifest bytes only (its chunks cannot be priced or refcounted, so the total UNDERCOUNTS by those chunks' bytes); reclaim stays safe because findUnreferencedLineageChunkHashes aborts the whole pass on any malformed manifest. Surfaced per row so the undercount is never silent.
+      if (parsedHashes === null) {
+        reportDiagnostic(
+          "snapshot-store",
+          `[snapshot-store] snapshot ${row.snapshot_id} has a malformed chunked lineage manifest; pricing manifest bytes only (chunk bytes undercounted, reclaim deferred)`,
+        );
+      }
+      const hashes = parsedHashes ?? [];
       const seen = new Set<string>();
       hashes.forEach((hash, index) => {
         const key = chunkHashHexKey(hash);
@@ -448,7 +457,8 @@ export function vacuumSnapshots(db: DatabaseSync, options: VacuumOptions = {}): 
     }
   }
   if (!evictionNeeded) {
-    deleteVacuumSnapshots(db, []);
+    // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — under-budget, within-retention pass: no eviction and no reclaim were requested, so the full orphan scan is gated off (orphans wait for the next reclaim-triggered pass) instead of taxing every clean pass.
+    deleteVacuumSnapshots(db, [], false);
     return {
       evicted: 0,
       totalBytes: total,
@@ -498,7 +508,7 @@ export function vacuumSnapshots(db: DatabaseSync, options: VacuumOptions = {}): 
     }
   }
 
-  deleteVacuumSnapshots(db, evict);
+  deleteVacuumSnapshots(db, evict, true);
   // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — pinnedBytes is computed AFTER eviction over retained bytes: a chunk shared by a pinned and an evicted snapshot counts once (its post-eviction refcount is still >0 via the pinned referencer), instead of the pre-eviction all-referencers-pinned test that dropped it.
   let pinnedBytes = 0;
   for (const row of rows) {
@@ -531,8 +541,13 @@ function reclaimUnreferencedChunks(db: DatabaseSync): void {
  * only when the caller is outside one: `vacuumSnapshots` is invoked both after an authoritative
  * materialization commits and from the store-open hook.
  */
-function deleteVacuumSnapshots(db: DatabaseSync, snapshotIds: number[]): void {
+function deleteVacuumSnapshots(
+  db: DatabaseSync,
+  snapshotIds: number[],
+  reclaimOrphans = false,
+): void {
   const stmts = vacuumStmts(db);
+  if (snapshotIds.length === 0 && !reclaimOrphans) return;
   if (snapshotIds.length === 0) {
     let hasOrphans = false;
     try {

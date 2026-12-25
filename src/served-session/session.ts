@@ -40,6 +40,7 @@ import {
   resolveSnapshotLineageBytes,
   resolveSnapshotLineageRangeBytes,
   decodeSnapshotLineageLines,
+  SNAPSHOT_LINEAGE_BYTES_PER_LINE,
 } from "../snapshot-lineage.js";
 import {
   decodeMirrorPayload,
@@ -54,6 +55,12 @@ export function sessionKeyFor(ctx?: { sessionManager?: { getSessionId(): string 
   throw new Error(
     "sessionKeyFor: tool context carries no session — entrypoints must supply pi's ctx.sessionManager",
   );
+}
+
+/** A validated packed-lineage span already resolved by the caller (stat adoption), keyed by its 0-based start index — the grant decodes from it instead of re-resolving the same chunks. */
+export interface ResolvedLineageRange {
+  startIndex: number;
+  bytes: Uint8Array;
 }
 
 interface ServedStmts {
@@ -124,7 +131,11 @@ interface ServedStmts {
    * only the requested records are decoded in JS). A whole-file serve keeps `lineageAnchorsOf`, where
    * one full decode beats repeated range decodes.
    */
-  lineageForLines: (snapshotId: number, lineNumbers: readonly number[]) => LeaseLineageRow[];
+  lineageForLines: (
+    snapshotId: number,
+    lineNumbers: readonly number[],
+    resolvedRanges?: readonly ResolvedLineageRange[],
+  ) => LeaseLineageRow[];
   leaseUpsertMany: (
     sessionKey: string,
     path: string,
@@ -162,7 +173,8 @@ interface ServedStmts {
     now: number,
     path: string,
     snapshotHash: string,
-    rangeBytes: Uint8Array,
+    rangeBytesList: readonly Uint8Array[],
+    resolveFullLineageBytes?: () => Uint8Array | null,
   ) => void;
   leaseDelete: (sessionKey: string, path: string) => void;
   leaseDeletePath: (path: string) => void;
@@ -374,34 +386,67 @@ function buildStmts(db: DatabaseSync): ServedStmts {
   const lineageForLines = (
     snapshotId: number,
     lineNumbers: readonly number[],
+    resolvedRanges?: readonly ResolvedLineageRange[],
   ): LeaseLineageRow[] => {
     if (lineNumbers.length === 0) return [];
     const row = lineageRowOf(snapshotId);
     if (row === undefined) return [];
-    const valid = [...new Set(lineNumbers)].filter(
-      (lineNumber) =>
-        Number.isInteger(lineNumber) && lineNumber >= 1 && lineNumber <= row.line_count,
-    );
+    const valid = [...new Set(lineNumbers)]
+      .filter(
+        (lineNumber) =>
+          Number.isInteger(lineNumber) && lineNumber >= 1 && lineNumber <= row.line_count,
+      )
+      .sort((a, b) => a - b);
     if (valid.length === 0) return [];
-    const startIndex = Math.min(...valid) - 1;
-    const endIndexExclusive = Math.max(...valid);
-    const rangeBytes = resolveSnapshotLineageRangeBytes(
-      db,
-      row.lineage_mode,
-      row.lineage,
-      row.line_count,
-      startIndex,
-      endIndexExclusive,
-    );
-    if (rangeBytes === null) return [];
-    return decodeSnapshotLineageLines(
-      rangeBytes,
-      valid.map((lineNumber) => lineNumber - startIndex),
-    ).map((line) => ({
-      anchor: line.anchor,
-      line_id: line.lineId,
-      canon_hash: String(line.canonHash),
-    }));
+    // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — resolve each contiguous run separately (never one min..max span): a multi-window read fetches only the chunks its windows overlap, and caller-resolved ranges (stat adoption) are decoded in place with no second resolution.
+    const runs: Array<{ start: number; lines: number[] }> = [];
+    for (const lineNumber of valid) {
+      const last = runs[runs.length - 1];
+      if (last !== undefined && lineNumber === last.start + last.lines.length)
+        last.lines.push(lineNumber);
+      else runs.push({ start: lineNumber, lines: [lineNumber] });
+    }
+    const rows: LeaseLineageRow[] = [];
+    for (const run of runs) {
+      const startIndex = run.start - 1;
+      const endIndexExclusive = run.start + run.lines.length - 1;
+      const covering = resolvedRanges?.find(
+        (range) =>
+          range.startIndex <= startIndex &&
+          endIndexExclusive <=
+            range.startIndex + range.bytes.byteLength / SNAPSHOT_LINEAGE_BYTES_PER_LINE,
+      );
+      let rangeBytes: Uint8Array | null;
+      let decodeBase: number;
+      if (covering !== undefined) {
+        rangeBytes = covering.bytes;
+        decodeBase = covering.startIndex;
+      } else if (resolvedRanges !== undefined) {
+        return [];
+      } else {
+        rangeBytes = resolveSnapshotLineageRangeBytes(
+          db,
+          row.lineage_mode,
+          row.lineage,
+          row.line_count,
+          startIndex,
+          endIndexExclusive,
+        );
+        decodeBase = startIndex;
+      }
+      if (rangeBytes === null) return [];
+      for (const line of decodeSnapshotLineageLines(
+        rangeBytes,
+        run.lines.map((lineNumber) => lineNumber - decodeBase),
+      )) {
+        rows.push({
+          anchor: line.anchor,
+          line_id: line.lineId,
+          canon_hash: String(line.canonHash),
+        });
+      }
+    }
+    return rows;
   };
   const leaseListCanonStmt = db.prepare(
     "SELECT anchor, canon_hash FROM served_leases WHERE session_id = ? AND file_path = ?",
@@ -709,8 +754,14 @@ function buildStmts(db: DatabaseSync): ServedStmts {
         retireLeaseLineStmt.run(now, path, lineId);
       }
     },
-    // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — range-scoped retire for stat adoption: leases bound to THIS snapshot survive (their line_ids are in it by construction); leases bound to other snapshots retire unless their line_id is present in the served range bytes.
-    leaseRetireAbsentInRange: (now, path, snapshotHash, rangeBytes) => {
+    // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — stat-adoption retirement; the proof rule (complete-lineage absence, lazy full resolution) is documented at the implementation below.
+    leaseRetireAbsentInRange: (
+      now,
+      path,
+      snapshotHash,
+      rangeBytesList,
+      resolveFullLineageBytes,
+    ) => {
       const active = activeLeaseIdentitiesStmt.all(path) as {
         line_id: number;
         served_snapshot_hash: string;
@@ -721,9 +772,20 @@ function buildStmts(db: DatabaseSync): ServedStmts {
         if (row.served_snapshot_hash !== snapshotHash) candidateIds.add(row.line_id);
       }
       if (candidateIds.size === 0) return;
-      const liveLineIds = snapshotLineageRangeLineIdsPresent(rangeBytes, candidateIds);
-      for (const lineId of candidateIds) {
-        if (liveLineIds.has(lineId)) continue;
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — retirement proof rule: absence from the SERVED ranges alone proves nothing about a line_id outside them (it may be live elsewhere in the snapshot, e.g. another session's lease surviving a restamp), so a candidate is retired only when proven absent from the COMPLETE snapshot lineage. The full lineage is resolved lazily, only when an out-of-range candidate exists; when it cannot be resolved (or no served range was validated), retirement defers to the materialize path (`leaseRetireAbsent`) and no lease is touched. Same-snapshot leases are excluded here: their membership is the materialize path's verdict, never inferred from a page.
+      if (rangeBytesList.every((bytes) => bytes.byteLength === 0)) return;
+      const liveInRange = new Set<number>();
+      for (const bytes of rangeBytesList) {
+        for (const lineId of snapshotLineageRangeLineIdsPresent(bytes, candidateIds))
+          liveInRange.add(lineId);
+      }
+      const unproven = new Set([...candidateIds].filter((lineId) => !liveInRange.has(lineId)));
+      if (unproven.size === 0 || resolveFullLineageBytes === undefined) return;
+      const fullBytes = resolveFullLineageBytes();
+      if (fullBytes === null) return;
+      const liveInFull = snapshotLineageRangeLineIdsPresent(fullBytes, unproven);
+      for (const lineId of unproven) {
+        if (liveInFull.has(lineId)) continue;
         retireOtherSnapshotLeaseLineStmt.run(now, path, lineId, snapshotHash);
       }
     },
@@ -1609,7 +1671,11 @@ function grantLeasesCore(
   sessionKey: string,
   path: string,
   contentHash: string,
-  options: { refreshRemaining?: boolean; validatedLineage?: ValidatedSnapshotLineage | null },
+  options: {
+    refreshRemaining?: boolean;
+    validatedLineage?: ValidatedSnapshotLineage | null;
+    resolvedLineageRanges?: readonly ResolvedLineageRange[];
+  },
   live: GrantLiveSource,
 ): "refresh" | "upsert" | "none" {
   const refreshRemaining = options.refreshRemaining === true;
@@ -1667,7 +1733,7 @@ function grantLeasesCore(
               line_id: row.lineId,
               canon_hash: String(row.canonHash),
             }))
-          : stmts.lineageForLines(snapshot.snapshot_id, lineNumbers);
+          : stmts.lineageForLines(snapshot.snapshot_id, lineNumbers, options.resolvedLineageRanges);
       const byAnchor = new Map(entries.map((entry) => [entry.anchor, entry]));
       live.visit((position, hash) => {
         const lineage = byAnchor.get(hash);
@@ -1698,7 +1764,11 @@ export function grantLeasesInTransaction(
   path: string,
   rows: ReadonlyArray<{ position: number; hash: string | null }>,
   contentHash: string,
-  options?: { refreshRemaining?: boolean; validatedLineage?: ValidatedSnapshotLineage | null },
+  options?: {
+    refreshRemaining?: boolean;
+    validatedLineage?: ValidatedSnapshotLineage | null;
+    resolvedLineageRanges?: readonly ResolvedLineageRange[];
+  },
 ): "refresh" | "upsert" | "none" {
   const live = rows.filter((row) => row.hash !== null);
   return grantLeasesCore(db, sessionKey, path, contentHash, options ?? {}, {
@@ -1720,7 +1790,11 @@ export function grantDenseLeasesInTransaction(
   path: string,
   hashes: readonly string[],
   contentHash: string,
-  options?: { refreshRemaining?: boolean; validatedLineage?: ValidatedSnapshotLineage | null },
+  options?: {
+    refreshRemaining?: boolean;
+    validatedLineage?: ValidatedSnapshotLineage | null;
+    resolvedLineageRanges?: readonly ResolvedLineageRange[];
+  },
 ): "refresh" | "upsert" | "none" {
   return grantLeasesCore(db, sessionKey, path, contentHash, options ?? {}, {
     liveCount: hashes.length,
@@ -1751,9 +1825,16 @@ export function retireAbsentLeasesInRange(
   filePath: string,
   snapshotHash: string,
   now: number,
-  rangeBytes: Uint8Array,
+  rangeBytesList: readonly Uint8Array[],
+  resolveFullLineageBytes?: () => Uint8Array | null,
 ): void {
-  servedStmts(db).leaseRetireAbsentInRange(now, filePath, snapshotHash, rangeBytes);
+  servedStmts(db).leaseRetireAbsentInRange(
+    now,
+    filePath,
+    snapshotHash,
+    rangeBytesList,
+    resolveFullLineageBytes,
+  );
 }
 
 /** One validated outline fold range, or `undefined` when the stored row is not one. */

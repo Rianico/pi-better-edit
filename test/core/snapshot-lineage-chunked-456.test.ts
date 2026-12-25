@@ -31,8 +31,9 @@ import {
   persistLineageChunks,
   resolveSnapshotLineageBytes,
   lineageChunkHash,
+  reclaimUnreferencedLineageChunks,
+  deleteUnreferencedLineageChunks,
   xxh32Bytes,
-  chunkHashKeysOfManifest,
 } from "../../src/snapshot-lineage.js";
 import {
   fixtureLineageBytes,
@@ -41,6 +42,7 @@ import {
 } from "../support/lineage-fixture";
 import { getWritableTempRoot } from "../support/fixtures";
 import { runJanitor } from "../../src/store-janitor";
+import { SERVED_MAX_LINES } from "../../src/constants";
 import {
   STORE_JANITOR_DEFAULTS,
   type StoreJanitorSettings,
@@ -252,7 +254,7 @@ describe("chunked lineage write path (#456)", () => {
       }
     });
   });
-  it("persist with a validated predecessor packed reuses position-identical chunk hashes", async () => {
+  it("persist with a predecessor manifest reuses position-identical chunk hashes", async () => {
     await withTempHome(async () => {
       const store = await loadHashStore();
       const db = store.db;
@@ -265,10 +267,9 @@ describe("chunked lineage write path (#456)", () => {
       expect(chunkCount(db)).toBe(3);
       const changed = Uint8Array.from(packed);
       changed[1500 * 16 + 4] = changed[1500 * 16 + 4]! ^ 0xff;
-      const changedManifest = persistLineageChunks(db, changed, undefined, {
+      const changedManifest = persistLineageChunks(db, changed, {
         manifest,
         lineCount: count,
-        packed,
       });
       expect(changedManifest).toEqual(chunkPackedLineageBytes(changed).manifest);
       expect(chunkCount(db)).toBe(4);
@@ -474,6 +475,9 @@ describe("vacuum chunk pricing and reclaim (#456)", () => {
       const [first] = ids;
       db.prepare("DELETE FROM file_snapshots WHERE snapshot_id = ?").run(first!.snapshot_id);
       vacuumSnapshots(db);
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — an under-budget pass no longer pays the orphan scan (gated to reclaim-triggered passes): the last-referencer-gone chunk waits; an explicit reclaim pass still removes exactly it.
+      expect(chunkCount(db)).toBe(3);
+      expect(deleteUnreferencedLineageChunks(db)).toBe(1);
       expect(chunkCount(db)).toBe(2);
       const [second] = db.prepare("SELECT snapshot_id FROM file_snapshots").all() as {
         snapshot_id: number;
@@ -551,7 +555,7 @@ describe("review round-1: corrupt heal, predecessor fetch, cache generation (#45
     });
   });
 
-  it("persist with predecessor keys never skips the stored-row check: corrupt row repaired, missing predecessor chunk re-inserted", async () => {
+  it("persist byte-compares cache-miss chunks: corrupt row healed via DELETE+INSERT with exact byte counter, missing predecessor chunk re-inserted", async () => {
     await withTempHome(async () => {
       const store = await loadHashStore();
       const db = store.db;
@@ -561,33 +565,43 @@ describe("review round-1: corrupt heal, predecessor fetch, cache generation (#45
       });
       const { manifest } = chunkPackedLineageBytes(packed);
       persistLineageChunks(db, packed);
-      const keys = chunkHashKeysOfManifest(manifest, count)!;
+      const counterBytes = () =>
+        (
+          db.prepare("SELECT bytes FROM snapshot_chunk_bytes WHERE id = 1").get() as {
+            bytes: number;
+          }
+        ).bytes;
+      expect(counterBytes()).toBe(chunkBytes(db));
       const firstChunk = db
         .prepare("SELECT chunk_hash, data FROM lineage_chunks ORDER BY rowid LIMIT 1")
         .get() as { chunk_hash: Uint8Array; data: Uint8Array };
-      const corrupted = Uint8Array.from(firstChunk.data);
-      corrupted[12] ^= 0x01;
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — // Corrupt with a DIFFERENT length: the old INSERT OR REPLACE heal double-counted
+
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — // (old length kept + new length added) because REPLACE never fires DELETE triggers.
+
+      const corrupted = firstChunk.data.subarray(0, 512);
       db.prepare("UPDATE lineage_chunks SET data = ? WHERE chunk_hash = ?").run(
         corrupted,
         firstChunk.chunk_hash,
       );
-      expect(persistLineageChunks(db, packed, keys)).toEqual(manifest);
+      expect(persistLineageChunks(db, packed)).toEqual(manifest);
       const repaired = db
         .prepare("SELECT data FROM lineage_chunks WHERE chunk_hash = ?")
         .get(firstChunk.chunk_hash) as { data: Uint8Array };
       expect(lineageChunkHash(repaired.data)).toEqual(firstChunk.chunk_hash);
+      expect(counterBytes()).toBe(chunkBytes(db));
       const last = parseChunkManifest(manifest, count)![2]!;
       db.prepare("DELETE FROM lineage_chunks WHERE chunk_hash = ?").run(last);
       expect(chunkCount(db)).toBe(2);
       const changed = Uint8Array.from(packed);
       changed[1500 * 16 + 4] ^= 0xff;
-      const changedManifest = persistLineageChunks(db, changed, keys, {
+      const changedManifest = persistLineageChunks(db, changed, {
         manifest,
         lineCount: count,
-        packed,
       });
       expect(assembleChunkedLineageBytes(db, changedManifest, count)).toEqual(changed);
       expect(chunkCount(db)).toBe(4);
+      expect(counterBytes()).toBe(chunkBytes(db));
     });
   });
 
@@ -1022,6 +1036,265 @@ describe("review round-1: over-budget pinned retention + 100k delta + stat windo
         stmtProto.get = originalGet;
         stmtProto.all = originalAll;
       }
+    });
+  });
+});
+
+describe("round-2 remediation (#456)", () => {
+  function countChunkFetches(): { fetched: number[]; restore: () => void } {
+    const fetched: number[] = [];
+    const statementSql = new WeakMap<object, string>();
+    const dbProto = DatabaseSync.prototype as unknown as { prepare: (sql: string) => unknown };
+    const originalPrepare = dbProto.prepare;
+    dbProto.prepare = function patchedPrepare(this: unknown, sql: string) {
+      const statement = originalPrepare.call(this, sql);
+      statementSql.set(statement as object, sql);
+      return statement;
+    };
+    const stmtProto = StatementSync.prototype as unknown as Record<
+      string,
+      (...args: never[]) => unknown
+    >;
+    const originalGet = stmtProto.get!;
+    stmtProto.get = function patchedGet(this: object, ...args: never[]) {
+      const row = originalGet.apply(this, args as never[]) as { data?: Uint8Array } | undefined;
+      const sql = statementSql.get(this);
+      if (sql?.includes("FROM lineage_chunks") && row?.data !== undefined)
+        fetched.push(row.data.byteLength);
+      return row;
+    } as typeof originalGet;
+    const originalAll = stmtProto.all!;
+    stmtProto.all = function patchedAll(this: object, ...args: never[]) {
+      const rows = originalAll.apply(this, args as never[]) as { data?: Uint8Array }[];
+      const sql = statementSql.get(this);
+      if (sql?.includes("FROM lineage_chunks")) {
+        for (const row of rows) if (row?.data !== undefined) fetched.push(row.data.byteLength);
+      }
+      return rows;
+    } as typeof originalAll;
+    return {
+      fetched,
+      restore: () => {
+        dbProto.prepare = originalPrepare;
+        stmtProto.get = originalGet;
+        stmtProto.all = originalAll;
+      },
+    };
+  }
+
+  it("stat adoption never retires an other-snapshot lease for a live line outside the served page; a proven-absent one retires", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      const path = "/multi-session.ts";
+      const count = 3000;
+      const statKey = "stat-multi";
+      const content = contentFor(count);
+      const snapshotHash = snapshotHashFor(content);
+      upsertSnapshot(
+        store,
+        {
+          path,
+          snapshotHash,
+          lineCount: count,
+          hashes: hashesFor(count),
+          content,
+          lineIds: hashesFor(count).map((_, i) => i + 1),
+        },
+        { statKey },
+      );
+      const insertLease = db.prepare(
+        "INSERT INTO served_leases (session_id, file_path, anchor, line_id, canon_hash, served_snapshot_hash, served_line_number, updated_at, retired_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+      );
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — // Live line 2500 (outside the served page at line 101), bound to another snapshot by another session.
+
+      insertLease.run(
+        "other-session",
+        path,
+        encodeAnchor(2499),
+        2500,
+        "0",
+        "other-hash",
+        2500,
+        1000,
+      );
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — // Absent line_id, also bound to the other snapshot: proven absent from the complete lineage.
+
+      insertLease.run(
+        "other-session-2",
+        path,
+        encodeAnchor(2999),
+        999999,
+        "0",
+        "other-hash",
+        3000,
+        1000,
+      );
+      const committed = await adoptStatSnapshotFor(
+        { path, statKey, snapshotHash },
+        {
+          retireLeases: true,
+          leases: {
+            sessionKey: "adopter",
+            rows: [{ position: 100, hash: hashesFor(count)[100]! }],
+          },
+        },
+      );
+      expect(committed).toBe(true);
+      const retiredAt = (session: string) =>
+        (
+          db.prepare("SELECT retired_at FROM served_leases WHERE session_id = ?").get(session) as {
+            retired_at: number | null;
+          }
+        ).retired_at;
+      expect(retiredAt("other-session")).toBeNull();
+      expect(retiredAt("other-session-2")).not.toBeNull();
+    });
+  });
+
+  it("two-window stat adoption fetches only the overlapped chunks and grants both windows from the resolved ranges", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      const path = "/two-window.ts";
+      const count = 30_000;
+      const statKey = "stat-two-window";
+      const content = contentFor(count);
+      const snapshotHash = snapshotHashFor(content);
+      upsertSnapshot(
+        store,
+        {
+          path,
+          snapshotHash,
+          lineCount: count,
+          hashes: hashesFor(count),
+          content,
+          lineIds: hashesFor(count).map((_, i) => i + 1),
+        },
+        { statKey },
+      );
+      const rows = [
+        ...Array.from({ length: 10 }, (_, i) => 100 + i),
+        ...Array.from({ length: 10 }, (_, i) => 29_000 + i),
+      ].map((position) => ({ position, hash: hashesFor(count)[position]! }));
+      const probe = countChunkFetches();
+      let committed: boolean;
+      try {
+        committed = await adoptStatSnapshotFor(
+          { path, statKey, snapshotHash },
+          { retireLeases: true, leases: { sessionKey: "mw-session", rows } },
+        );
+      } finally {
+        probe.restore();
+      }
+      expect(committed).toBe(true);
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — // One chunk per window (line 100 in chunk 0, line 29000 in chunk 28); the grant reuses the adoption-resolved ranges, so no second fetch and no intermediate chunks.
+
+      expect(probe.fetched.length).toBeLessThanOrEqual(2);
+      expect(probe.fetched.every((n) => n === SNAPSHOT_LINEAGE_CHUNK_BYTES)).toBe(true);
+      const granted = (
+        db
+          .prepare("SELECT COUNT(*) AS n FROM served_leases WHERE session_id = 'mw-session'")
+          .get() as { n: number }
+      ).n;
+      expect(granted).toBe(20);
+    });
+  });
+
+  it("warm predecessor persist fetches zero chunk bytes for unchanged chunks and inserts only the dirty chunk", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      const count = 5120;
+      const packed = fixtureLineageFromAnchors(hashesFor(count), {
+        lineIds: hashesFor(count).map((_, i) => i + 1),
+      });
+      const { manifest } = chunkPackedLineageBytes(packed);
+      persistLineageChunks(db, packed);
+      const changed = Uint8Array.from(packed);
+      changed[2500 * 16 + 4] ^= 0xff;
+      const probe = countChunkFetches();
+      let changedManifest: Uint8Array;
+      try {
+        changedManifest = persistLineageChunks(db, changed, { manifest, lineCount: count });
+      } finally {
+        probe.restore();
+      }
+      expect(probe.fetched).toEqual([]);
+      expect(changedManifest).toEqual(chunkPackedLineageBytes(changed).manifest);
+      expect(assembleChunkedLineageBytes(db, changedManifest, count)).toEqual(changed);
+    });
+  });
+
+  it("reclaim runs scan+delete inside one BEGIN IMMEDIATE (owned), and joins the caller's transaction without opening a nested one", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      const packed = fixtureLineageFromAnchors(hashesFor(1500), {
+        lineIds: hashesFor(1500).map((_, i) => i + 1),
+      });
+      persistLineageChunks(db, packed);
+      expect(chunkCount(db)).toBe(2);
+      const execs: string[] = [];
+      const dbProto = DatabaseSync.prototype as unknown as {
+        exec: (sql: string) => unknown;
+      };
+      const originalExec = dbProto.exec;
+      dbProto.exec = function patchedExec(this: unknown, sql: string) {
+        execs.push(sql);
+        return originalExec.call(this, sql);
+      };
+      try {
+        const result = reclaimUnreferencedLineageChunks(db);
+        expect(result.chunks).toBe(2);
+        expect(execs.some((sql) => sql.startsWith("BEGIN IMMEDIATE"))).toBe(true);
+        expect(chunkCount(db)).toBe(0);
+        // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — // Already-in-transaction arm: no nested BEGIN, caller's txn stays open.
+
+        persistLineageChunks(db, packed);
+        execs.length = 0;
+        db.exec("BEGIN IMMEDIATE");
+        execs.length = 0;
+        expect(reclaimUnreferencedLineageChunks(db).chunks).toBe(2);
+        expect(execs.some((sql) => sql.startsWith("BEGIN IMMEDIATE"))).toBe(false);
+        const inTxn = (db as unknown as { isTransaction?: boolean }).isTransaction === true;
+        expect(inTxn).toBe(true);
+        db.exec("ROLLBACK");
+      } finally {
+        dbProto.exec = originalExec;
+      }
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — rollback restores the pre-BEGIN state: the second persist autocommitted before BEGIN, so its chunks survive the rolled-back reclaim.
+      expect(chunkCount(db)).toBe(2);
+    });
+  });
+
+  it("vacuum pricing falls back to expected chunk spans when the chunk-length listing fails", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      const content = contentFor(1200);
+      upsertSnapshot(store, {
+        path: "/listing-fails.ts",
+        snapshotHash: snapshotHashFor(content),
+        lineCount: 1200,
+        hashes: hashesFor(1200),
+        content,
+        lineIds: hashesFor(1200).map((_, i) => i + 1),
+      });
+      db.exec("DROP TABLE lineage_chunks");
+      const result = vacuumSnapshots(db);
+      expect(result.evicted).toBe(0);
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — // Manifest (2 chunks x 8 bytes) + expected spans (1200 lines x 16 bytes).
+
+      expect(result.totalBytes).toBe(16 + 1200 * 16);
+    });
+  });
+
+  it("persistLineageChunks refuses packed input above SERVED_MAX_LINES", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const packed = new Uint8Array((SERVED_MAX_LINES + 1) * 16);
+      expect(() => persistLineageChunks(store.db, packed)).toThrow(/SERVED_MAX_LINES/);
     });
   });
 });
