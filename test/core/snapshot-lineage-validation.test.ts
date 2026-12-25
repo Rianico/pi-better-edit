@@ -26,6 +26,9 @@ import {
   decodeSnapshotLineageLines,
   decodeSnapshotLineageLinesIn,
   decodeSnapshotLineageRange,
+  bindCheckedSnapshotLineage,
+  decodeSnapshotLineageValidated,
+  encodeCheckedSnapshotLineageColumns,
   encodeSnapshotLineageColumns,
   prepareSnapshotLineage,
   snapshotLineageLineIdsPresent,
@@ -386,5 +389,77 @@ describe("packed snapshot lineage read validation", () => {
       expect(leases).toHaveLength(3);
       expect(leases.every((lease) => lease.retired_at === 1_234)).toBe(true);
     });
+  });
+});
+
+describe("checked snapshot lineage encode/bind (#452)", () => {
+  const identity = { snapshotId: 42, snapshotHash: "epoch:checked" };
+
+  it("encodes byte-identically to the unchecked encoder for valid anchors", () => {
+    const checked = encodeCheckedSnapshotLineageColumns(ANCHORS, LINE_IDS, [1, 2, 3], [4, 5, 6]);
+    const unchecked = encodeSnapshotLineageColumns(ANCHORS, LINE_IDS, [1, 2, 3], [4, 5, 6]);
+    expect([...checked]).toEqual([...unchecked]);
+    const noRaw = encodeCheckedSnapshotLineageColumns(ANCHORS, LINE_IDS, [1, 2, 3], null);
+    expect([...noRaw]).toEqual([
+      ...encodeSnapshotLineageColumns(ANCHORS, LINE_IDS, [1, 2, 3], null),
+    ]);
+  });
+
+  it("rejects invalid anchors during checked encode, not at bind time", () => {
+    for (const bad of [["AB!1"], ["!!!!"], ["Ab1~"], ["Ab1é"], ["Ab1"]]) {
+      expect(() => encodeCheckedSnapshotLineageColumns(bad, [11], [1], [4])).toThrow(/anchor/);
+    }
+    expect(() =>
+      encodeCheckedSnapshotLineageColumns(["Ab12", "Cd34", "!!!!"], LINE_IDS, [1, 2, 3], [4, 5, 6]),
+    ).toThrow(/production anchor spelling/);
+  });
+
+  it("binds checked bytes with zero copy and decodes through the validated view", () => {
+    const checked = encodeCheckedSnapshotLineageColumns(ANCHORS, LINE_IDS, [1, 2, 3], [4, null, 6]);
+    const bound = bindCheckedSnapshotLineage(checked, 3, identity);
+    expect(bound.snapshotId).toBe(42);
+    expect(bound.snapshotHash).toBe("epoch:checked");
+    expect(bound.lineCount).toBe(3);
+    expect(Object.isFrozen(bound)).toBe(true);
+    expect(validatedSnapshotLineageMatches(bound, 42, "epoch:checked")).toBe(true);
+    expect([...bound.bytes]).toEqual([...checked]);
+    const decoded = decodeSnapshotLineageValidated(bound);
+    expect(decoded.map((row) => row.anchor)).toEqual(ANCHORS);
+    expect(decoded.map((row) => row.lineId)).toEqual(LINE_IDS);
+    expect(decoded.map((row) => row.rawHash)).toEqual([4, null, 6]);
+    checked[0] = 99;
+    expect(decodeSnapshotLineageValidated(bound)[0]!.lineId).toBe(99);
+    expect(bound.bytes[0]).toBe(99);
+  });
+
+  it("rejects foreign and unchecked buffers fail-closed", () => {
+    const checked = encodeCheckedSnapshotLineageColumns(ANCHORS, LINE_IDS, [1, 2, 3], [4, 5, 6]);
+    const foreign = new Uint8Array(checked);
+    expect([...foreign]).toEqual([...checked]);
+    expect(() => bindCheckedSnapshotLineage(foreign, 3, identity)).toThrow(
+      /encodeCheckedSnapshotLineageColumns/,
+    );
+    expect(() => bindCheckedSnapshotLineage(checked.slice(), 3, identity)).toThrow(
+      /encodeCheckedSnapshotLineageColumns/,
+    );
+    const unchecked = encodeSnapshotLineageColumns(ANCHORS, LINE_IDS, [1, 2, 3], [4, 5, 6]);
+    expect(() => bindCheckedSnapshotLineage(unchecked, 3, identity)).toThrow(
+      /encodeCheckedSnapshotLineageColumns/,
+    );
+    expect(() => bindCheckedSnapshotLineage(new Uint8Array(48), 3, identity)).toThrow(
+      /encodeCheckedSnapshotLineageColumns/,
+    );
+  });
+
+  it("rejects a mismatched lineCount or invalid identity even for checked bytes", () => {
+    const checked = encodeCheckedSnapshotLineageColumns(ANCHORS, LINE_IDS, [1, 2, 3], [4, 5, 6]);
+    expect(() => bindCheckedSnapshotLineage(checked, 2, identity)).toThrow(/lineCount/);
+    expect(() => bindCheckedSnapshotLineage(checked, 4, identity)).toThrow(/lineCount/);
+    expect(() =>
+      bindCheckedSnapshotLineage(checked, 3, { snapshotId: -1, snapshotHash: "epoch:x" }),
+    ).toThrow(/snapshotId/);
+    expect(() =>
+      bindCheckedSnapshotLineage(checked, 3, { snapshotId: 1, snapshotHash: "" }),
+    ).toThrow(/snapshotHash/);
   });
 });

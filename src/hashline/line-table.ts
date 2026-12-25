@@ -12,6 +12,7 @@ import {
   canonDigestU32,
   cloneAnchorUsedBits,
   fileBaseIndex,
+  fillLineDigests,
   markAnchorUsedBit,
   newAnchorUsedBits,
   rawDigestU32,
@@ -160,6 +161,24 @@ export class LineTable {
       this.rawCache = out;
     }
     return this.rawCache;
+  }
+
+  digests(): { canonHashes: Uint32Array; rawHashes: Uint32Array } {
+    if (this.canonCache !== undefined && this.rawCache !== undefined) {
+      return { canonHashes: this.canonCache, rawHashes: this.rawCache };
+    }
+    if (this.canonCache === undefined && this.rawCache === undefined) {
+      const canonHashes = new Uint32Array(this.lines.length);
+      const rawHashes = new Uint32Array(this.lines.length);
+      fillLineDigests(this.lines, canonHashes, rawHashes);
+      this.canonCache = canonHashes;
+      this.rawCache = rawHashes;
+    } else if (this.canonCache === undefined) {
+      this.canonCache = Uint32Array.from(this.lines, (line) => canonDigestU32(line));
+    } else {
+      this.rawCache = Uint32Array.from(this.lines, (line) => rawDigestU32(line));
+    }
+    return { canonHashes: this.canonCache!, rawHashes: this.rawCache! };
   }
 
   lineStarts(): readonly number[] {

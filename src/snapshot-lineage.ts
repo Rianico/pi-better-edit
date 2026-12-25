@@ -82,19 +82,6 @@ function requireUint32(value: number, name: string): number {
   return value >>> 0;
 }
 
-function writeAnchorBytes(anchor: string, bytes: Uint8Array, offset: number): void {
-  if (anchor.length !== 4) {
-    throw new Error(`anchor must be 4 ASCII characters, got ${JSON.stringify(anchor)}`);
-  }
-  for (let index = 0; index < 4; index++) {
-    const code = anchor.charCodeAt(index);
-    if (code > 0x7f) {
-      throw new Error(`anchor must be ASCII, got ${JSON.stringify(anchor)}`);
-    }
-    bytes[offset + index] = code;
-  }
-}
-
 /**
  * Validate one persisted packed lineage BLOB against the snapshot row's `line_count`: exact
  * `line_count * 16` bytes, and every record's four anchor bytes are production anchor spellings
@@ -137,11 +124,14 @@ export function validateSnapshotLineageBlob(
   return bytes;
 }
 
-export function encodeSnapshotLineageColumns(
+const checkedSnapshotLineageBytes = new WeakSet<Uint8Array>();
+
+function encodeLineageColumns(
   anchors: readonly string[],
   lineIds: ArrayLike<number>,
   canonHashes: ArrayLike<number>,
   rawHashes: ArrayLike<number | null> | null,
+  checked: boolean,
 ): Uint8Array {
   const lineCount = anchors.length;
   if (lineIds.length !== lineCount || canonHashes.length !== lineCount) {
@@ -151,18 +141,139 @@ export function encodeSnapshotLineageColumns(
     throw new Error("snapshot lineage raw hashes must carry one entry per anchor");
   }
   const bytes = new Uint8Array(lineCount * SNAPSHOT_LINEAGE_BYTES_PER_LINE);
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const words =
+    bytes.byteOffset % 4 === 0 && bytes.byteLength % 4 === 0
+      ? new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4)
+      : null;
+  const view =
+    words === null ? new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength) : null;
   for (let index = 0; index < lineCount; index++) {
     const offset = index * SNAPSHOT_LINEAGE_BYTES_PER_LINE;
-    view.setUint32(offset, requireUint32(lineIds[index]!, "lineId"), true);
-    view.setUint32(offset + 4, requireUint32(canonHashes[index]!, "canonHash"), true);
+    const lineId = requireUint32(lineIds[index]!, "lineId");
+    const canonHash = requireUint32(canonHashes[index]!, "canonHash");
     const rawValue = rawHashes === null ? null : rawHashes[index]!;
     const rawHash = rawValue === null ? null : requireUint32(rawValue, "rawHash");
-    view.setUint32(offset + 8, rawHash ?? 0, true);
-    writeAnchorBytes(anchors[index]!, bytes, offset + ANCHOR_OFFSET);
-    if (rawHash === null) bytes[offset + ANCHOR_OFFSET]! |= NO_RAW_HASH_BIT;
+    const anchor = anchors[index]!;
+    if (anchor.length !== 4) {
+      throw new Error(`anchor must be 4 ASCII characters, got ${JSON.stringify(anchor)}`);
+    }
+    const c0 = anchor.charCodeAt(0);
+    const c1 = anchor.charCodeAt(1);
+    const c2 = anchor.charCodeAt(2);
+    const c3 = anchor.charCodeAt(3);
+    if (checked) {
+      if (!isAnchorCode(c0) || !isAnchorCode(c1) || !isAnchorCode(c2) || !isAnchorCode(c3)) {
+        throw new Error(
+          `anchor must be a production anchor spelling, got ${JSON.stringify(anchor)}`,
+        );
+      }
+    } else if (c0 > 0x7f || c1 > 0x7f || c2 > 0x7f || c3 > 0x7f) {
+      throw new Error(`anchor must be ASCII, got ${JSON.stringify(anchor)}`);
+    }
+    let anchorWord = (c0 | (c1 << 8) | (c2 << 16) | (c3 << 24)) >>> 0;
+    if (rawHash === null) anchorWord |= NO_RAW_HASH_BIT;
+    if (words !== null) {
+      const base = index * 4;
+      words[base] = lineId;
+      words[base + 1] = canonHash;
+      words[base + 2] = rawHash ?? 0;
+      words[base + 3] = anchorWord;
+    } else {
+      view!.setUint32(offset, lineId, true);
+      view!.setUint32(offset + 4, canonHash, true);
+      view!.setUint32(offset + 8, rawHash ?? 0, true);
+      view!.setUint32(offset + ANCHOR_OFFSET, anchorWord, true);
+    }
   }
   return bytes;
+}
+
+export function encodeSnapshotLineageColumns(
+  anchors: readonly string[],
+  lineIds: ArrayLike<number>,
+  canonHashes: ArrayLike<number>,
+  rawHashes: ArrayLike<number | null> | null,
+): Uint8Array {
+  return encodeLineageColumns(anchors, lineIds, canonHashes, rawHashes, false);
+}
+
+/**
+ * SAFETY: like `encodeSnapshotLineageColumns`, but every anchor is checked
+ * against `isAnchorCode` during encode and the returned bytes are stamped
+ * in a module-private registry, so `bindCheckedSnapshotLineage` can bind
+ * them with zero re-validation and zero copy. Unchecked encodes are never
+ * stamped and can never be bound through the checked path.
+ */
+export function encodeCheckedSnapshotLineageColumns(
+  anchors: readonly string[],
+  lineIds: ArrayLike<number>,
+  canonHashes: ArrayLike<number>,
+  rawHashes: ArrayLike<number | null> | null,
+): Uint8Array {
+  const bytes = encodeLineageColumns(anchors, lineIds, canonHashes, rawHashes, true);
+  checkedSnapshotLineageBytes.add(bytes);
+  return bytes;
+}
+
+function makeBoundLineage(
+  internalBytes: Uint8Array,
+  lineCount: number,
+  snapshotId: number,
+  snapshotHash: string,
+): ValidatedSnapshotLineage {
+  const view = {
+    lineCount,
+    snapshotId,
+    snapshotHash,
+    [VALIDATED_SNAPSHOT_LINEAGE_BRAND]: true as const,
+    get bytes(): Uint8Array {
+      return internalBytes.slice();
+    },
+  };
+  Object.freeze(view);
+  const lineage = view as ValidatedSnapshotLineage;
+  boundSnapshotLineages.set(lineage, { bytes: internalBytes, lineCount, snapshotId, snapshotHash });
+  return lineage;
+}
+
+/**
+ * SAFETY: binds bytes minted by `encodeCheckedSnapshotLineageColumns` to a
+ * snapshot identity with zero re-validation and zero buffer copy — the
+ * anchor membership the bind normally re-scans was enforced at encode time
+ * and object identity is proven by the module-private registry. A foreign
+ * or unchecked buffer, a mismatched `lineCount`, or an invalid identity
+ * throws (fail closed). Callers must not mutate the bytes after binding.
+ */
+export function bindCheckedSnapshotLineage(
+  bytes: Uint8Array,
+  lineCount: number,
+  identity: { snapshotId: number; snapshotHash: string },
+): ValidatedSnapshotLineage {
+  if (!(bytes instanceof Uint8Array) || !checkedSnapshotLineageBytes.has(bytes)) {
+    throw new Error(
+      "bindCheckedSnapshotLineage requires bytes produced by encodeCheckedSnapshotLineageColumns",
+    );
+  }
+  if (typeof identity !== "object" || identity === null) {
+    throw new Error("bindCheckedSnapshotLineage requires a snapshot identity");
+  }
+  const { snapshotId, snapshotHash } = identity;
+  if (!Number.isSafeInteger(snapshotId) || snapshotId < 0) {
+    throw new Error(`snapshotId must be a non-negative safe integer, got ${String(snapshotId)}`);
+  }
+  if (typeof snapshotHash !== "string" || snapshotHash.length === 0) {
+    throw new Error("bindCheckedSnapshotLineage requires a non-empty snapshotHash");
+  }
+  if (
+    !Number.isSafeInteger(lineCount) ||
+    lineCount < 0 ||
+    bytes.byteLength !== lineCount * SNAPSHOT_LINEAGE_BYTES_PER_LINE
+  ) {
+    throw new Error(
+      `bindCheckedSnapshotLineage lineCount ${String(lineCount)} does not match ${bytes.byteLength} checked bytes`,
+    );
+  }
+  return makeBoundLineage(bytes, lineCount, snapshotId, snapshotHash);
 }
 
 /**
@@ -183,19 +294,7 @@ export function prepareSnapshotLineage(
   if (validated === null) return null;
   const internalBytes = new Uint8Array(validated.byteLength);
   internalBytes.set(validated);
-  const view = {
-    lineCount,
-    snapshotId,
-    snapshotHash,
-    [VALIDATED_SNAPSHOT_LINEAGE_BRAND]: true as const,
-    get bytes(): Uint8Array {
-      return internalBytes.slice();
-    },
-  };
-  Object.freeze(view);
-  const lineage = view as ValidatedSnapshotLineage;
-  boundSnapshotLineages.set(lineage, { bytes: internalBytes, lineCount, snapshotId, snapshotHash });
-  return lineage;
+  return makeBoundLineage(internalBytes, lineCount, snapshotId, snapshotHash);
 }
 
 /** True only for a prepared bound lineage whose identity equals the given snapshot row. */

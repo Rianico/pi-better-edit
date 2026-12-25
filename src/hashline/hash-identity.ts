@@ -233,6 +233,35 @@ export function rawDigest(line: string): string {
   return String(rawDigestU32(line));
 }
 
+/**
+ * SAFETY: fused canon+raw digests, bit-exact with `canonDigestU32`/`rawDigestU32`
+ * called separately. When canon leaves the line untouched the raw digest is
+ * the canon digest, so one hash serves both outputs (#452).
+ */
+export function lineDigestsU32(line: string): { canonHash: number; rawHash: number } {
+  const canonical = canon(line);
+  const rawHash = xxh32(line);
+  return { canonHash: canonical === line ? rawHash : xxh32(canonical), rawHash };
+}
+
+export function fillLineDigests(
+  lines: readonly string[],
+  canonOut: Uint32Array,
+  rawOut: Uint32Array,
+): void {
+  if (canonOut.length !== lines.length || rawOut.length !== lines.length) {
+    throw new DomainError("E_INTERNAL_INVARIANT", {
+      message:
+        `fillLineDigests requires one canon and raw slot per line, got ` +
+        `${canonOut.length} canon, ${rawOut.length} raw, ${lines.length} lines.`,
+    });
+  }
+  for (let index = 0; index < lines.length; index++) {
+    const { canonHash, rawHash } = lineDigestsU32(lines[index]!);
+    canonOut[index] = canonHash;
+    rawOut[index] = rawHash;
+  }
+}
 const ALPHA_INDEX = new Int16Array(256).fill(-1);
 for (let i = 0; i < ALPHA.length; i++) ALPHA_INDEX[ALPHA.charCodeAt(i)] = i;
 
@@ -486,10 +515,13 @@ export class HashIdentity {
     const lines = precomputedLines ?? splitLines(content);
     const contiguous = latest.every((row, index) => row.lineNumber === index + 1);
     const prev: readonly LineageLine[] = latest;
-    const curr: LineageLine[] = lines.map((line, index) => ({
+    const currCanon = new Uint32Array(lines.length);
+    const currRaw = new Uint32Array(lines.length);
+    fillLineDigests(lines, currCanon, currRaw);
+    const curr: LineageLine[] = lines.map((_, index) => ({
       lineNumber: index + 1,
-      canonHash: canonDigestU32(line),
-      rawHash: rawDigestU32(line),
+      canonHash: currCanon[index]!,
+      rawHash: currRaw[index]!,
     }));
     const pairing = pairLineage(prev, curr);
 
