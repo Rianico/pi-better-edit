@@ -36,7 +36,13 @@ import {
 import { formatPageHeader } from "./file-content/served-header.js";
 import { toCwd } from "./paths.js";
 import { DomainError, withPayloadSubject } from "./domain-errors.js";
-import { hasServedSpanObservers, notifyServedSpans, servedRowsToSpans } from "./served-spans.js";
+import {
+  hasFullContentObservers,
+  hasSlicesContentObservers,
+  notifyServedSpans,
+  servedRowsToSpans,
+  spanTextsForLines,
+} from "./served-spans.js";
 import { recordAnchorLine, sliceServedLines } from "./served-session/anchor-line-map.js";
 import { fileSnap } from "./file-reader.js";
 import {
@@ -948,14 +954,21 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
                 .sort((a, b) => a - b);
               await session.recordOutlineFolds(outlineFoldRanges(servedLines));
             }
-            const observerContent = hasServedSpanObservers()
+            // Ref: docs/spec/search-and-read-evolution.md — #454: full content (a window-only page's retained-bytes re-decode) derives ONLY for a full-interest observer; slices-only observers receive spanTexts from already-held served lines, so a stat-hit warm read never pays the full re-decode.
+            const servedSpans = servedRowsToSpans(entry.prepared.served);
+            const observerContent = hasFullContentObservers()
               ? observerContentOf(entry.prepared)
               : undefined;
+            const spanTexts =
+              observerContent === undefined && hasSlicesContentObservers()
+                ? spanTextsForLines(servedSpans, slices)
+                : undefined;
             notifyServedSpans({
               filePath: entry.prepared.absolutePath,
-              spans: servedRowsToSpans(entry.prepared.served),
+              spans: servedSpans,
               source: "read",
               ...(observerContent !== undefined ? { content: observerContent } : {}),
+              ...(spanTexts !== undefined ? { spanTexts } : {}),
             });
           }
           return withReadOutput({

@@ -386,7 +386,7 @@ describe("stat-hit window decode (#454 integration)", () => {
     });
   });
 
-  it("runs the fast path with the real IO-bridge observer attached and still delivers content", async () => {
+  it("runs the fast path with the real IO-bridge observer attached: slices delivered, no full decode (#454)", async () => {
     await withTempFile(
       "stat-window-observer.txt",
       "alpha\nbravo\ncharlie\ndelta\n",
@@ -412,7 +412,10 @@ describe("stat-hit window decode (#454 integration)", () => {
         };
         const detachBridge = attachIOBridgeAdapter({ getCwd: () => cwd });
         const notifications: ServedSpanNotification[] = [];
-        const detachCapture = addServedSpanObserver((n) => notifications.push(n));
+        const detachCapture = addServedSpanObserver((n) => notifications.push(n), {
+          contentInterest: "slices",
+        });
+        let detachFull: (() => void) | undefined;
         try {
           const store = await loadHashStore();
           decodeSpy.mockClear();
@@ -429,6 +432,7 @@ describe("stat-hit window decode (#454 integration)", () => {
           expect(loadSpy).toHaveBeenCalledTimes(1);
           notifications.length = 0;
           entries.length = 0;
+          decodeSpy.mockClear();
           await readTool.execute(
             "r1",
             { file: "stat-window-observer.txt", windows: [{ offset: 1, limit: 2 }] },
@@ -436,16 +440,33 @@ describe("stat-hit window decode (#454 integration)", () => {
             undefined,
             ctx,
           );
-          const withContent = notifications.find((n) => n.content !== undefined);
-          expect(withContent?.content).toBe("alpha\nbravo\ncharlie\ndelta\n");
+          expect(decodeSpy).not.toHaveBeenCalled();
+          const sliced = notifications.find((n) => n.spanTexts !== undefined);
+          expect(sliced?.content).toBeUndefined();
+          expect(sliced?.spanTexts).toEqual(["alpha\nbravo"]);
           const readEntry = entries.find(
             (e) => (e.read as Record<string, unknown> | undefined)?.content !== undefined,
           );
           const bridgeRead = readEntry?.read as Record<string, unknown> | undefined;
           expect(bridgeRead?.content).toContain("alpha");
           expect(bridgeRead?.content).toContain("bravo");
+          detachCapture();
+          notifications.length = 0;
+          entries.length = 0;
+          decodeSpy.mockClear();
+          detachFull = addServedSpanObserver((n) => notifications.push(n));
+          await readTool.execute(
+            "r2",
+            { file: "stat-window-observer.txt", windows: [{ offset: 1, limit: 2 }] },
+            undefined,
+            undefined,
+            ctx,
+          );
+          const withContent = notifications.find((n) => n.content !== undefined);
+          expect(withContent?.content).toBe("alpha\nbravo\ncharlie\ndelta\n");
         } finally {
           detachCapture();
+          detachFull?.();
           detachBridge();
           if (previousBridge === undefined) delete bridgeHost[bridgeKey];
           else bridgeHost[bridgeKey] = previousBridge;

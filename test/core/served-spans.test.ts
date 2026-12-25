@@ -12,6 +12,9 @@ import {
   notifyServedSpans,
   servedRowsToSpans,
   type ServedSpan,
+  hasFullContentObservers,
+  hasSlicesContentObservers,
+  spanTextsForLines,
   type ServedSpanNotification,
 } from "../../src/served-spans.js";
 
@@ -173,5 +176,48 @@ describe("served span observers", () => {
     notifyServedSpans(note([{ startLine: 1, lineCount: 1 }]));
 
     expect(deliveries).toBe(0);
+  });
+
+  describe("served span content interest (#454)", () => {
+    it("defaults a legacy registration to full interest", () => {
+      addServedSpanObserver(() => {});
+      expect(hasFullContentObservers()).toBe(true);
+      expect(hasSlicesContentObservers()).toBe(false);
+    });
+
+    it("a slices-only registry declares no full interest", () => {
+      addServedSpanObserver(() => {}, { contentInterest: "slices" });
+      expect(hasFullContentObservers()).toBe(false);
+      expect(hasSlicesContentObservers()).toBe(true);
+    });
+
+    it("one full observer wins over slices-only registrations", () => {
+      addServedSpanObserver(() => {}, { contentInterest: "slices" });
+      const detachFull = addServedSpanObserver(() => {});
+      expect(hasFullContentObservers()).toBe(true);
+      detachFull();
+      expect(hasFullContentObservers()).toBe(false);
+      expect(hasSlicesContentObservers()).toBe(true);
+    });
+
+    it("spanTextsForLines joins each span's lines and refuses a partial map", () => {
+      const lines = new Map([
+        [1, "a"],
+        [2, "b"],
+        [3, "c"],
+        [5, "e"],
+      ]);
+      expect(
+        spanTextsForLines(
+          [
+            { startLine: 1, lineCount: 2 },
+            { startLine: 3, lineCount: 1 },
+          ],
+          lines,
+        ),
+      ).toEqual(["a\nb", "c"]);
+      expect(spanTextsForLines([{ startLine: 5, lineCount: 2 }], lines)).toBeUndefined();
+      expect(spanTextsForLines([], lines)).toEqual([]);
+    });
   });
 });

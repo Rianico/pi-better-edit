@@ -37,10 +37,28 @@ export interface ServedSpanNotification {
    * over verbatim lines.
    */
   content?: string;
+  /**
+   * Verbatim text of each served span, parallel to `spans` (span i's lines joined with "\n",
+   * no trailing newline — the same shape `content` slicing produced). Producers that already
+   * hold the served lines but must not materialize the whole file attach this instead of
+   * `content` for slices-interested observers (#454): a windowed warm read hands over its
+   * window texts here and never re-decodes the retained bytes.
+   */
+  spanTexts?: readonly string[];
 }
 
 export type ServedSpanObserver = (notification: ServedSpanNotification) => void;
 
+/**
+ * What an observer needs beyond the span ranges. `"full"` = the whole verbatim file in
+ * `content`; `"slices"` = only the served spans' own text (`spanTexts`, or slices of an
+ * attached `content`). Producers derive full content ONLY when a `"full"` observer is
+ * registered (#454) — legacy registrations without a declaration default to `"full"`.
+ */
+
+export interface ServedSpanObserverOptions {
+  contentInterest?: "full" | "slices";
+}
 /** SAFETY: a serviceable row is one whose 0-based position is a non-negative integer; NaN,
  * fractional and negative positions name no line and are dropped rather than coerced. */
 function isServablePosition(position: number): boolean {
@@ -73,39 +91,86 @@ export function servedRowsToSpans(rows: readonly ServedRow[]): ServedSpan[] {
   return spans;
 }
 
-let observers: ServedSpanObserver[] = [];
+/**
+ * The per-span verbatim texts parallel to `spans`, taken from the producer's served-line
+ * map (1-indexed line -> text), each span's lines joined with "\n". Returns `undefined`
+ * when any served line is missing from the map — never a partial guess. Building this from
+ * already-held line texts is what lets a slices-interested observer be fed without
+ * materializing the whole file (#454).
+ */
+export function spanTextsForLines(
+  spans: readonly ServedSpan[],
+  lines: ReadonlyMap<number, string>,
+): string[] | undefined {
+  const texts: string[] = [];
+  for (const span of spans) {
+    const parts: string[] = [];
+    for (let line = span.startLine; line < span.startLine + span.lineCount; line += 1) {
+      const text = lines.get(line);
+      if (text === undefined) return undefined;
+      parts.push(text);
+    }
+    texts.push(parts.join("\n"));
+  }
+  return texts;
+}
+interface ObserverRegistration {
+  observer: ServedSpanObserver;
+  contentInterest: "full" | "slices";
+}
+
+let observers: ObserverRegistration[] = [];
 
 /**
  * Register an observer. The returned unsubscribe is idempotent and removes exactly this
  * registration, so registering the same function twice yields two independent subscriptions.
+ * Without `contentInterest` the registration declares `"full"` (back-compat: producers keep
+ * attaching whole-file `content`, exactly as before interests existed).
  */
-export function addServedSpanObserver(observer: ServedSpanObserver): () => void {
-  observers.push(observer);
+export function addServedSpanObserver(
+  observer: ServedSpanObserver,
+  options?: ServedSpanObserverOptions,
+): () => void {
+  const registration: ObserverRegistration = {
+    observer,
+    contentInterest: options?.contentInterest ?? "full",
+  };
+  observers.push(registration);
   return () => {
-    const index = observers.indexOf(observer);
+    const index = observers.indexOf(registration);
     if (index >= 0) observers.splice(index, 1);
   };
+}
+
+/** Whether any registered observer declared `"full"` content interest (#454): producers
+ * derive and attach whole-file `content` only then — a slices-only registry (the IO
+ * bridge) must not force a windowed warm read into a full re-decode. Legacy registrations
+ * default to `"full"`, so this is true unless every observer declared `"slices"`. */
+export function hasFullContentObservers(): boolean {
+  return observers.some((registration) => registration.contentInterest === "full");
+}
+
+/** Whether any registered observer declared `"slices"` interest (#454): producers that
+ * avoid full content hand those observers `spanTexts` built from the served lines. */
+export function hasSlicesContentObservers(): boolean {
+  return observers.some((registration) => registration.contentInterest === "slices");
 }
 
 /**
  * Fan out to a snapshot of the observers, in registration order.
  *
- * WHY the two deliberate choices: an empty `spans` list is not a notification at all (nothing
- * was served, so there is nothing to mirror), and one throwing observer must not starve the
- * others — that failure belongs to the observer, never to the tool call that served the rows.
+ * WHY the two deliberate choices: an empty `spans` list is not a notification at all
+ * (nothing was served, so there is nothing to mirror), and one throwing observer must
+ * not starve the others — that failure belongs to the observer, never to the tool call
+ * that served the rows.
  */
-/** Whether any observer is registered (#454): producers skip attaching full `content`
- * to the notification when nobody can receive it; payloads are unchanged otherwise. */
-export function hasServedSpanObservers(): boolean {
-  return observers.length > 0;
-}
 
 export function notifyServedSpans(notification: ServedSpanNotification): void {
   if (notification.spans.length === 0 || observers.length === 0) return;
   const snapshot = observers.slice();
-  for (const observer of snapshot) {
+  for (const registration of snapshot) {
     try {
-      observer(notification);
+      registration.observer(notification);
     } catch (error) {
       // Ref: docs/spec/search-and-read-evolution.md — one throwing observer must not starve the others (see the fan-out contract above).
       reportDiagnostic("served-spans", "observer threw during served-span notification:", error);

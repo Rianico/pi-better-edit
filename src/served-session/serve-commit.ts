@@ -1,5 +1,7 @@
 import {
-  hasServedSpanObservers,
+  hasFullContentObservers,
+  hasSlicesContentObservers,
+  spanTextsForLines,
   notifyServedSpans,
   servedRowsToSpans,
   type ServedSpan,
@@ -122,10 +124,25 @@ export async function commitServe(input: ServeCommitInput): Promise<void> {
       reportDiagnostic("served-session", "Failed to record served rows:", error);
     }
   }
+  const notifySpans = spansFor(input.spans, input.servedRows);
+  const attachContent = input.content !== undefined && hasFullContentObservers();
+  const notifySpanTexts =
+    input.content !== undefined && !attachContent && hasSlicesContentObservers()
+      ? spanTextsForLines(
+          notifySpans,
+          sliceServedLines(
+            input.content,
+            notifySpans.flatMap((span) =>
+              Array.from({ length: span.lineCount }, (_, index) => span.startLine + index),
+            ),
+          ),
+        )
+      : undefined;
   notifyServedSpans({
     filePath: input.path,
-    spans: spansFor(input.spans, input.servedRows),
+    spans: notifySpans,
     source: input.source,
-    ...(input.content !== undefined && hasServedSpanObservers() ? { content: input.content } : {}),
+    ...(attachContent ? { content: input.content } : {}),
+    ...(notifySpanTexts !== undefined ? { spanTexts: notifySpanTexts } : {}),
   });
 }
