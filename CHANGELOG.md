@@ -6,7 +6,8 @@
 
 * **store:** cache guarded SQLite handle and statement wrappers with shared lazy `OwnOverrideBinding` slots, skip busy-budget allocations on the contention-free `withBusyRetry` happy path, share `build-dist` `EXTERNALS` with `bench-large-edit`, and harden the `build-dist` entry guard against aliased/unresolvable invocations. (#457)
 
-* **hashline:** add a pure-JS ASCII xxh32 fast path bit-exact with xxhash-wasm, fuse canon/raw line digests into one pass, and bind checked snapshot lineage zero-copy after encode-time anchor validation. (#452)
+* **hashline:** add a pure-JS ASCII xxh32 fast path bit-exact with xxhash-wasm, fuse canon/raw line digests into one pass, and bind checked snapshot lineage zero-copy after encode-time anchor validation. (#458)
+
 ## [2.25.0] - 2026-12-25
 
 ### Features
