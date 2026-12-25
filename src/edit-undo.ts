@@ -15,6 +15,7 @@ import { withSortedMutationQueues } from "./mutation-queue.js";
 import {
   adoptPinnedSnapshotFor,
   anchorsForSnapshotHash,
+  anchorsAndAnchorWordsForSnapshotHash,
   snapshotHashFor,
   snapshotIOFor,
   isCurrentRawAnchorGeneration,
@@ -43,8 +44,62 @@ import { endingName } from "./eol-config.js";
 async function restoreHashes(content: string, path: string): Promise<string[]> {
   return lineHashes(content, path, undefined, snapshotIOFor(await loadHashStore()));
 }
+
+async function currentHashesFor(content: string, path: string): Promise<string[]> {
+  try {
+    return (
+      (await anchorsForSnapshotHash(path, snapshotHashFor(content))) ??
+      (await restoreHashes(content, path))
+    );
+  } catch (error) {
+    reportDiagnostic("edit-undo", "Failed to load anchors for current hashes:", error);
+    return restoreHashes(content, path);
+  }
+}
+
+/**
+ * SAFETY: anchors the edit added that the restore displaced (#455): current anchors absent from
+ * the restored set, first-occurrence order, duplicates collapsed — the exact set the former
+ * `curSet`/`restoredSet` filter produced, with one membership set instead of two.
+ */
+function displacedAnchorsOf(
+  currentHashes: readonly string[],
+  restoredHashes: readonly string[],
+): string[] {
+  const restored = new Set(restoredHashes);
+  const displaced: string[] = [];
+  const seen = new Set<string>();
+  for (const hash of currentHashes) {
+    if (restored.has(hash) || seen.has(hash)) continue;
+    seen.add(hash);
+    displaced.push(hash);
+  }
+  return displaced;
+}
+
+/**
+ * SAFETY: `displacedAnchorsOf` against the restored side's packed anchor words (#455
+ * round-2): identical output (current anchors absent from restored, first-occurrence
+ * order, duplicates collapsed) with word membership instead of a full `Set<string>` of
+ * the restored anchors. An anchor whose word cannot be packed counts as displaced, exactly
+ * as the string-set version counts an unknown spelling as absent.
+ */
+function displacedAnchorsOfWords(
+  currentHashes: readonly string[],
+  restoredWords: ReadonlySet<number>,
+): string[] {
+  const displaced: string[] = [];
+  const seen = new Set<string>();
+  for (const hash of currentHashes) {
+    const word = anchorWordOf(hash);
+    if ((word !== null && restoredWords.has(word)) || seen.has(hash)) continue;
+    seen.add(hash);
+    displaced.push(hash);
+  }
+  return displaced;
+}
+import { anchorWordOf } from "./snapshot-lineage.js";
 import { changedRange } from "./hashline/apply.js";
-import { denseServeRows, type ServedRow } from "./served-session/serve-render.js";
 import { reportDiagnostic } from "./diagnostics.js";
 export interface UndoEntry {
   content: string;
@@ -310,7 +365,6 @@ async function undoCorrelatedTransaction(
         diff: string;
         addedByEdit: number;
         removedByEdit: number;
-        servedRows: ServedRow[];
         restoredContentHash: string;
         restoredLineCount: number;
         restoredHashes: string[];
@@ -325,20 +379,28 @@ async function undoCorrelatedTransaction(
           ? member.snapshotHash
           : snapshotHashFor(member.content);
         const restoredLineCount = splitLines(member.content).length;
+        const currentHashes = await currentHashesFor(currentNormalized, member.absolutePath);
         let restoredHashes: string[];
+        let restoredWords: Set<number> | undefined;
         try {
-          restoredHashes =
-            (await anchorsForSnapshotHash(member.absolutePath, restoredContentHash)) ??
-            (rawAnchorsReusable
+          const packed = await anchorsAndAnchorWordsForSnapshotHash(
+            member.absolutePath,
+            restoredContentHash,
+          );
+          if (packed !== undefined) {
+            restoredHashes = packed.anchors;
+            restoredWords = packed.words;
+          } else {
+            restoredHashes = rawAnchorsReusable
               ? member.hashes
-              : await restoreHashes(member.content, member.absolutePath));
+              : await restoreHashes(member.content, member.absolutePath);
+          }
         } catch (error) {
           reportDiagnostic("edit-undo", "Failed to load anchors for undo restore:", error);
           restoredHashes = rawAnchorsReusable
             ? member.hashes
             : await restoreHashes(member.content, member.absolutePath);
         }
-        const currentHashes = await restoreHashes(currentNormalized, member.absolutePath);
         const remainingUndoCounts = new Map<string, number>();
         const restoredLines = visLines(member.content);
         const currentLines = visLines(currentNormalized);
@@ -363,10 +425,10 @@ async function undoCorrelatedTransaction(
           newContentHashes: restoredHashes,
           oldContentHashes: currentHashes,
         });
-        const undoDenseRows = denseServeRows(restoredHashes);
-        const curSet = new Set(currentHashes);
-        const restoredSet = new Set(restoredHashes);
-        const displacedAnchors: string[] = [...curSet].filter((h) => !restoredSet.has(h));
+        const displacedAnchors =
+          restoredWords !== undefined
+            ? displacedAnchorsOfWords(currentHashes, restoredWords)
+            : displacedAnchorsOf(currentHashes, restoredHashes);
         const restoreBytes =
           member.rawPre !== null && member.rawPre !== undefined
             ? Buffer.from(member.rawPre, "utf-8")
@@ -377,7 +439,6 @@ async function undoCorrelatedTransaction(
           diff: undoDiffResult.diff,
           addedByEdit: linesAddedByEdit,
           removedByEdit: linesRemovedByEdit,
-          servedRows: undoDenseRows,
           restoredContentHash,
           restoredLineCount,
           restoredHashes,
@@ -440,7 +501,6 @@ async function undoCorrelatedTransaction(
         addedByEdit: number;
         removedByEdit: number;
       }[] = [];
-      const allServedRows: ServedRow[] = [];
       const deferredSyncWarnings: string[] = [];
       let requestedContentHash = "";
       let requestedLineCount = 0;
@@ -458,10 +518,10 @@ async function undoCorrelatedTransaction(
             },
             {
               retireLeases: true,
-              leases: { sessionKey, rows: plan.servedRows },
+              leases: { sessionKey, denseHashes: plan.restoredHashes },
               servedMirror: {
                 sessionKey,
-                rows: plan.servedRows,
+                denseHashes: plan.restoredHashes,
                 shape: { lineCount: plan.restoredLineCount, clearFrom: 0 },
                 retireAnchors: plan.displacedAnchors,
               },
@@ -484,7 +544,6 @@ async function undoCorrelatedTransaction(
           addedByEdit: plan.addedByEdit,
           removedByEdit: plan.removedByEdit,
         });
-        allServedRows.push(...plan.servedRows);
       }
 
       await clearUndoTransaction(txnId, sessionKey);
@@ -521,7 +580,6 @@ async function undoCorrelatedTransaction(
           ? { lastChangedLine: requestedRange.lastChangedLine }
           : {}),
         resultLineCount: requestedLineCount,
-        servedRows: allServedRows,
         contentHash: requestedContentHash,
         ...(deferredSyncWarnings.length > 0 ? { warnings: deferredSyncWarnings } : {}),
         metrics: buildMetrics({
@@ -675,20 +733,28 @@ export function regEditUndo(pi: ExtensionAPI): void {
               : snapshotHashFor(undo.content);
             const restoredLineCount = splitLines(undo.content).length;
             // Ref: docs/.archive_adrs/0013-pos-free-roundtrip-optimization.md
+            const currentHashes = await currentHashesFor(currentNormalized, mutationTargetPath);
             let restoredHashes: string[];
+            let restoredWords: Set<number> | undefined;
             try {
-              restoredHashes =
-                (await anchorsForSnapshotHash(mutationTargetPath, restoredContentHash)) ??
-                (rawAnchorsReusable
+              const packed = await anchorsAndAnchorWordsForSnapshotHash(
+                mutationTargetPath,
+                restoredContentHash,
+              );
+              if (packed !== undefined) {
+                restoredHashes = packed.anchors;
+                restoredWords = packed.words;
+              } else {
+                restoredHashes = rawAnchorsReusable
                   ? undo.hashes
-                  : await restoreHashes(undo.content, mutationTargetPath));
+                  : await restoreHashes(undo.content, mutationTargetPath);
+              }
             } catch (error) {
               reportDiagnostic("edit-undo", "Failed to load anchors for undo restore:", error);
               restoredHashes = rawAnchorsReusable
                 ? undo.hashes
                 : await restoreHashes(undo.content, mutationTargetPath);
             }
-            const currentHashes = await restoreHashes(currentNormalized, mutationTargetPath);
             const remainingUndoCounts = new Map<string, number>();
             const restoredLines = visLines(undo.content);
             const currentLines = visLines(currentNormalized);
@@ -714,10 +780,10 @@ export function regEditUndo(pi: ExtensionAPI): void {
               oldContentHashes: currentHashes,
             });
             const undoDiff = undoDiffResult.diff;
-            const undoDenseRows = denseServeRows(restoredHashes);
-            const curSet = new Set(currentHashes);
-            const restoredSet = new Set(restoredHashes);
-            const displacedAnchors: string[] = [...curSet].filter((h) => !restoredSet.has(h));
+            const displacedAnchors =
+              restoredWords !== undefined
+                ? displacedAnchorsOfWords(currentHashes, restoredWords)
+                : displacedAnchorsOf(currentHashes, restoredHashes);
 
             const deferredSyncWarnings: string[] = [];
 
@@ -737,10 +803,10 @@ export function regEditUndo(pi: ExtensionAPI): void {
                 },
                 {
                   retireLeases: true,
-                  leases: { sessionKey, rows: undoDenseRows },
+                  leases: { sessionKey, denseHashes: restoredHashes },
                   servedMirror: {
                     sessionKey,
-                    rows: undoDenseRows,
+                    denseHashes: restoredHashes,
                     shape: { lineCount: restoredLineCount, clearFrom: 0 },
                     retireAnchors: displacedAnchors,
                   },
@@ -784,7 +850,6 @@ export function regEditUndo(pi: ExtensionAPI): void {
               ...(firstChangedLine !== undefined ? { firstChangedLine } : {}),
               ...(lastChangedLine !== undefined ? { lastChangedLine } : {}),
               resultLineCount: visLines(undo.content).length,
-              servedRows: undoDenseRows,
               contentHash: restoredContentHash,
               ...(deferredSyncWarnings.length > 0 ? { warnings: deferredSyncWarnings } : {}),
               metrics: buildMetrics({

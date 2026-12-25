@@ -70,6 +70,13 @@ export interface SessionHandle {
       resultLineCount?: number;
       firstChangedLine?: number;
       lastChangedLine?: number;
+      /**
+       * SAFETY: mirror-binding only — `contentHash` may still bind the served mirror dense, but no
+       * lease grant runs: the caller's materialization transaction already granted (sparsely) the
+       * leases this lockstep record mirrors (#455). Distinct from `contentHash` being absent, which
+       * also suppresses the grant but cannot bind the mirror.
+       */
+      mirrorOnly?: boolean;
     },
   ): Promise<void>;
   /** SAFETY: Serve-feedback recording — preview is no-op per policy (keel: recovery stays inside). */
@@ -94,6 +101,8 @@ export interface SessionHandle {
      * so a later fresh allocation cannot hand one out again.
      */
     blockedHashes?: Iterable<string>;
+    /** SAFETY: mirror-binding only — skip the lease grant; the read pipeline's materialization already granted these rows (#455). */
+    mirrorOnly?: boolean;
   }): Promise<void>;
   /** SAFETY: Drift: clear reported set (e.g. after a fresh read). */
   clearDrift(): Promise<void>;

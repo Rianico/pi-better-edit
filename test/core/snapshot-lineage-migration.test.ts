@@ -11,6 +11,7 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { loadHashStore, shutdownHashStore } from "../../src/hash-store.js";
+import { getServed } from "../../src/served-session/session.js";
 import {
   anchorsForSnapshotHash,
   getSnapshot,
@@ -338,14 +339,16 @@ function expectPreserved(
   expect(
     store.db
       .prepare(
-        "SELECT reported, hashes, epoch_id FROM served_session_meta WHERE session_id = ? AND file_path = ?",
+        "SELECT reported, hashes, mirror_mode, epoch_id FROM served_session_meta WHERE session_id = ? AND file_path = ?",
       )
       .get(SESSION, PATH),
   ).toEqual({
     reported: '["Ab12"]',
-    hashes: JSON.stringify(ANCHORS_B),
+    hashes: null,
+    mirror_mode: "dense",
     epoch_id: "epoch-1",
   });
+  expect(getServed(store, SESSION, PATH)).toEqual(ANCHORS_B);
   expect(
     (
       store.db.prepare("SELECT next_id FROM line_id_counters WHERE path = ?").get(PATH) as {

@@ -20,7 +20,11 @@ import { reportDiagnostic } from "./diagnostics.js";
 
 import { reportInfo } from "./diagnostics.js";
 import { migrateLegacyState } from "./state-migration.js";
-import { migrateLineageToPackedColumns } from "./snapshot-lineage.js";
+import {
+  migrateLineageToPackedColumns,
+  snapshotLineageDedupedMirrorEquals,
+} from "./snapshot-lineage.js";
+import { encodeSpansPayload, parseLegacyServedList } from "./served-session/mirror-codec.js";
 
 import { stateRoot } from "./config-dir.js";
 export { STORE_CONFIG_DIR_ENV_VAR, configDirOverride, stateRoot } from "./config-dir.js";
@@ -170,6 +174,9 @@ const MIGRATION_COLUMNS = {
     hashes: "TEXT",
     blocked_hashes: "TEXT",
     epoch_id: "TEXT",
+    mirror_mode: "TEXT",
+    mirror_snapshot_id: "INTEGER",
+    mirror_snapshot_hash: "TEXT",
   },
 } as const;
 
@@ -509,9 +516,11 @@ function ensureSnapshotCommittedBytesCounter(db: DatabaseSync): void {
 /**
  * Create the line-identity tables, then run the open-time generation sweep.
  * The sweep deletes foreign-generation snapshots, orphan lineage rows and dangling leases; a
- * current-generation row survives, and the served mirror is never swept at all — its `snapshotId` is
- * a load-epoch string (`v2|<path>|<ino>|...`), not a `file_snapshots` id, so no generation predicate
- * can judge it and an absent mirror costs one fresh serve.
+ * current-generation row survives. The served mirror's dense rows are bound by
+ * `mirror_snapshot_id` — a `file_snapshots.snapshot_id` — re-verified against the bound
+ * snapshot's path, hash and `anchor_generation` on every mirror read (#455), so a mirror
+ * whose snapshot the sweep (or vacuum) removed drops fail-closed on that read instead of
+ * serving wrong anchors; the mirror row itself is not swept here.
  * The four deletes commit as one `BEGIN IMMEDIATE` unit. The fast-path gate lives HERE because both
  * sweep call sites — `buildStore` and the snapshot-store hook's `ensureSnapshotSchema` — reach the
  * sweep through this function; `openStamp` settles the same decision during an open's hook phase.
@@ -725,6 +734,95 @@ export function ensureFileUndoSchema(db: DatabaseSync): void {
   addColumnIfMissing(db, "cut_intent", "direction");
 }
 
+/**
+ * SAFETY: the one-time served-mirror migration (#455), called only on the stamp-due slow path, so
+ * a re-opened upgraded store performs zero rewrite work. Legacy JSON-array rows become spans rows
+ * losslessly to dense when a committed snapshot for the path carries exactly the row's
+ * duplicate-resolved lineage, else to spans where the spans payload is smaller; rows neither
+ * (or that do not parse) stay legacy-readable and convert lazily on their next write.
+ * rows, so a crash mid-migration re-runs idempotently on the next slow open.
+ */
+function migrateLegacyServedMirrors(db: DatabaseSync): void {
+  if (!tableColumns(db, "served_session_meta").has("mirror_mode")) return;
+  // SAFETY: node:sqlite returns untyped rows; the SELECT lists exactly these columns.
+  const rows = db
+    .prepare(
+      "SELECT session_id, file_path, hashes FROM served_session_meta " +
+        "WHERE mirror_mode IS NULL AND hashes IS NOT NULL",
+    )
+    .all() as unknown as { session_id: string; file_path: string; hashes: string }[];
+  if (rows.length === 0) return;
+  const update = db.prepare(
+    "UPDATE served_session_meta SET hashes = ?, mirror_mode = 'spans', " +
+      "mirror_snapshot_id = NULL, mirror_snapshot_hash = NULL " +
+      "WHERE session_id = ? AND file_path = ? AND mirror_mode IS NULL AND hashes = ?",
+  );
+  const denseUpdate = db.prepare(
+    "UPDATE served_session_meta SET hashes = NULL, mirror_mode = 'dense', " +
+      "mirror_snapshot_id = ?, mirror_snapshot_hash = ? " +
+      "WHERE session_id = ? AND file_path = ? AND mirror_mode IS NULL AND hashes = ?",
+  );
+  const snapshotsForPath = tableColumns(db, "file_snapshots").has("lineage")
+    ? db.prepare(
+        "SELECT snapshot_id, snapshot_hash, lineage, line_count FROM file_snapshots " +
+          "WHERE path = ? AND committed = 1 AND anchor_generation = ? ORDER BY created_at DESC",
+      )
+    : undefined;
+  // SAFETY: `isTransaction` is absent-when-false per the sweep guards above; nested callers join.
+  const inTransaction = (db as unknown as { isTransaction?: boolean }).isTransaction === true;
+  if (!inTransaction) db.exec("BEGIN IMMEDIATE");
+  try {
+    for (const row of rows) {
+      const parsed = parseLegacyServedList(row.hashes);
+      if (parsed === undefined) continue;
+      let bound = false;
+      if (snapshotsForPath !== undefined && parsed.length > 0) {
+        // SAFETY: node:sqlite returns untyped rows; the SELECT lists exactly these columns.
+        const candidates = snapshotsForPath.all(row.file_path, ANCHOR_GENERATION) as unknown as {
+          snapshot_id: number;
+          snapshot_hash: string;
+          lineage: Uint8Array | null;
+          line_count: number;
+        }[];
+        for (const candidate of candidates) {
+          if (
+            candidate.line_count === parsed.length &&
+            snapshotLineageDedupedMirrorEquals(candidate.lineage, parsed)
+          ) {
+            denseUpdate.run(
+              candidate.snapshot_id,
+              candidate.snapshot_hash,
+              row.session_id,
+              row.file_path,
+              row.hashes,
+            );
+            bound = true;
+            break;
+          }
+        }
+      }
+      if (bound) continue;
+      const payload = encodeSpansPayload(parsed);
+      if (payload.length >= row.hashes.length) continue;
+      update.run(payload, row.session_id, row.file_path, row.hashes);
+    }
+    if (!inTransaction) db.exec("COMMIT");
+  } catch (error) {
+    if (!inTransaction) {
+      try {
+        db.exec("ROLLBACK");
+      } catch (rollbackError: unknown) {
+        reportDiagnostic(
+          "hash-store",
+          "[hash-store] failed to rollback served-mirror migration:",
+          rollbackError,
+        );
+      }
+    }
+    throw error;
+  }
+}
+
 function buildStore(db: DatabaseSync): boolean {
   const stampDue = !storeStampMatches(db);
   db.exec("PRAGMA journal_mode = WAL");
@@ -777,6 +875,9 @@ function buildStore(db: DatabaseSync): boolean {
       "hashes TEXT, " +
       "blocked_hashes TEXT, " +
       "epoch_id TEXT, " +
+      "mirror_mode TEXT, " +
+      "mirror_snapshot_id INTEGER, " +
+      "mirror_snapshot_hash TEXT, " +
       "updated_at INTEGER NOT NULL, " +
       "PRIMARY KEY (session_id, file_path)" +
       ")",
@@ -786,8 +887,12 @@ function buildStore(db: DatabaseSync): boolean {
   addColumnIfMissing(db, "served_session_meta", "hashes");
   addColumnIfMissing(db, "served_session_meta", "blocked_hashes");
   addColumnIfMissing(db, "served_session_meta", "epoch_id");
+  addColumnIfMissing(db, "served_session_meta", "mirror_mode");
+  addColumnIfMissing(db, "served_session_meta", "mirror_snapshot_id");
+  addColumnIfMissing(db, "served_session_meta", "mirror_snapshot_hash");
 
   if (!stampDue) return false;
+  migrateLegacyServedMirrors(db);
   db.prepare(
     "INSERT INTO meta (key, value) VALUES ('version', ?) " +
       "ON CONFLICT(key) DO UPDATE SET value = excluded.value",

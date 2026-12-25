@@ -22,6 +22,7 @@ import {
   prepareSnapshotLineage,
   snapshotLineageAnchorsMatch,
   validateSnapshotLineageBlob,
+  snapshotLineageAnchorWords,
   makeLoadedSnapshotViewFromRow,
   rowBoundLoadedViewMeta,
   validatedLineageForLoadedView,
@@ -45,6 +46,7 @@ import { deleteUndoForPath } from "../undo-store.js";
 import {
   deleteServedByPath,
   grantLeasesInTransaction,
+  grantDenseLeasesInTransaction,
   recordServedMirrorInTransaction,
   retireAbsentLeases,
 } from "../served-session/session.js";
@@ -678,6 +680,29 @@ export async function anchorsForSnapshotHash(
 }
 
 /**
+ * `anchorsForSnapshotHash` plus the packed anchor-word set of the same validated lineage,
+ * in one row read: undo's displaced scan membership-tests current anchors by word against
+ * this set instead of building a full `Set<string>` of the restored anchors (#455 round-2).
+ * `undefined` under exactly the conditions `anchorsForSnapshotHash` returns `undefined`.
+ */
+export async function anchorsAndAnchorWordsForSnapshotHash(
+  path: string,
+  snapshotHash: string,
+): Promise<{ anchors: string[]; words: Set<number> } | undefined> {
+  if (!isCurrentRawAnchorGeneration(parseEpoch(snapshotHash)?.anchorGeneration)) return undefined;
+  const store = await loadHashStore();
+  const row = snapshotStmts(store.db).findSnapshot(path, snapshotHash);
+  if (!row || row.anchor_generation !== ANCHOR_GENERATION) return undefined;
+  const bytes = validateSnapshotLineageBlob(row.lineage, row.line_count);
+  if (bytes === null) return undefined;
+  const anchors = decodeSnapshotLineageAnchors(bytes);
+  if (!isValidHashList(anchors)) return undefined;
+  const words = snapshotLineageAnchorWords(bytes);
+  if (words === null) return undefined;
+  return { anchors, words };
+}
+
+/**
  * The cohesive bundle every snapshot materialization seam takes: the file a snapshot belongs to,
  * the committed cache key that addresses it, and the line count / hashes / content that define it.
  */
@@ -740,7 +765,8 @@ export function upsertSnapshot(
  */
 interface LeaseGrant {
   sessionKey: string;
-  rows: ReadonlyArray<{ position: number; hash: string | null }>;
+  rows?: ReadonlyArray<{ position: number; hash: string | null }>;
+  denseHashes?: readonly string[];
   refreshRemaining?: boolean;
 }
 
@@ -961,6 +987,8 @@ export async function adoptStatSnapshotFor(
       if (plan.retireLeases) {
         retireAbsentLeases(store.db, adoption.path, row.snapshot_id, now, validatedLineage);
       }
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/455 — mirror BEFORE grant: a corrupt/detached old binding dropped by the mirror write must not delete the just-granted leases (mirror-without-leases commit); the grant lands after any drop, in the same transaction.
+      recordMaterializedMirror(store.db, plan.servedMirror, adoption.path, adoption.snapshotHash);
       grantMaterializedLeases(
         store.db,
         plan.leases,
@@ -968,7 +996,6 @@ export async function adoptStatSnapshotFor(
         adoption.snapshotHash,
         validatedLineage,
       );
-      recordMaterializedMirror(store.db, plan.servedMirror, adoption.path);
       store.db.exec("COMMIT");
       return true;
     } catch (error) {
@@ -1117,13 +1144,21 @@ function recordMaterializedMirror(
   db: DatabaseSync,
   mirror: HashSnapshotUpsertOptions["servedMirror"],
   path: string,
+  snapshotHash?: string,
+  provenBinding?: { snapshotId: number; snapshotHash: string; lineCount: number },
 ): void {
   if (!mirror) return;
   const write =
-    mirror.rows !== undefined ? { rows: mirror.rows } : { denseHashes: mirror.denseHashes };
+    mirror.rows !== undefined
+      ? { rows: mirror.rows }
+      : {
+          denseHashes: mirror.denseHashes,
+          ...(snapshotHash !== undefined ? { snapshotHash } : {}),
+        };
   recordServedMirrorInTransaction(db, mirror.sessionKey, path, write, {
     ...(mirror.shape !== undefined ? { shape: mirror.shape } : {}),
     ...(mirror.retireAnchors !== undefined ? { retireAnchors: mirror.retireAnchors } : {}),
+    ...(provenBinding !== undefined ? { provenBinding } : {}),
   });
 }
 
@@ -1141,21 +1176,33 @@ function grantMaterializedLeases(
   validatedLineage?: ValidatedSnapshotLineage | null,
 ): void {
   if (!leases) return;
-  const strategy = grantLeasesInTransaction(
-    db,
-    leases.sessionKey,
-    path,
-    leases.rows,
-    snapshotHash,
-    {
-      ...(leases.refreshRemaining === true ? { refreshRemaining: true } : {}),
-      ...(validatedLineage !== undefined ? { validatedLineage } : {}),
-    },
-  );
-  if (strategy === "none" && leases.rows.length > 0) {
+  const grantOptions = {
+    ...(leases.refreshRemaining === true ? { refreshRemaining: true } : {}),
+    ...(validatedLineage !== undefined ? { validatedLineage } : {}),
+  };
+  const strategy =
+    leases.denseHashes !== undefined
+      ? grantDenseLeasesInTransaction(
+          db,
+          leases.sessionKey,
+          path,
+          leases.denseHashes,
+          snapshotHash,
+          grantOptions,
+        )
+      : grantLeasesInTransaction(
+          db,
+          leases.sessionKey,
+          path,
+          leases.rows ?? [],
+          snapshotHash,
+          grantOptions,
+        );
+  const liveCount = leases.denseHashes?.length ?? leases.rows?.length ?? 0;
+  if (strategy === "none" && liveCount > 0) {
     reportDiagnostic(
       "snapshot-store",
-      `[snapshot-store] lease grant skipped (no matching snapshot or lineage): path=${path} rows=${leases.rows.length}`,
+      `[snapshot-store] lease grant skipped (no matching snapshot or lineage): path=${path} rows=${liveCount}`,
     );
   }
 }
@@ -1274,9 +1321,12 @@ function materializeSnapshotInTxn(
       if (retireLeases) {
         retireAbsentLeases(store.db, path, existing.snapshot_id, Date.now(), existingLineage);
       }
+      recordMaterializedMirror(store.db, servedMirror, path, snapshotHash, {
+        snapshotId: existing.snapshot_id,
+        snapshotHash,
+        lineCount: existing.line_count,
+      });
       grantMaterializedLeases(store.db, leases, path, snapshotHash, existingLineage);
-      recordMaterializedMirror(store.db, servedMirror, path);
-      // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md
       if (statKey !== undefined) stmts.setSnapshotStatKey(existing.snapshot_id, statKey);
       return { snapshotId: existing.snapshot_id, inserted: false };
     }
@@ -1435,8 +1485,12 @@ function materializeSnapshotInTxn(
   if (retireLeases) {
     retireAbsentLeases(store.db, path, committedId, Date.now(), insertedLineage);
   }
+  recordMaterializedMirror(store.db, servedMirror, path, snapshotHash, {
+    snapshotId: committedId,
+    snapshotHash,
+    lineCount,
+  });
   grantMaterializedLeases(store.db, leases, path, snapshotHash, insertedLineage);
-  recordMaterializedMirror(store.db, servedMirror, path);
   return { snapshotId: committedId, inserted: true };
 }
 /**

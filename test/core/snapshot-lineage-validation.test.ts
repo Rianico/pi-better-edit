@@ -36,6 +36,8 @@ import {
   snapshotLineageLineIdsPresentIn,
   validateSnapshotLineageBlob,
   validatedSnapshotLineageMatches,
+  anchorWordOf,
+  snapshotLineageAnchorWords,
   type ValidatedSnapshotLineage,
 } from "../../src/snapshot-lineage.js";
 import { initHasher } from "../../src/hashline/hasher";
@@ -560,5 +562,19 @@ describe("checked snapshot lineage encode/bind (#452)", () => {
     expect(() =>
       bindCheckedSnapshotLineage(checked, 3, { snapshotId: 1.5, snapshotHash: "epoch:x" }),
     ).toThrow(/snapshotId/);
+  });
+});
+
+describe("packed anchor words (#455 round-2)", () => {
+  it("collects the validated lineage's anchor words; corrupt blobs fail closed", () => {
+    const blob = encodeSnapshotLineageColumns(ANCHORS, LINE_IDS, [1, 2, 3], [4, 5, 6]);
+    expect(snapshotLineageAnchorWords(blob)).toEqual(
+      new Set(ANCHORS.map((anchor) => anchorWordOf(anchor))),
+    );
+    expect(anchorWordOf("ABC")).toBeNull();
+    expect(snapshotLineageAnchorWords(new Uint8Array(4))).toBeNull();
+    const forged = new Uint8Array(blob);
+    forged[12] = 0x01;
+    expect(snapshotLineageAnchorWords(forged)).toBeNull();
   });
 });

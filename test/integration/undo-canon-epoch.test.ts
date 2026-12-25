@@ -23,6 +23,7 @@ import { contentChecksum } from "../../src/hashline/hasher.js";
 import { snapshotHashFor, upsertSnapshot } from "../../src/snapshot-store";
 import { splitLines } from "../../src/utils.js";
 import { TEST_SESSION_ID, setupIntegrationTest, withTempFile } from "../support/fixtures";
+import { getServed } from "../../src/served-session/session.js";
 
 const PRE = "aaa\nbbb\nccc\n";
 const POST = "aaa\nBBB\nccc\n";
@@ -116,9 +117,11 @@ describe("issue #339 — the undo producer re-derives a foreign-epoch pin", () =
         snapshotHashFor(PRE),
       ]);
 
-      const servedRows = undoResult.details?.servedRows as { position: number; hash: string }[];
-      expect(servedRows).toHaveLength(3);
-      const anchor = servedRows[1]!.hash;
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/455 — restored anchors live in the dense-bound mirror, not in undo details rows.
+      expect(undoResult.details?.servedRows).toBeUndefined();
+      const served = getServed(await loadHashStore(), TEST_SESSION_ID, abs);
+      expect(served).toHaveLength(3);
+      const anchor = served[1]!;
       expect(anchor).toMatch(/^[A-Za-z0-9]{4}$/);
 
       await getTool("edit").execute(

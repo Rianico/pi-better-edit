@@ -9,7 +9,12 @@ import {
 } from "../support/fixtures";
 import { loadHashStore, type HashStore } from "../../src/hash-store";
 import { snapshotHashFor } from "../../src/snapshot-store";
-import { loadLeases, sessionKeyFor, type ServedLease } from "../../src/served-session/session";
+import {
+  getServed,
+  loadLeases,
+  sessionKeyFor,
+  type ServedLease,
+} from "../../src/served-session/session";
 
 const writeAtomicGate = vi.hoisted(() => ({ failNext: false }));
 vi.mock("../../src/fs-write.js", async (importOriginal) => {
@@ -39,12 +44,10 @@ vi.mock("../../src/fs-write.js", async (importOriginal) => {
 const ORIGINAL = "alpha\nbravo\ncharlie\n";
 const EDITED = "alpha\nbravo edited\ncharlie\n";
 
-/** The raw served-mirror JSON for one (session, path), read from `served_session_meta.hashes`. */
-function mirrorHashes(store: HashStore, sessionKey: string, path: string): string | undefined {
-  const row = store.db
-    .prepare("SELECT hashes FROM served_session_meta WHERE session_id = ? AND file_path = ?")
-    .get(sessionKey, path) as { hashes: string | null } | undefined;
-  return row?.hashes ?? undefined;
+/** The served mirror for one (session, path), via the public reader (#455: the stored
+ * form may be dense-bound or spans, so raw column bytes are no longer the mirror). */
+function mirrorHashes(store: HashStore, sessionKey: string, path: string): (string | null)[] {
+  return getServed(store, sessionKey, path);
 }
 
 /** The blocked-hash set JSON for one (session, path), read from `served_session_meta`. */
@@ -92,7 +95,7 @@ describe("CAND-3 unified post-write commit transaction", () => {
 
       const store = await loadHashStore();
       const mirrorBefore = mirrorHashes(store, sessionKeyFor(ctx), path);
-      expect(mirrorBefore).toBeDefined();
+      expect(mirrorBefore.length).toBeGreaterThan(0);
 
       store.db.exec(
         "CREATE TRIGGER cand3_edit_mirror_fail BEFORE UPDATE OF hashes ON served_session_meta " +
@@ -126,7 +129,7 @@ describe("CAND-3 unified post-write commit transaction", () => {
       expect(text).toContain("Successfully edited");
       expect(text).toContain("Store synchronization deferred");
       expect(leasesForSnapshot(store, sessionKeyFor(ctx), path, EDITED)).toEqual([]);
-      expect(mirrorHashes(store, sessionKeyFor(ctx), path)).toBe(mirrorBefore);
+      expect(mirrorHashes(store, sessionKeyFor(ctx), path)).toEqual(mirrorBefore);
       expect(snapshotExists(store, path, EDITED)).toBe(false);
     });
   });
@@ -145,7 +148,7 @@ describe("CAND-3 unified post-write commit transaction", () => {
 
       const store = await loadHashStore();
       const mirrorBefore = mirrorHashes(store, sessionKeyFor(ctx), path);
-      expect(mirrorBefore).toBeDefined();
+      expect(mirrorBefore.length).toBeGreaterThan(0);
 
       store.db.exec(
         "CREATE TRIGGER cand3_edit_lease_fail BEFORE INSERT ON served_leases " +
@@ -177,7 +180,7 @@ describe("CAND-3 unified post-write commit transaction", () => {
 
       expect(await readFile(path, "utf-8")).toBe(EDITED);
       expect(text).toContain("Store synchronization deferred");
-      expect(mirrorHashes(store, sessionKeyFor(ctx), path)).toBe(mirrorBefore);
+      expect(mirrorHashes(store, sessionKeyFor(ctx), path)).toEqual(mirrorBefore);
       expect(leasesForSnapshot(store, sessionKeyFor(ctx), path, EDITED)).toEqual([]);
     });
   });
@@ -241,7 +244,7 @@ describe("CAND-3 unified post-write commit transaction", () => {
       const originalLeases = leasesForSnapshot(store, sessionKey, path, ORIGINAL);
       expect(originalLeases.filter((lease) => lease.retired_at === null)).toEqual([]);
       expect(originalLeases.length).toBeGreaterThan(0);
-      expect(mirrorHashes(store, sessionKey, path)).toBe(mirrorBefore);
+      expect(mirrorHashes(store, sessionKey, path)).toEqual(mirrorBefore);
       const stillLive = loadLeases(store, sessionKey, path).find(
         (lease) => lease.anchor === editedAnchor,
       );
@@ -291,7 +294,7 @@ describe("CAND-3 unified post-write commit transaction", () => {
 
       expect(await readFile(path, "utf-8")).toBe(EDITED);
       expect(loadLeases(store, sessionKey, path)).toEqual(leasesBefore);
-      expect(mirrorHashes(store, sessionKey, path)).toBe(mirrorBefore);
+      expect(mirrorHashes(store, sessionKey, path)).toEqual(mirrorBefore);
       expect(mirrorRetired(store, sessionKey, path)).toBe(retiredBefore);
       const snapshotCountAfter = (
         store.db.prepare("SELECT COUNT(*) AS n FROM file_snapshots").get() as { n: number }
@@ -388,7 +391,7 @@ describe("CAND-3 unified post-write commit transaction", () => {
 
       const store = await loadHashStore();
       const sessionKey = sessionKeyFor(ctx);
-      const mirror = JSON.parse(mirrorHashes(store, sessionKey, path) ?? "[]") as (string | null)[];
+      const mirror = mirrorHashes(store, sessionKey, path);
       const restored = leasesForSnapshot(store, sessionKey, path, ORIGINAL);
       expect(restored.length).toBe(3);
       for (const lease of restored) {

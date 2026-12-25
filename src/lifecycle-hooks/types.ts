@@ -48,6 +48,8 @@ type RecordDiffServes = (input: {
    * Absent when the materialization transaction already granted them (#395) — mirror-only.
    */
   contentHash?: string;
+  /** SAFETY: mirror-binding only — `contentHash` binds the mirror but grants no leases (materialization already granted them, #455). */
+  mirrorOnly?: boolean;
   resultLineCount?: number;
   firstChangedLine?: number;
   lastChangedLine?: number;

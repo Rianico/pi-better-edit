@@ -14,6 +14,7 @@ import { loadHashStore } from "../../src/hash-store";
 import { snapshotHashFor, upsertSnapshotFor } from "../../src/snapshot-store";
 import {
   grantLeasesInTransaction,
+  getServed,
   loadLeases,
   sessionKeyFor,
 } from "../../src/served-session/session";
@@ -153,10 +154,7 @@ describe("sparse lease grant (#395)", () => {
       expect(line11After.retired_at).toBeNull();
       expect(after.find((lease) => lease.anchor === lineageRows[0]!.anchor)).toBeUndefined();
 
-      const meta = store.db
-        .prepare("SELECT hashes FROM served_session_meta WHERE session_id = ? AND file_path = ?")
-        .get(sessionKey, path) as { hashes: string };
-      const mirror = JSON.parse(meta.hashes) as (string | null)[];
+      const mirror = getServed(store, sessionKey, path);
       expect(mirror).toHaveLength(20);
       expect(mirror[0]).toBe(lineageRows[0]!.anchor);
     });

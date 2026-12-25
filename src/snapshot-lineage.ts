@@ -817,6 +817,147 @@ export function snapshotLineageAnchorsMatch(
   return true;
 }
 
+/**
+ * True when `values` is exactly the duplicate-resolved mirror of `blob`'s packed anchors
+ * (the served-mirror dedup: an anchor keeps only its last position), compared word-wise
+ * over the packed records — no anchor strings built, no row objects, no deduped array.
+ * This is the dense-binding predicate for already-materialized mirror values (#455).
+ */
+export function snapshotLineageDedupedMirrorEquals(
+  blob: Uint8Array | ArrayBuffer | null | undefined,
+  values: readonly (string | null)[],
+): boolean {
+  const bytes = asBytes(blob);
+  if (bytes.byteLength !== values.length * SNAPSHOT_LINEAGE_BYTES_PER_LINE) return false;
+  const count = values.length;
+  if (count === 0) return true;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const wordAt = (index: number): number =>
+    view.getUint32(index * SNAPSHOT_LINEAGE_BYTES_PER_LINE + ANCHOR_OFFSET, true) &
+    ~NO_RAW_HASH_BIT;
+  const lastIndexByWord = new Map<number, number>();
+  for (let index = 0; index < count; index++) lastIndexByWord.set(wordAt(index), index);
+  for (let index = 0; index < count; index++) {
+    const value = values[index];
+    const isLast = lastIndexByWord.get(wordAt(index)) === index;
+    if (value === null || value === undefined) {
+      if (isLast) return false;
+      continue;
+    }
+    if (!isLast || value.length !== 4) return false;
+    const word =
+      (value.charCodeAt(0) |
+        (value.charCodeAt(1) << 8) |
+        (value.charCodeAt(2) << 16) |
+        (value.charCodeAt(3) << 24)) >>>
+      0;
+    if (word !== wordAt(index)) return false;
+  }
+  return true;
+}
+
+/**
+ * The duplicate-resolved anchors of `blob` absent from `keep`, in scan order — the displaced
+ * set a dense re-bind retires, computed over packed words without materializing the old
+ * mirror array or its dedup map of strings (#455).
+ */
+export function snapshotLineageDisplacedAnchors(
+  blob: Uint8Array | ArrayBuffer | null | undefined,
+  keep: ReadonlySet<string>,
+): string[] {
+  const bytes = asBytes(blob);
+  if (bytes.byteLength % SNAPSHOT_LINEAGE_BYTES_PER_LINE !== 0) return [];
+  const count = bytes.byteLength / SNAPSHOT_LINEAGE_BYTES_PER_LINE;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const wordAt = (index: number): number =>
+    view.getUint32(index * SNAPSHOT_LINEAGE_BYTES_PER_LINE + ANCHOR_OFFSET, true) &
+    ~NO_RAW_HASH_BIT;
+  const lastIndexByWord = new Map<number, number>();
+  for (let index = 0; index < count; index++) lastIndexByWord.set(wordAt(index), index);
+  const displaced: string[] = [];
+  for (let index = 0; index < count; index++) {
+    if (lastIndexByWord.get(wordAt(index)) !== index) continue;
+    const offset = index * SNAPSHOT_LINEAGE_BYTES_PER_LINE + ANCHOR_OFFSET;
+    const anchor = String.fromCharCode(
+      bytes[offset]! & ANCHOR_MASK,
+      bytes[offset + 1]!,
+      bytes[offset + 2]!,
+      bytes[offset + 3]!,
+    );
+    if (!keep.has(anchor)) displaced.push(anchor);
+  }
+  return displaced;
+}
+
+/**
+ * The packed anchor word of one anchor spelling (first byte masked like the decoders), or
+ * `null` for a malformed spelling. Lets a caller membership-test packed lineage words
+ * without building a `Set` of anchor strings (#455 round-2).
+ */
+export function anchorWordOf(anchor: string): number | null {
+  if (anchor.length !== 4) return null;
+  return (
+    ((anchor.charCodeAt(0) & ANCHOR_MASK) |
+      (anchor.charCodeAt(1) << 8) |
+      (anchor.charCodeAt(2) << 16) |
+      (anchor.charCodeAt(3) << 24)) >>>
+    0
+  );
+}
+
+/**
+ * SAFETY: the packed anchor words of a VALIDATED `blob`, or `null` when it is not a
+ * well-formed lineage at all — never a partial/garbage scan. Lets undo compute its
+ * displaced set (`current \ restored`) by word membership over the current anchors it
+ * already holds, without a full `Set<string>` of the restored side (#455 round-2).
+ */
+export function snapshotLineageAnchorWords(
+  blob: Uint8Array | ArrayBuffer | null | undefined,
+): Set<number> | null {
+  const bytes = asBytes(blob);
+  if (bytes.byteLength % SNAPSHOT_LINEAGE_BYTES_PER_LINE !== 0) return null;
+  const count = bytes.byteLength / SNAPSHOT_LINEAGE_BYTES_PER_LINE;
+  if (validateSnapshotLineageBlob(bytes, count) === null) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const words = new Set<number>();
+  for (let index = 0; index < count; index++) {
+    words.add(
+      view.getUint32(index * SNAPSHOT_LINEAGE_BYTES_PER_LINE + ANCHOR_OFFSET, true) &
+        ~NO_RAW_HASH_BIT,
+    );
+  }
+  return words;
+}
+
+/**
+ * Streams a validated lineage record-by-record (#455): the caller folds records into its own
+ * index (e.g. last row per anchor for lease grants) instead of allocating the full decoded
+ * row-object array first. Records arrive in line order; `anchor` is built per record.
+ */
+export function visitValidatedSnapshotLineage(
+  lineage: ValidatedSnapshotLineage,
+  visit: (index: number, lineId: number, canonHash: number, anchor: string) => void,
+): void {
+  const record = boundLineageOf(lineage);
+  if (record === null) return;
+  const { bytes, lineCount } = record;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  for (let index = 0; index < lineCount; index++) {
+    const offset = index * SNAPSHOT_LINEAGE_BYTES_PER_LINE;
+    visit(
+      index,
+      view.getUint32(offset, true),
+      view.getUint32(offset + 4, true),
+      String.fromCharCode(
+        bytes[offset + ANCHOR_OFFSET]! & ANCHOR_MASK,
+        bytes[offset + ANCHOR_OFFSET + 1]!,
+        bytes[offset + ANCHOR_OFFSET + 2]!,
+        bytes[offset + ANCHOR_OFFSET + 3]!,
+      ),
+    );
+  }
+}
+
 export function decodeSnapshotLineageIds(
   blob: Uint8Array | ArrayBuffer | null | undefined,
 ): DecodedSnapshotLineageId[] {

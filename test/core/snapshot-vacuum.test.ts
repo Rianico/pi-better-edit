@@ -258,6 +258,41 @@ describe("global LRU vacuum (spec §3.6.1)", () => {
     });
   });
 
+  it("never evicts a snapshot bound by a fresh dense mirror, but evicts it once the mirror is stale", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      const firstId = seedVersion(db, "/p0.ts", "hash-0", BIG_LINES, 1000);
+      for (let i = 1; i < BIG_FILES; i++) {
+        seedVersion(db, `/p${i}.ts`, `hash-${i}`, BIG_LINES, 1000 * (i + 1));
+      }
+      db.prepare(
+        "INSERT INTO served_session_meta (session_id, file_path, hashes, mirror_mode, " +
+          "mirror_snapshot_id, mirror_snapshot_hash, updated_at) VALUES (?, ?, NULL, 'dense', ?, ?, ?)",
+      ).run("sessionA", "/p0.ts", firstId, "hash-0", Date.now());
+
+      const result = vacuumSnapshots(db);
+
+      expect(result.evicted).toBe(2);
+      expect(versions(db).map((v) => v.snapshot_hash)).toEqual([
+        "hash-0",
+        "hash-3",
+        "hash-4",
+        "hash-5",
+      ]);
+      expect(result.pinnedBytes).toBe(BIG_LINES * VACUUM_LINEAGE_BYTES_PER_LINE);
+
+      db.prepare("UPDATE served_session_meta SET updated_at = ? WHERE session_id = ?").run(
+        Date.now() - SERVED_TTL_MS - 1000,
+        "sessionA",
+      );
+      seedVersion(db, "/p6.ts", "hash-6", BIG_LINES, 7000);
+      vacuumSnapshots(db);
+
+      expect(versions(db).map((v) => v.snapshot_hash)).not.toContain("hash-0");
+    });
+  });
+
   it("never evicts a snapshot pinned by file_undo.snapshot_hash", async () => {
     await withTempHome(async () => {
       const store = await loadHashStore();

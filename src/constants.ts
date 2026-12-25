@@ -41,6 +41,15 @@ export const SERVED_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const SERVED_LEASE_REFRESH_INTERVAL_MS = 60_000;
 
 /**
+ * How stale an unchanged dense mirror's `updated_at` must be before an actively re-read,
+ * unchanged mirror rewrites just that timestamp. Mirrors the lease-refresh interval above:
+ * inside the window the row already sits far inside the 7-day TTL, so a rewrite would not
+ * change any expiry decision; past it, one bounded single-row UPDATE re-stamps the row so
+ * the TTL prune never clears a mirror that is still being read (#455 round-2).
+ */
+export const DENSE_MIRROR_REFRESH_MS = 60_000;
+
+/**
  * The served-mirror TTL prune is a PERIODIC open item, not a per-open one (#87c): a `DELETE` takes
  * the store's write lock even when it matches no row, so a healthy, stamp-matching open would
  * contend for a store it had nothing to change. Retention is therefore enforced at most four times

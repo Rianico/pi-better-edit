@@ -17,6 +17,8 @@ import {
 } from "../../src/edit-response.js";
 import { initHasher, lineHashes } from "../../src/hashline/hash-identity.js";
 import { createLifecycleHooks } from "../../src/lifecycle-hooks/index.js";
+import { loadHashStore } from "../../src/hash-store.js";
+import { getServed, sessionKeyFor } from "../../src/served-session/session.js";
 import {
   getText,
   setupIntegrationTest,
@@ -454,7 +456,9 @@ describe("undo_last_edit model diff cap", () => {
       expect(finalText).toContain(expectedHint);
       expect(finalText.split("\n").length).toBeLessThanOrEqual(450);
       expect(JSON.stringify(undoResult.details)).toBe(beforeFinalize);
-      expect(undoResult.details!.servedRows?.length).toBe(600);
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/455 — no rows in undo details; the restored mirror carries all 600 lines.
+      expect(undoResult.details!.servedRows).toBeUndefined();
+      expect(getServed(await loadHashStore(), sessionKeyFor(ctx), path)).toHaveLength(600);
       expect(await readFile(path, "utf-8")).toBe(fileContent(beforeRows));
 
       const hooks = createLifecycleHooks();
@@ -569,7 +573,9 @@ describe("undo_last_edit model diff cap", () => {
       expect(finalText).toContain(expectedHint);
       expect(finalText.split("\n").length).toBeLessThanOrEqual(450);
       expect(JSON.stringify(undoResult.details)).toBe(beforeFinalize);
-      expect(undoResult.details!.servedRows?.length).toBe(603);
+      expect(undoResult.details!.servedRows).toBeUndefined();
+      expect(getServed(await loadHashStore(), sessionKeyFor(ctx), sourcePath)).toHaveLength(600);
+      expect(getServed(await loadHashStore(), sessionKeyFor(ctx), targetPath)).toHaveLength(3);
       expect(await readFile(sourcePath, "utf-8")).toBe(sourceBefore);
       expect(await readFile(targetPath, "utf-8")).toBe(targetBefore);
 

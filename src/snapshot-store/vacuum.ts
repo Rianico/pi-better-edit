@@ -63,7 +63,13 @@ interface VacuumSnapshotRow {
 
 interface VacuumStmts {
   listSnapshots: () => VacuumSnapshotRow[];
-  listPinned: (activeCutoff: number, graceCutoff: number) => { snapshot_id: number }[];
+  listPinned: (
+    activeCutoff: number,
+    graceCutoff: number,
+    denseCutoff: number,
+  ) => {
+    snapshot_id: number;
+  }[];
   deleteSnapshot: (snapshotId: number) => void;
   readCommittedBytes: () => number | undefined;
   snapshotPath: (snapshotId: number) => { path: string } | undefined;
@@ -91,7 +97,10 @@ function buildVacuumStmts(db: DatabaseSync): VacuumStmts {
       "AND served_leases.served_snapshot_hash = fs.snapshot_hash " +
       `AND ((${RESOLVABLE_LEASE_SQL}) OR served_leases.retired_at >= ?)) ` +
       "OR EXISTS (SELECT 1 FROM file_undo fu WHERE fu.path = fs.path " +
-      "AND fu.snapshot_hash = fs.snapshot_hash))",
+      "AND fu.snapshot_hash = fs.snapshot_hash) " +
+      "OR EXISTS (SELECT 1 FROM served_session_meta sm WHERE sm.mirror_mode = 'dense' " +
+      "AND sm.mirror_snapshot_id = fs.snapshot_id AND sm.mirror_snapshot_hash = fs.snapshot_hash " +
+      "AND sm.file_path = fs.path AND sm.updated_at >= ?))",
   );
   const deleteSnapshotStmt = db.prepare("DELETE FROM file_snapshots WHERE snapshot_id = ?");
   const snapshotPathStmt = db.prepare(
@@ -321,7 +330,7 @@ export function vacuumSnapshots(db: DatabaseSync, options: VacuumOptions = {}): 
 
   const pinned = new Set(
     stmts
-      .listPinned(now - SERVED_TTL_MS, now - VACUUM_RETIRED_PIN_MS)
+      .listPinned(now - SERVED_TTL_MS, now - VACUUM_RETIRED_PIN_MS, now - SERVED_TTL_MS)
       .map((row) => row.snapshot_id),
   );
   for (const id of protectIds) pinned.add(id);

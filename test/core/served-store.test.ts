@@ -312,7 +312,7 @@ describe("served mirror — served_session_meta exposure facts (ticket #307)", (
     });
   });
 
-  it("stores the mirror JSON in served_session_meta.hashes", async () => {
+  it("stores the mirror in compact spans form in served_session_meta.hashes (#455)", async () => {
     await withTempHome(async (home) => {
       const store = await loadHashStore();
       upsertServed(store, "sessionA", "/p.ts", [
@@ -322,11 +322,17 @@ describe("served mirror — served_session_meta exposure facts (ticket #307)", (
 
       const db = new DatabaseSync(sqlitePath(home), { defensive: false } as any);
       const row = db
-        .prepare("SELECT hashes FROM served_session_meta WHERE session_id = ? AND file_path = ?")
-        .get("sessionA", "/p.ts") as { hashes: string | null } | undefined;
+        .prepare(
+          "SELECT hashes, mirror_mode FROM served_session_meta WHERE session_id = ? AND file_path = ?",
+        )
+        .get("sessionA", "/p.ts") as
+        | { hashes: string | null; mirror_mode: string | null }
+        | undefined;
       db.close();
 
-      expect(row?.hashes).toBe(JSON.stringify(["abcc", null, "deff"]));
+      expect(row?.mirror_mode).toBe("spans");
+      expect(JSON.parse(row!.hashes!)).toEqual({ len: 3, at: { "0": "abcc", "2": "deff" } });
+      expect(getServed(store, "sessionA", "/p.ts")).toEqual(["abcc", null, "deff"]);
     });
   });
 
@@ -448,10 +454,17 @@ describe("served mirror — dense hash writes", () => {
       );
       const db = new DatabaseSync(sqlitePath(home), { defensive: false } as any);
       const row = db
-        .prepare("SELECT hashes FROM served_session_meta WHERE session_id = ? AND file_path = ?")
-        .get("dense-session", path) as { hashes: string | null } | undefined;
+        .prepare(
+          "SELECT hashes, mirror_mode FROM served_session_meta WHERE session_id = ? AND file_path = ?",
+        )
+        .get("dense-session", path) as
+        | { hashes: string | null; mirror_mode: string | null }
+        | undefined;
       db.close();
-      expect(row?.hashes).toBe(JSON.stringify([null, "DDDD", "CCCC"]));
+      // SAFETY: the fixture's dense hashes do not match the committed snapshot lineage, so the
+      // SAFETY: write cannot bind dense (#455) and falls back to lossless spans — same mirror.
+      expect(row?.mirror_mode).toBe("spans");
+      expect(JSON.parse(row!.hashes!)).toEqual({ len: 3, at: { "1": "DDDD", "2": "CCCC" } });
     });
   });
 });

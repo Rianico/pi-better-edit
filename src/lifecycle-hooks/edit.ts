@@ -55,6 +55,8 @@ async function handleEdit(
         sourceTool: event.toolName === "undo_last_edit" ? "undo_last_edit" : "edit",
       });
       await commitServe({
+        contentHash: entry.contentHash,
+        mirrorOnly: true,
         sessionKey: deps.sessionKeyFor(ctx),
         path: resolvedPath,
         servedRows: entry.servedRows,
@@ -91,7 +93,9 @@ async function handleEdit(
         sourceTool: event.toolName === "undo_last_edit" ? "undo_last_edit" : "edit",
       });
       await commitServe({
+        ...(details.contentHash !== undefined ? { contentHash: details.contentHash } : {}),
         sessionKey: deps.sessionKeyFor(ctx),
+        mirrorOnly: true,
         path: resolvedPath,
         servedRows,
         // Ref: https://github.com/Rianico/pi-better-edit/issues/395 — materialization granted the leases; mirror-only.
@@ -105,6 +109,41 @@ async function handleEdit(
           ...(details.resultLineCount !== undefined
             ? { resultLineCount: details.resultLineCount }
             : {}),
+          ...(details.firstChangedLine !== undefined
+            ? { firstChangedLine: details.firstChangedLine }
+            : {}),
+          ...(details.lastChangedLine !== undefined
+            ? { lastChangedLine: details.lastChangedLine }
+            : {}),
+        },
+        recorder: deps.recordDiffServes,
+      });
+    }
+  } else if (
+    event.toolName === "undo_last_edit" &&
+    details.resultLineCount !== undefined &&
+    details.resultLineCount > 0
+  ) {
+    // Ref: https://github.com/Rianico/pi-better-edit/issues/455 — undo already recorded its mirror/leasing dense-bound; only the seam notifications fire here.
+    const rawInput = event.input as Record<string, unknown> | undefined;
+    const rawPath = rawInput?.file ?? rawInput?.path;
+    if (typeof rawPath === "string") {
+      const resolvedPath = await deps.resolveTarget(deps.toCwd(rawPath, ctx.cwd));
+      notifyMutatedFile({
+        filePath: resolvedPath,
+        kind: "edit",
+        ranges: toChangedRanges(details.firstChangedLine, details.lastChangedLine),
+        sourceTool: "undo_last_edit",
+      });
+      await commitServe({
+        sessionKey: deps.sessionKeyFor(ctx),
+        path: resolvedPath,
+        servedRows: [],
+        spans: { kind: "page", lineCount: details.resultLineCount },
+        source: "diff",
+        record: {
+          kind: "diff",
+          resultLineCount: details.resultLineCount,
           ...(details.firstChangedLine !== undefined
             ? { firstChangedLine: details.firstChangedLine }
             : {}),
