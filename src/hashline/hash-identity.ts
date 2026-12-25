@@ -55,6 +55,8 @@ export interface HashOptions {
   snapshotViewOut?: { view?: import("../snapshot-lineage.js").LoadedSnapshotView };
   /** OUT-param: digests decoded from a cache-hit view, single pass (#453). */
   digestsOut?: { canonHashes?: Uint32Array; rawHashes?: Uint32Array };
+  /** OUT-param: aligned/cache-hit line identities in line order (`null` = unpaired/fresh), single pass (#453 round-1 M2). */
+  lineIdsOut?: { lineIds?: (number | null)[] };
 }
 
 /**
@@ -169,6 +171,11 @@ function fullUsedBits(): UsedBits {
 
 function newUsedBits(expectedUsed = 0): UsedBits {
   if (expectedUsed > BITSET_MIN_EXPECTED_USED) return fullUsedBits();
+  return newSparseUsedBits();
+}
+
+/** Sparse used-set regardless of expected size (#453 round-1 P1): the splice/edit path clones this per span, so it must never allocate the 1.85MB bitset for a large file; promotion past `SPARSE_USED_THRESHOLD` still falls back to the full bitset. */
+function newSparseUsedBits(): UsedBits {
   return { bits: new Uint32Array(0), count: RESERVED_HASH_SPELLINGS, sparse: new Set<number>() };
 }
 
@@ -210,6 +217,17 @@ export const CANON_VERSION = 4;
  * canon-only change keeps the raw anchors valid and fences only the evidence (`src/snapshot-store/epoch.ts`).
  */
 export const ANCHOR_GENERATION = 2;
+
+/** A precomputed snapshot hash is trusted only when it parses as exactly `<canon>:<generation>:<non-empty checksum>` naming the current epoch (#453 round-1 P3); malformed keys like `4:2:` or `4:2:a:b` fall back to a recomputed checksum. */
+function currentEpochSnapshotHash(hash: string | undefined): string | undefined {
+  if (hash === undefined) return undefined;
+  const parts = hash.split(":");
+  if (parts.length !== 3) return undefined;
+  const [canon, generation, checksum] = parts;
+  if (canon !== String(CANON_VERSION) || generation !== String(ANCHOR_GENERATION)) return undefined;
+  if (checksum === undefined || checksum.length === 0) return undefined;
+  return hash;
+}
 
 /**
  * An explicit code-point list, never a Unicode property escape: \p{White_Space} and \p{Cf}
@@ -446,6 +464,11 @@ export function newAnchorUsedBits(expectedUsed = 0): AnchorUsedBits {
   return state;
 }
 
+/** Sparse-first used-set for the LineTable splice path (#453 round-1 P1): never eager-dense for a large expected count. */
+export function newSparseAnchorUsedBits(): AnchorUsedBits {
+  return newSparseUsedBits();
+}
+
 export function cloneAnchorUsedBits(used: AnchorUsedBits): AnchorUsedBits {
   if (used.sparse !== undefined) {
     return { bits: new Uint32Array(0), count: used.count, sparse: new Set(used.sparse) };
@@ -469,24 +492,6 @@ export function allocateAnchorBit(
 }
 
 export class HashIdentity {
-  private idxToHash(idx: number): string {
-    return anchorSpelling(idx);
-  }
-
-  /**
-   * Direct materialization, no memo (#384): the char-code table makes one anchor ~12 ns, cheaper
-   * than the Map hit (~24 ns) it would avoid, and the memo was pure overhead on the exhaustion
-   * path (every allocation a miss, plus a clear per 200k entries). The former
-   * `HASH_CACHE_MAX_ENTRIES` bound is retired with it; `idxToHash` is pure, so output is unchanged.
-   */
-  private hashAt(idx: number): string {
-    return anchorSpelling(idx);
-  }
-
-  private getBit(used: UsedBits, idx: number): boolean {
-    return getUsedBit(used, idx);
-  }
-
   private setBit(used: UsedBits, idx: number): void {
     setUsedBit(used, idx);
   }
@@ -496,7 +501,15 @@ export class HashIdentity {
   }
 
   private assignHash(used: UsedBits, baseIdx: number, hint: { value: number }): string {
-    return anchorSpelling(allocateUsedIndex(used, baseIdx, hint));
+    if (!getUsedBit(used, baseIdx)) {
+      setUsedBit(used, baseIdx);
+      hint.value = baseIdx + HASH_PROBE_STRIDE;
+      return anchorSpelling(baseIdx);
+    }
+    const nextIdx = this.nextZeroBit(used, hint.value);
+    setUsedBit(used, nextIdx);
+    hint.value = nextIdx + HASH_PROBE_STRIDE;
+    return anchorSpelling(nextIdx);
   }
 
   contentOnlyHashes(content: string, blockedHashes?: ReadonlySet<string>): string[] {
@@ -897,11 +910,7 @@ export class HashIdentity {
     let cached: string[] | undefined;
     if (snapshotIO) {
       try {
-        const epochPrefix = `${CANON_VERSION}:${ANCHOR_GENERATION}:`;
-        const precomputed =
-          options?.snapshotHash !== undefined && options.snapshotHash.startsWith(epochPrefix)
-            ? options.snapshotHash
-            : undefined;
+        const precomputed = currentEpochSnapshotHash(options?.snapshotHash);
         if (options?.snapshotViewOut !== undefined && snapshotIO.getView !== undefined) {
           const view = await snapshotIO.getView(path, content, persist, precomputed);
           if (view !== undefined) {
@@ -970,10 +979,7 @@ export class HashIdentity {
     const persist = options?.persist ?? true;
     const snapshotIO = options?.snapshotIO;
     const epochPrefix = `${CANON_VERSION}:${ANCHOR_GENERATION}:`;
-    const precomputedHash =
-      options?.snapshotHash !== undefined && options.snapshotHash.startsWith(epochPrefix)
-        ? options.snapshotHash
-        : undefined;
+    const precomputedHash = currentEpochSnapshotHash(options?.snapshotHash);
     let checksumCache: string | undefined =
       precomputedHash !== undefined ? precomputedHash.slice(epochPrefix.length) : undefined;
     const checksumFor = (): string => {
@@ -1014,10 +1020,12 @@ export class HashIdentity {
     }
 
     let cached: string[] | undefined;
+    let hitView: import("../snapshot-lineage.js").LoadedSnapshotView | undefined;
     if (snapshotIO) {
       try {
         if (options?.snapshotViewOut !== undefined && snapshotIO.getView !== undefined) {
           const view = await snapshotIO.getView(path, content, persist, precomputedHash);
+          hitView = view;
           if (view !== undefined) {
             cached = view.anchors();
             options.snapshotViewOut.view = view;
@@ -1035,9 +1043,15 @@ export class HashIdentity {
       }
     }
     if (cached) {
+      if (hitView !== undefined && options?.lineIdsOut !== undefined) {
+        options.lineIdsOut.lineIds = Array.from(hitView.lineIds());
+      }
       if (persist && snapshotIO) {
         try {
-          await snapshotIO.upsert(path, checksumFor(), lineCount(), cached, content, upsertOptions);
+          await snapshotIO.upsert(path, checksumFor(), lineCount(), cached, content, {
+            ...upsertOptions,
+            ...(hitView !== undefined ? { snapshotView: hitView } : {}),
+          });
         } catch (error) {
           reportDiagnostic("hashline", "Failed to re-adopt hash snapshot:", error);
         }
@@ -1060,6 +1074,9 @@ export class HashIdentity {
     if (aligned !== undefined && options?.digestsOut !== undefined) {
       options.digestsOut.canonHashes = aligned.canonHashes;
       options.digestsOut.rawHashes = aligned.rawHashes;
+    }
+    if (aligned !== undefined && options?.lineIdsOut !== undefined) {
+      options.lineIdsOut.lineIds = aligned.lineIds;
     }
     const newHashes =
       aligned?.hashes ??

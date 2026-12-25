@@ -51,6 +51,8 @@ export interface LoadedEditFile {
   snapshotView?: LoadedSnapshotView;
   canonHashes?: Uint32Array;
   rawHashes?: Uint32Array;
+  /** Aligned/cache-hit line identities from the load's one hashesFor pass (#453 round-1 M2; present even when persist:false). */
+  lineIds?: (number | null)[];
 }
 
 export async function loadEditFile(source: EditFileSource): Promise<LoadedEditFile> {
@@ -68,6 +70,7 @@ export async function loadEditFile(source: EditFileSource): Promise<LoadedEditFi
     snapshotView,
     canonHashes,
     rawHashes,
+    lineIds,
   } = await readNormFile(source.path, source.cwd, {
     ...(source.signal !== undefined ? { signal: source.signal } : {}),
     ...(source.accessMode !== undefined ? { accessMode: source.accessMode } : {}),
@@ -112,6 +115,7 @@ export async function loadEditFile(source: EditFileSource): Promise<LoadedEditFi
     ...(snapshotView !== undefined ? { snapshotView } : {}),
     ...(canonHashes !== undefined ? { canonHashes } : {}),
     ...(rawHashes !== undefined ? { rawHashes } : {}),
+    ...(lineIds !== undefined ? { lineIds } : {}),
   };
 }
 
@@ -146,12 +150,19 @@ export async function loadForeignServedView(input: {
   sessionKey: string;
   store: HashStore;
 }): Promise<ForeignServedView> {
-  const { normalized, absolutePath, fileHashes, hadUtf8DecodeErrors, snapshotHash, snapshotView } =
-    await readNormFile(input.path, input.cwd, {
-      maxLines: SERVED_MAX_LINES,
-      store: input.store,
-      noPersist: true,
-    });
+  const {
+    normalized,
+    absolutePath,
+    fileHashes,
+    hadUtf8DecodeErrors,
+    snapshotHash,
+    snapshotView,
+    lineIds,
+  } = await readNormFile(input.path, input.cwd, {
+    maxLines: SERVED_MAX_LINES,
+    store: input.store,
+    noPersist: true,
+  });
   if (hadUtf8DecodeErrors) {
     throw new DomainError("E_LOSSY_TEXT", { path: absolutePath });
   }
@@ -163,6 +174,7 @@ export async function loadForeignServedView(input: {
     content: normalized,
     ...(snapshotHash !== undefined ? { snapshotHash } : {}),
     ...(snapshotView !== undefined ? { snapshotView } : {}),
+    ...(lineIds !== undefined ? { currentIds: lineIds } : {}),
   });
   return {
     absolutePath,
@@ -191,11 +203,14 @@ export function leaseSpanSource(input: {
   absolutePath: string;
   content: string;
   currentIds?: (number | null)[];
+  lineIds?: readonly (number | null)[];
   snapshotHash?: string;
   snapshotView?: LoadedSnapshotView;
 }): LeaseSpanSource {
-  const positions = input.currentIds
-    ? identityPositions(input.currentIds)
+  const currentIds =
+    input.currentIds ?? (input.lineIds !== undefined ? [...input.lineIds] : undefined);
+  const positions = currentIds
+    ? identityPositions(currentIds)
     : positionsByIdentity(
         input.store,
         input.absolutePath,

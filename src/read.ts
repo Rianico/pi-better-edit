@@ -44,7 +44,7 @@ import {
   snapshotIOFor,
   upsertSnapshotsFor,
 } from "./snapshot-store";
-import { lineHashes } from "./hashline/hash-identity.js";
+import { defaultHashIdentity } from "./hashline/hash-identity.js";
 import { reportDiagnostic, reportWarning } from "./diagnostics.js";
 import { endingName, resolveEffectiveEolFromCounts, terminatorKindsUsed } from "./eol-config.js";
 import { formatReadWarning } from "./domain-errors.js";
@@ -213,6 +213,8 @@ interface PreparedTarget {
   snapshotId?: string | undefined;
   /** Precomputed snapshot cache key for this page's content (#453), computed at most once. */
   snapshotHashCache?: string;
+  /** Whether `adoptStatSnapshotFor` committed this entry's stat adoption (#453 round-1 P2): only then may the stat hash key its descriptor/anchor recording. */
+  statAdoptionCommitted?: boolean;
   /** The finished selection-range clause this page's header carries, absent when it has none. */
   noteClause?: string;
   /**
@@ -222,10 +224,17 @@ interface PreparedTarget {
   readWarning?: string;
 }
 
-/** The one snapshot hash for a prepared page's content (#453): stat adoption already names it, else compute once and reuse for fileSnap, enrollment, and anchor-line recording. */
+/** The one snapshot hash for a prepared page's content (#453): the stat hash only after a committed stat adoption; a failed/unmatched adoption keys on the content hash so enrolled hashes never land under a stale stat snapshot key. */
 function preparedSnapshotHash(entry: PreparedTarget): string {
-  entry.snapshotHashCache ??=
-    entry.prepared.statAdoption?.snapshotHash ?? snapshotHashFor(entry.prepared.normalized);
+  if (entry.snapshotHashCache !== undefined) return entry.snapshotHashCache;
+  const adopted = entry.prepared.statAdoption;
+  if (adopted !== undefined && entry.statAdoptionCommitted === undefined) {
+    return adopted.snapshotHash;
+  }
+  entry.snapshotHashCache =
+    adopted !== undefined && entry.statAdoptionCommitted === true
+      ? adopted.snapshotHash
+      : snapshotHashFor(entry.prepared.normalized);
   return entry.snapshotHashCache;
 }
 
@@ -408,13 +417,13 @@ async function fullHashesFor(
   const prepared = entry.prepared;
   if (prepared.fileHashes.length === prepared.lineTotals.split) return prepared.fileHashes;
   const hashStore = store ?? (await loadHashStore());
-  return lineHashes(
-    prepared.normalized,
-    prepared.absolutePath,
-    undefined,
-    snapshotIOFor(hashStore),
-    false,
-  );
+  return defaultHashIdentity.hashesFor(prepared.normalized, {
+    path: prepared.absolutePath,
+    persist: false,
+    snapshotIO: snapshotIOFor(hashStore),
+    snapshotHash: preparedSnapshotHash(entry),
+    ...(prepared.lines !== undefined ? { lines: prepared.lines } : {}),
+  });
 }
 
 /** One page's prepare outcome: the builtin routes an image, everything else assembles an entry. */
@@ -439,6 +448,7 @@ interface ReadPageInput {
   readonly outlineRowByLine: ReadonlyMap<number, OutlineSymbol> | undefined;
   readonly store: HashStore | undefined;
   readonly signal: AbortSignal | undefined;
+  readonly precomputedSnapshotHash?: string;
 }
 
 async function prepareReadPage(input: ReadPageInput): Promise<ReadPageOutcome> {
@@ -481,6 +491,9 @@ async function prepareReadPage(input: ReadPageInput): Promise<ReadPageOutcome> {
     noPersist: true,
     render: plan.mode === "verbatim" ? "verbatim" : "served",
     ...(plan.derivedOutlineWindows ? { derivedWindows: true } : {}),
+    ...(input.precomputedSnapshotHash !== undefined
+      ? { precomputedSnapshotHash: input.precomputedSnapshotHash }
+      : {}),
   });
   if (prepared.kind === "image") return { kind: "image", absolutePath: prepared.absolutePath };
   if (prepared.kind !== "text") throw unsupportedFile(request, prepared);
@@ -495,6 +508,7 @@ async function prepareReadPage(input: ReadPageInput): Promise<ReadPageOutcome> {
         ? { noteClause: input.note.clauses[0] }
         : {}),
       prepared,
+      ...(prepared.snapshotHash !== undefined ? { snapshotHashCache: prepared.snapshotHash } : {}),
       ...(readWarning !== undefined ? { readWarning } : {}),
       ...(plan.windows.omittedAll
         ? {}
@@ -622,12 +636,15 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
             });
           }
           let resolver: AnchorResolver | undefined;
+          let preloadedSnapshotHash: string | undefined;
           if (store !== undefined && resolvedText !== undefined) {
+            preloadedSnapshotHash = snapshotHashFor(resolvedText.normalized);
             resolver = {
               sessionKey: sessionFromContext(sessionCtx, resolvedText.absolutePath).sessionKey,
               absolutePath: resolvedText.absolutePath,
               normalized: resolvedText.normalized,
               store,
+              snapshotHash: preloadedSnapshotHash,
             };
           }
           const plan = planRead({
@@ -696,6 +713,9 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
             outlineRowByLine: outlineRowsByLine(outlineSymbols),
             store,
             signal,
+            ...(preloadedSnapshotHash !== undefined
+              ? { precomputedSnapshotHash: preloadedSnapshotHash }
+              : {}),
           });
           if (page.kind === "image") {
             const imageResult = await readImageViaBuiltin(page.absolutePath);
@@ -798,6 +818,8 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
                 },
                 { retireLeases: true, leases: { sessionKey, rows: servedRowsOf(entry) } },
               );
+              entry.statAdoptionCommitted = committed;
+              if (!entry.statAdoptionCommitted) delete entry.snapshotHashCache;
               if (!committed) unmatched.push(entry);
             }
             if (unmatched.length > 0) {

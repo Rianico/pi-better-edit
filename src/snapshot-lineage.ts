@@ -412,8 +412,6 @@ export interface LoadedSnapshotView {
   entries(): DecodedSnapshotLineageLine[];
 }
 
-const loadedSnapshotViews = new WeakMap<object, BoundSnapshotLineage>();
-
 function makeLoadedSnapshotView(record: BoundSnapshotLineage): LoadedSnapshotView {
   const { bytes, lineCount, snapshotId, snapshotHash } = record;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -491,13 +489,12 @@ function makeLoadedSnapshotView(record: BoundSnapshotLineage): LoadedSnapshotVie
     entries: () => decodeAllLinesInBytes(bytes, lineCount),
   };
   Object.freeze(loaded);
-  loadedSnapshotViews.set(loaded, record);
   return loaded;
 }
 
 /**
- * Validates one persisted BLOB (exact length + anchor spellings) and wraps it without copying:
- * the caller must not retain or mutate `blob` afterwards (a fresh SQLite row array satisfies this).
+ * Validates one persisted BLOB (exact length + anchor spellings) and copies it into private
+ * backing bytes, so later caller mutation of `blob` cannot reach the view or its lazy caches.
  */
 export function loadedSnapshotViewFromBlob(
   blob: Uint8Array | ArrayBuffer | null | undefined,
@@ -510,12 +507,8 @@ export function loadedSnapshotViewFromBlob(
   if (typeof snapshotHash !== "string" || snapshotHash.length === 0) return null;
   const validated = validateSnapshotLineageBlob(blob, lineCount);
   if (validated === null) return null;
-  return makeLoadedSnapshotView({ bytes: validated, lineCount, snapshotId, snapshotHash });
-}
-
-/** The private internal bytes behind a view, for trusted in-repo splices that copy out of them and never mutate them. */
-export function snapshotViewInternalBytes(view: LoadedSnapshotView): Uint8Array | undefined {
-  return loadedSnapshotViews.get(view)?.bytes;
+  const internalBytes = validated.slice();
+  return makeLoadedSnapshotView({ bytes: internalBytes, lineCount, snapshotId, snapshotHash });
 }
 
 /** True only for a prepared bound lineage whose identity equals the given snapshot row. */

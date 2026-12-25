@@ -9,13 +9,13 @@ import type { LeaseSpanSource } from "../hashline/resolve.js";
 import { xxh32 } from "../hashline/hasher.js";
 import { LineTable, type LineSpliceSpan } from "../hashline/line-table.js";
 import { splitLines } from "../utils.js";
-import { lineIdsByLine, positionsByIdentity } from "../snapshot-store";
+import { lineIdsByLine } from "../snapshot-store";
 import {
   buildServedAnchorEvidence,
   type ServedAnchorEvidence,
 } from "../served-session/serve-render.js";
 import { activeLeasesByAnchor, createLeaseSpanSource } from "./lease-span-source.js";
-import { snapshotViewInternalBytes, type LoadedSnapshotView } from "../snapshot-lineage.js";
+import type { LoadedSnapshotView } from "../snapshot-lineage.js";
 
 export interface TurnFileStateInput {
   store: HashStore;
@@ -88,8 +88,6 @@ export class TurnFileState {
         : undefined;
     const canonSeed = input.canonHashes ?? viewDigests?.canonHashes;
     const rawSeed = input.rawHashes ?? viewDigests?.rawHashes;
-    const lineageSeed =
-      input.snapshotView !== undefined ? snapshotViewInternalBytes(input.snapshotView) : undefined;
     this.table = LineTable.fromLines({
       content: input.content,
       lines,
@@ -99,23 +97,13 @@ export class TurnFileState {
       ...(input.snapshotHash !== undefined ? { snapshotHash: input.snapshotHash } : {}),
       ...(canonSeed !== undefined ? { canonHashes: canonSeed } : {}),
       ...(rawSeed !== undefined ? { rawHashes: rawSeed } : {}),
-      ...(lineageSeed !== undefined ? { lineageBytes: lineageSeed } : {}),
     });
 
     const byAnchor = activeLeasesByAnchor(this.store, this.sessionKey, this.absolutePath);
     const leasedIds = new Set<number>();
     for (const lease of byAnchor.values()) leasedIds.add(lease.line_id);
-    if (input.usePositionsByIdentity === true) {
-      for (const [lineId, line] of positionsByIdentity(
-        this.store,
-        this.absolutePath,
-        input.content,
-        input.snapshotHash,
-        input.snapshotView,
-      )) {
-        if (leasedIds.has(lineId)) this.leasedPositions.set(lineId, line);
-      }
-    } else if (leasedIds.size > 0) {
+    void input.usePositionsByIdentity;
+    if (leasedIds.size > 0) {
       for (let index = 0; index < lineIds.length; index++) {
         const id = lineIds[index];
         if (typeof id === "number" && leasedIds.has(id)) {

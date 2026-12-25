@@ -102,6 +102,8 @@ export interface HashSnapshotUpsertOptions {
   /** Digests already decoded single-pass upstream (#453); forwarded to the descriptor verbatim. */
   canonHashes?: Uint32Array;
   rawHashes?: Uint32Array;
+  /** Validated cache-hit view (#453 round-1 M3): provenance for the metadata-only skip; forwarded to the descriptor. */
+  snapshotView?: import("../snapshot-lineage.js").LoadedSnapshotView;
 }
 /**
  * The three operations an identity needs from the snapshot store: look up the anchors this content
@@ -175,6 +177,7 @@ export function snapshotIOFor(store: HashStore): HashSnapshotIO {
           ...(options?.lines !== undefined ? { lines: options.lines } : {}),
           ...(options?.canonHashes !== undefined ? { canonHashes: options.canonHashes } : {}),
           ...(options?.rawHashes !== undefined ? { rawHashes: options.rawHashes } : {}),
+          ...(options?.snapshotView !== undefined ? { snapshotView: options.snapshotView } : {}),
           ...(lineIds !== undefined ? { lineIds } : {}),
         },
         options,

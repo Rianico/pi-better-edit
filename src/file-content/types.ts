@@ -33,4 +33,6 @@ export interface NormFile extends NormText {
   /** Single-pass digests decoded from `snapshotView`/alignment (#453). */
   canonHashes?: Uint32Array;
   rawHashes?: Uint32Array;
+  /** Aligned/cache-hit line identities in line order from the one hashesFor pass (#453 round-1 M2); `null` = unpaired/fresh. Present even when `persist:false`. */
+  lineIds?: (number | null)[];
 }

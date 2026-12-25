@@ -183,6 +183,7 @@ async function runMutations(
     snapshotView: loadedSnapshotView,
     canonHashes: loadedCanonHashes,
     rawHashes: loadedRawHashes,
+    lineIds: loadedLineIds,
   } = await loadEditFile({
     path,
     cwd,
@@ -215,6 +216,7 @@ async function runMutations(
     ...(loadedSnapshotView !== undefined ? { snapshotView: loadedSnapshotView } : {}),
     ...(loadedCanonHashes !== undefined ? { canonHashes: loadedCanonHashes } : {}),
     ...(loadedRawHashes !== undefined ? { rawHashes: loadedRawHashes } : {}),
+    ...(loadedLineIds !== undefined ? { lineIds: loadedLineIds } : {}),
   });
 
   const { parsed: rawParsed, failures: parseFailures } = await parseEdits(

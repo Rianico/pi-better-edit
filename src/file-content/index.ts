@@ -36,7 +36,8 @@ import {
   type RenderAnchors,
   type ShownRange,
 } from "./preview.js";
-import { findStatSnapshotFor } from "../snapshot-store";
+import { findStatSnapshotFor, isCurrentSnapshotEpoch, snapshotHashFor } from "../snapshot-store";
+import type { LoadedSnapshotView } from "../snapshot-lineage.js";
 import type { ServedRow } from "../served-session/serve-render.js";
 import type { TruncationResult } from "@earendil-works/pi-coding-agent";
 import type { LineEndingCounts } from "../edit-diff.js";
@@ -111,6 +112,13 @@ export interface PrepareResult {
    * paired.
    */
   lineIds?: (number | null)[];
+  /** The one snapshot hash computed for this page (#453 round-1 M2): threaded to the anchor walk and enrollment instead of recomputed per seam. */
+  snapshotHash?: string;
+  /** Cache-hit view decoded by the anchor walk (#453 round-1 M2); absent on alignment/fresh paths. */
+  snapshotView?: LoadedSnapshotView;
+  /** Single-pass digests from the view/alignment (#453 round-1 M2). */
+  canonHashes?: Uint32Array;
+  rawHashes?: Uint32Array;
   /**
    * The terminator counts over the WHOLE file's raw bytes, whatever window this page shows. Present
    * for text and absent for the directory, binary and image early returns, which decode no text.
@@ -146,6 +154,8 @@ export interface PrepareOptions {
   preloadedFile?: LFile;
   leadingHeader?: string;
   foldMarkers?: boolean;
+  /** Precomputed snapshot hash for `normalized` (#453 round-1 M2), already derived by an anchor-window plan; validated before use. */
+  precomputedSnapshotHash?: string;
 }
 
 export async function prepareFile(
@@ -270,15 +280,33 @@ export async function prepareFile(
   let retiredHashes: string[] | undefined;
   let alignedLineIds: (number | null)[] | undefined;
   let resolvedLines: string[] | undefined;
+  let pageSnapshotHash: string | undefined =
+    options?.precomputedSnapshotHash !== undefined &&
+    isCurrentSnapshotEpoch(options.precomputedSnapshotHash)
+      ? options.precomputedSnapshotHash
+      : undefined;
+  let pageSnapshotView: LoadedSnapshotView | undefined;
+  let pageCanonHashes: Uint32Array | undefined;
+  let pageRawHashes: Uint32Array | undefined;
+  if (statAdoption !== undefined) pageSnapshotHash = statAdoption.snapshotHash;
   if (preview === undefined) {
     let anchors: RenderAnchors = [];
     if (!verbatim) {
       resolvedLines = norm.lines;
+      pageSnapshotHash ??= snapshotHashFor(norm.normalized);
+      const viewOut: { view?: LoadedSnapshotView } = {};
+      const digestsOut: { canonHashes?: Uint32Array; rawHashes?: Uint32Array } = {};
       const plan = await anchorWalkFor(norm.normalized, norm.absolutePath, {
         ...(options?.store !== undefined ? { store: options.store } : {}),
         ...(options?.noPersist !== undefined ? { noPersist: options.noPersist } : {}),
         ...(resolvedLines !== undefined ? { lines: resolvedLines } : {}),
+        snapshotHash: pageSnapshotHash,
+        snapshotViewOut: viewOut,
+        digestsOut,
       });
+      pageSnapshotView = viewOut.view;
+      pageCanonHashes = digestsOut.canonHashes;
+      pageRawHashes = digestsOut.rawHashes;
       anchors = plan;
       retiredHashes = plan.retired;
       alignedLineIds = plan.lineIds;
@@ -322,6 +350,10 @@ export async function prepareFile(
     ...(statAdoption !== undefined ? { statAdoption } : {}),
     ...(retiredHashes !== undefined ? { retiredHashes } : {}),
     ...(alignedLineIds !== undefined ? { lineIds: alignedLineIds } : {}),
+    ...(pageSnapshotHash !== undefined ? { snapshotHash: pageSnapshotHash } : {}),
+    ...(pageSnapshotView !== undefined ? { snapshotView: pageSnapshotView } : {}),
+    ...(pageCanonHashes !== undefined ? { canonHashes: pageCanonHashes } : {}),
+    ...(pageRawHashes !== undefined ? { rawHashes: pageRawHashes } : {}),
 
     ...(resolvedLines !== undefined ? { lines: resolvedLines } : {}),
 

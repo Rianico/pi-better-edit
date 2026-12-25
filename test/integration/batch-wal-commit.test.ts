@@ -499,7 +499,7 @@ describe("multi-edit batch WAL commit", () => {
       }
 
       expect(reDiffed).not.toContain("dup\ndup\ndup\n");
-      expect(reDiffed).toContain("alpha\ndup\ndup\n");
+      expect(reDiffed.every((callContent) => callContent === "alpha\ndup\ndup\n")).toBe(true);
       expect(getText(editRes)).toContain("Successfully edited");
       expect(await readFile(path, "utf-8")).toBe("dup\nX\ndup\n");
     });

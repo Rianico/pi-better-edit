@@ -233,6 +233,7 @@ export async function readNormFile(
   const snapshotHash = snapshotHashFor(norm.normalized);
   const viewOut: { view?: import("../snapshot-lineage.js").LoadedSnapshotView } = {};
   const digestsOut: { canonHashes?: Uint32Array; rawHashes?: Uint32Array } = {};
+  const lineIdsOut: { lineIds?: (number | null)[] } = {};
   const fileHashes = await defaultHashIdentity.hashesFor(norm.normalized, {
     path: norm.absolutePath,
     persist: options?.noPersist !== true,
@@ -242,6 +243,7 @@ export async function readNormFile(
     snapshotHash,
     snapshotViewOut: viewOut,
     digestsOut,
+    lineIdsOut,
     ...(norm.lines !== undefined ? { lines: norm.lines } : {}),
   });
   return {
@@ -251,6 +253,7 @@ export async function readNormFile(
     ...(viewOut.view !== undefined ? { snapshotView: viewOut.view } : {}),
     ...(digestsOut.canonHashes !== undefined ? { canonHashes: digestsOut.canonHashes } : {}),
     ...(digestsOut.rawHashes !== undefined ? { rawHashes: digestsOut.rawHashes } : {}),
+    ...(lineIdsOut.lineIds !== undefined ? { lineIds: lineIdsOut.lineIds } : {}),
     ...(retired.size > 0 ? { retiredHashes: [...retired] } : {}),
   };
 }

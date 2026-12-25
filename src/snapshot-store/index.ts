@@ -125,6 +125,7 @@ interface SnapshotStmts {
   allPaths: () => { path: string }[];
   countSnapshots: (path: string) => number;
   countLeases: (path: string) => number;
+  countActiveLeases: (path: string) => number;
   deleteCounter: (path: string) => void;
   deleteSnapshot: (snapshotId: number) => void;
   deleteByPath: (path: string) => void;
@@ -184,6 +185,9 @@ function buildStmts(db: DatabaseSync): SnapshotStmts {
   const deleteByPathStmt = db.prepare("DELETE FROM file_snapshots WHERE path = ?");
   const countSnapshotsStmt = db.prepare("SELECT COUNT(*) AS n FROM file_snapshots WHERE path = ?");
   const countLeasesStmt = db.prepare("SELECT COUNT(*) AS n FROM served_leases WHERE file_path = ?");
+  const countActiveLeasesStmt = db.prepare(
+    "SELECT COUNT(*) AS n FROM served_leases WHERE file_path = ? AND retired_at IS NULL",
+  );
   const deleteCounterStmt = db.prepare("DELETE FROM line_id_counters WHERE path = ?");
   const allocateStmt = db.prepare(
     "INSERT INTO line_id_counters (path, next_id) VALUES (?, ? + 1) " +
@@ -280,6 +284,7 @@ function buildStmts(db: DatabaseSync): SnapshotStmts {
     deleteByPath: (path) => deleteByPathStmt.run(path),
     countSnapshots: (path) => (countSnapshotsStmt.get(path) as { n: number }).n,
     countLeases: (path) => (countLeasesStmt.get(path) as { n: number }).n,
+    countActiveLeases: (path) => (countActiveLeasesStmt.get(path) as { n: number }).n,
     deleteCounter: (path) => deleteCounterStmt.run(path),
     allocateLineIds: (path, count) => {
       const row = allocateStmt.get(path, count, count, count) as { start_id: number };
@@ -360,7 +365,11 @@ export function positionsByIdentity(
   snapshotView?: LoadedSnapshotView,
 ): Map<number, number> {
   const map = new Map<number, number>();
-  if (snapshotView !== undefined) {
+  if (
+    snapshotView !== undefined &&
+    snapshotView.lineCount === splitLines(content).length &&
+    (precomputedSnapshotHash === undefined || snapshotView.snapshotHash === precomputedSnapshotHash)
+  ) {
     const ids = snapshotView.lineIds();
     for (let index = 0; index < ids.length; index++) map.set(ids[index]!, index + 1);
     return map;
@@ -397,7 +406,11 @@ export function lineIdsByLine(
 ): (number | null)[] {
   const lines = precomputedLines ?? splitLines(content);
   const ids: (number | null)[] = Array.from<number | null>({ length: lines.length }).fill(null);
-  if (snapshotView !== undefined && snapshotView.lineCount === lines.length) {
+  if (
+    snapshotView !== undefined &&
+    snapshotView.lineCount === lines.length &&
+    (precomputedSnapshotHash === undefined || snapshotView.snapshotHash === precomputedSnapshotHash)
+  ) {
     const viewIds = snapshotView.lineIds();
     for (let index = 0; index < viewIds.length; index++) ids[index] = viewIds[index]!;
     return ids;
@@ -900,6 +913,24 @@ function pairAgainstLatest(
   return inheritedFromLatest(store, path, curr);
 }
 
+/** True when supplied canon/raw digests reproduce `lines` exactly (#453 round-1 P3): a mismatched cache is refilled from the lines instead of trusted. */
+function digestsMatchLines(
+  lines: readonly string[],
+  canonHashes: Uint32Array,
+  rawHashes: Uint32Array,
+): boolean {
+  if (canonHashes.length !== lines.length || rawHashes.length !== lines.length) return false;
+  const expectedCanon = new Uint32Array(lines.length);
+  const expectedRaw = new Uint32Array(lines.length);
+  fillLineDigests(lines, expectedCanon, expectedRaw);
+  for (let index = 0; index < lines.length; index++) {
+    if (canonHashes[index] !== expectedCanon[index] || rawHashes[index] !== expectedRaw[index]) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Fresh materializations index hashes by line number, encode a lineage BLOB whose width is
  * `lineCount`, and derive canon/raw digests per line. Any disagreement between those three
@@ -1044,9 +1075,25 @@ function materializeSnapshotInTxn(
     leases === undefined &&
     servedMirror === undefined &&
     statKey === undefined &&
-    (!retireLeases || stmts.countLeases(path) === 0)
+    retireLeases &&
+    stmts.countActiveLeases(path) === 0
   ) {
-    return { snapshotId: meta.snapshot_id, inserted: false };
+    const view = descriptor.snapshotView;
+    if (
+      view !== undefined &&
+      view.snapshotHash === snapshotHash &&
+      view.lineCount === lineCount &&
+      view.anchors().length === hashes.length &&
+      view.anchors().every((anchor, index) => anchor === hashes[index])
+    ) {
+      assertMaterializeAlignment(
+        path,
+        lineCount,
+        hashes.length,
+        lineTable?.lines.length ?? descriptor.lines?.length ?? planLines?.length ?? hashes.length,
+      );
+      return { snapshotId: meta.snapshot_id, inserted: false };
+    }
   }
   const existing = stmts.findSnapshot(path, snapshotHash);
   if (existing) {
@@ -1083,51 +1130,59 @@ function materializeSnapshotInTxn(
     descriptor.rawHashes !== undefined &&
     descriptor.canonHashes.length === hashes.length &&
     descriptor.rawHashes.length === hashes.length &&
-    (lines === undefined || lines.length === hashes.length)
+    (lines === undefined || lines.length === hashes.length) &&
+    (lines === undefined || digestsMatchLines(lines, descriptor.canonHashes, descriptor.rawHashes))
   ) {
     assertMaterializeAlignment(path, lineCount, hashes.length, lines?.length ?? hashes.length);
     canonHashes = descriptor.canonHashes;
     rawHashes = descriptor.rawHashes;
-  } else if (
-    descriptor.snapshotView !== undefined &&
-    descriptor.snapshotView.lineCount === hashes.length &&
-    descriptor.snapshotView.digests().rawHashes !== undefined
-  ) {
-    assertMaterializeAlignment(path, lineCount, hashes.length, lines?.length ?? hashes.length);
-    const viewDigests = descriptor.snapshotView.digests();
-    canonHashes = viewDigests.canonHashes;
-    rawHashes = viewDigests.rawHashes!;
-  } else if (lines !== undefined) {
-    assertMaterializeAlignment(path, lineCount, hashes.length, lines.length);
-    canonHashes = new Uint32Array(hashes.length);
-    rawHashes = new Uint32Array(hashes.length);
-    fillLineDigests(lines, canonHashes, rawHashes);
-  } else if (content === "" && hashes.length === 0) {
-    assertMaterializeAlignment(path, lineCount, hashes.length, 0);
-    canonHashes = new Uint32Array(0);
-    rawHashes = new Uint32Array(0);
-    walkedRows = [];
   } else {
-    const expected = hashes.length;
-    const canon = new Uint32Array(expected);
-    const raw = new Uint32Array(expected);
-    const pairing: LineageLine[] | undefined = lineIds === undefined ? [] : undefined;
-    let count = 0;
-    walkLines(content, [], (line, index) => {
-      const { canonHash, rawHash } = lineDigestsU32(line);
-      if (index < expected) {
-        canon[index] = canonHash;
-        raw[index] = rawHash;
-      }
-      if (pairing !== undefined) {
-        pairing.push({ lineNumber: index + 1, canonHash, rawHash });
-      }
-      count++;
-    });
-    assertMaterializeAlignment(path, lineCount, expected, count);
-    canonHashes = canon;
-    rawHashes = raw;
-    walkedRows = pairing;
+    const view = descriptor.snapshotView;
+    const viewDigests = view?.digests();
+    if (
+      view !== undefined &&
+      viewDigests !== undefined &&
+      view.snapshotHash === snapshotHash &&
+      view.lineCount === hashes.length &&
+      viewDigests.rawHashes !== undefined &&
+      (lines === undefined ||
+        digestsMatchLines(lines, viewDigests.canonHashes, viewDigests.rawHashes))
+    ) {
+      assertMaterializeAlignment(path, lineCount, hashes.length, lines?.length ?? hashes.length);
+      canonHashes = viewDigests.canonHashes;
+      rawHashes = viewDigests.rawHashes;
+    } else if (lines !== undefined) {
+      assertMaterializeAlignment(path, lineCount, hashes.length, lines.length);
+      canonHashes = new Uint32Array(hashes.length);
+      rawHashes = new Uint32Array(hashes.length);
+      fillLineDigests(lines, canonHashes, rawHashes);
+    } else if (content === "" && hashes.length === 0) {
+      assertMaterializeAlignment(path, lineCount, hashes.length, 0);
+      canonHashes = new Uint32Array(0);
+      rawHashes = new Uint32Array(0);
+      walkedRows = [];
+    } else {
+      const expected = hashes.length;
+      const canon = new Uint32Array(expected);
+      const raw = new Uint32Array(expected);
+      const pairing: LineageLine[] | undefined = lineIds === undefined ? [] : undefined;
+      let count = 0;
+      walkLines(content, [], (line, index) => {
+        const { canonHash, rawHash } = lineDigestsU32(line);
+        if (index < expected) {
+          canon[index] = canonHash;
+          raw[index] = rawHash;
+        }
+        if (pairing !== undefined) {
+          pairing.push({ lineNumber: index + 1, canonHash, rawHash });
+        }
+        count++;
+      });
+      assertMaterializeAlignment(path, lineCount, expected, count);
+      canonHashes = canon;
+      rawHashes = raw;
+      walkedRows = pairing;
+    }
   }
   let inherited: Map<number, number> | undefined;
   if (lineIds === undefined) {
