@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Performance Improvements
+
+* **store:** cache guarded SQLite handle and statement wrappers with shared lazy `OwnOverrideBinding` slots, skip busy-budget allocations on the contention-free `withBusyRetry` happy path, share `build-dist` `EXTERNALS` with `bench-large-edit`, and harden the `build-dist` entry guard against aliased/unresolvable invocations. (#457)
+
 ## [2.25.0] - 2026-12-25
 
 ### Features
