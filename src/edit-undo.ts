@@ -44,6 +44,17 @@ async function restoreHashes(content: string, path: string): Promise<string[]> {
   return lineHashes(content, path, undefined, snapshotIOFor(await loadHashStore()));
 }
 
+async function currentHashesFor(content: string, path: string): Promise<string[]> {
+  try {
+    return (
+      (await anchorsForSnapshotHash(path, snapshotHashFor(content))) ??
+      (await restoreHashes(content, path))
+    );
+  } catch {
+    return restoreHashes(content, path);
+  }
+}
+
 /**
  * SAFETY: anchors the edit added that the restore displaced (#455): current anchors absent from
  * the restored set, first-occurrence order, duplicates collapsed — the exact set the former
@@ -356,7 +367,7 @@ async function undoCorrelatedTransaction(
             ? member.hashes
             : await restoreHashes(member.content, member.absolutePath);
         }
-        const currentHashes = await restoreHashes(currentNormalized, member.absolutePath);
+        const currentHashes = await currentHashesFor(currentNormalized, member.absolutePath);
         const remainingUndoCounts = new Map<string, number>();
         const restoredLines = visLines(member.content);
         const currentLines = visLines(currentNormalized);
@@ -699,7 +710,7 @@ export function regEditUndo(pi: ExtensionAPI): void {
                 ? undo.hashes
                 : await restoreHashes(undo.content, mutationTargetPath);
             }
-            const currentHashes = await restoreHashes(currentNormalized, mutationTargetPath);
+            const currentHashes = await currentHashesFor(currentNormalized, mutationTargetPath);
             const remainingUndoCounts = new Map<string, number>();
             const restoredLines = visLines(undo.content);
             const currentLines = visLines(currentNormalized);

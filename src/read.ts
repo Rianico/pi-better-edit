@@ -917,11 +917,13 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
           for (const entry of servedEntries) {
             const session = sessionFromContext(sessionCtx, entry.prepared.absolutePath);
             const isFullRead = entry.plan.windows === undefined && entry.truncation === undefined;
+            const contentHash = isFullRead ? await preparedSnapshotHash(entry) : undefined;
             await session.recordEpoch({
               rows: servedRowsOf(entry),
               lineCount: entry.prepared.lineTotals.visible,
               // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md
               ...(isFullRead ? { fullReadHashes: entry.prepared.fileHashes } : {}),
+              ...(contentHash !== undefined ? { contentHash } : {}),
               ...(isFullRead && entry.snapshotId !== undefined
                 ? { snapshotId: entry.snapshotId }
                 : {}),
@@ -930,7 +932,7 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
                 ? { blockedHashes: entry.prepared.retiredHashes }
                 : {}),
             });
-            const snapshot = await preparedSnapshotHash(entry);
+            const snapshot = contentHash ?? (await preparedSnapshotHash(entry));
             const servedRows = servedRowsOf(entry);
             const slices =
               entry.prepared.windowDecodedOnly === true &&

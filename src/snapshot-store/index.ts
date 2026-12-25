@@ -1120,6 +1120,7 @@ function recordMaterializedMirror(
   mirror: HashSnapshotUpsertOptions["servedMirror"],
   path: string,
   snapshotHash?: string,
+  provenBinding?: { snapshotId: number; snapshotHash: string; lineCount: number },
 ): void {
   if (!mirror) return;
   const write =
@@ -1132,6 +1133,7 @@ function recordMaterializedMirror(
   recordServedMirrorInTransaction(db, mirror.sessionKey, path, write, {
     ...(mirror.shape !== undefined ? { shape: mirror.shape } : {}),
     ...(mirror.retireAnchors !== undefined ? { retireAnchors: mirror.retireAnchors } : {}),
+    ...(provenBinding !== undefined ? { provenBinding } : {}),
   });
 }
 
@@ -1295,8 +1297,11 @@ function materializeSnapshotInTxn(
         retireAbsentLeases(store.db, path, existing.snapshot_id, Date.now(), existingLineage);
       }
       grantMaterializedLeases(store.db, leases, path, snapshotHash, existingLineage);
-      recordMaterializedMirror(store.db, servedMirror, path, snapshotHash);
-      // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md
+      recordMaterializedMirror(store.db, servedMirror, path, snapshotHash, {
+        snapshotId: existing.snapshot_id,
+        snapshotHash,
+        lineCount: existing.line_count,
+      });
       if (statKey !== undefined) stmts.setSnapshotStatKey(existing.snapshot_id, statKey);
       return { snapshotId: existing.snapshot_id, inserted: false };
     }
@@ -1456,7 +1461,11 @@ function materializeSnapshotInTxn(
     retireAbsentLeases(store.db, path, committedId, Date.now(), insertedLineage);
   }
   grantMaterializedLeases(store.db, leases, path, snapshotHash, insertedLineage);
-  recordMaterializedMirror(store.db, servedMirror, path, snapshotHash);
+  recordMaterializedMirror(store.db, servedMirror, path, snapshotHash, {
+    snapshotId: committedId,
+    snapshotHash,
+    lineCount,
+  });
   return { snapshotId: committedId, inserted: true };
 }
 /**

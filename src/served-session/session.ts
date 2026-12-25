@@ -32,6 +32,9 @@ import {
   validatedSnapshotLineageMatches,
   snapshotLineageAnchorsMatch,
   type ValidatedSnapshotLineage,
+  snapshotLineageDedupedMirrorEquals,
+  snapshotLineageDisplacedAnchors,
+  visitValidatedSnapshotLineage,
 } from "../snapshot-lineage.js";
 import {
   decodeMirrorPayload,
@@ -86,6 +89,15 @@ interface ServedStmts {
   snapshotByHash: (path: string, snapshotHash: string) => LeaseSnapshot | undefined;
   lineageAnchorsOf: (snapshotId: number) => LeaseLineageRow[];
   snapshotAnchorsMatch: (snapshotId: number, anchors: readonly string[]) => boolean;
+  snapshotDedupedMirrorMatch: (snapshotId: number, values: readonly (string | null)[]) => boolean;
+  snapshotDisplacedAnchors: (snapshotId: number, keep: ReadonlySet<string>) => string[];
+  /** Anchor strings of a snapshot's validated lineage, or `undefined` when missing/invalid. */
+  snapshotAnchorStrings: (snapshotId: number) => string[] | undefined;
+  /** Streams a snapshot lineage's records; `canonHash` rides as a number (stringify only on grant). */
+  streamLineageAnchors: (
+    snapshotId: number,
+    visit: (anchor: string, lineId: number, canonHash: number) => void,
+  ) => void;
   /**
    * The lineage rows for exactly these line numbers (docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md): decodes only the
    * requested line numbers from the snapshot's single packed lineage BLOB (the BLOB is selected whole;
@@ -258,6 +270,10 @@ function invalidateServedMirrorCache(db: DatabaseSync): void {
   servedMirrorCaches.get(db)?.clear();
 }
 
+function forgetServedMirrorCacheKey(db: DatabaseSync, sessionKey: string, path: string): void {
+  servedMirrorCaches.get(db)?.delete(servedMirrorCacheKey(sessionKey, path));
+}
+
 function buildStmts(db: DatabaseSync): ServedStmts {
   const metaGetHashesStmt = db.prepare(
     "SELECT hashes, mirror_mode, mirror_snapshot_id, mirror_snapshot_hash FROM served_session_meta WHERE session_id = ? AND file_path = ?",
@@ -403,7 +419,7 @@ function buildStmts(db: DatabaseSync): ServedStmts {
   const metaWipeStmt = db.prepare("DELETE FROM served_session_meta WHERE session_id = ?");
   const existingLeaseIdentitiesStmt = db.prepare(
     "SELECT anchor, line_id, canon_hash, served_snapshot_hash, served_line_number, retired_at, updated_at " +
-      "FROM served_leases WHERE session_id = ? AND file_path = ? LIMIT ?",
+      "FROM served_leases WHERE session_id = ? AND file_path = ? AND retired_at IS NULL LIMIT ?",
   );
   existingLeaseIdentitiesStmt.setReturnArrays(true);
   const refreshLeaseTimestampsStmt = db.prepare(
@@ -477,7 +493,7 @@ function buildStmts(db: DatabaseSync): ServedStmts {
           );
         });
       } finally {
-        invalidateServedMirrorCache(db);
+        forgetServedMirrorCacheKey(db, sessionKey, path);
       }
     },
     // SAFETY: `node:sqlite` returns untyped rows; the SELECT above lists exactly `blocked_hashes`.
@@ -520,6 +536,30 @@ function buildStmts(db: DatabaseSync): ServedStmts {
     snapshotAnchorsMatch: (snapshotId, anchors) => {
       const row = lineageRowOf(snapshotId);
       return row !== undefined && snapshotLineageAnchorsMatch(row.lineage, anchors);
+    },
+    snapshotDedupedMirrorMatch: (snapshotId, values) => {
+      const row = lineageRowOf(snapshotId);
+      return row !== undefined && snapshotLineageDedupedMirrorEquals(row.lineage, values);
+    },
+    snapshotDisplacedAnchors: (snapshotId, keep) => {
+      const row = lineageRowOf(snapshotId);
+      return row === undefined ? [] : snapshotLineageDisplacedAnchors(row.lineage, keep);
+    },
+    snapshotAnchorStrings: (snapshotId) => {
+      const lineage = validatedLineageOf(snapshotId);
+      if (lineage === null) return undefined;
+      const anchors: string[] = [];
+      visitValidatedSnapshotLineage(lineage, (_index, _lineId, _canonHash, anchor) => {
+        anchors.push(anchor);
+      });
+      return anchors;
+    },
+    streamLineageAnchors: (snapshotId, visit) => {
+      const lineage = validatedLineageOf(snapshotId);
+      if (lineage === null) return;
+      visitValidatedSnapshotLineage(lineage, (_index, lineId, canonHash, anchor) => {
+        visit(anchor, lineId, canonHash);
+      });
     },
     leaseUpsertMany: (sessionKey, path, snapshotHash, updatedAt, grants) => {
       if (grants.length === 0) return false;
@@ -632,7 +672,7 @@ function buildStmts(db: DatabaseSync): ServedStmts {
           metaDeleteStmt.run(sessionKey, path);
         });
       } finally {
-        invalidateServedMirrorCache(db);
+        forgetServedMirrorCacheKey(db, sessionKey, path);
       }
     },
     metaDeletePath: (path) => {
@@ -935,6 +975,8 @@ interface MirrorRowView {
   readonly mode: string | null;
   readonly snapshotId: number | null;
   readonly snapshotHash: string | null;
+  /** Authoritative row length; for a non-materialized dense meta read `values` stays empty. */
+  readonly lineCount: number;
 }
 
 const EMPTY_MIRROR_VIEW: MirrorRowView = {
@@ -942,6 +984,7 @@ const EMPTY_MIRROR_VIEW: MirrorRowView = {
   mode: null,
   snapshotId: null,
   snapshotHash: null,
+  lineCount: 0,
 };
 
 /**
@@ -951,7 +994,12 @@ const EMPTY_MIRROR_VIEW: MirrorRowView = {
  * Payload rows (legacy array or spans) decode by sniffed form. Callers that hand an array outside
  * the module use `getServedInner`, which returns a fresh copy.
  */
-function readMirrorRow(store: HashStore, sessionKey: string, path: string): MirrorRowView {
+function readMirrorRow(
+  store: HashStore,
+  sessionKey: string,
+  path: string,
+  options?: { materializeDense?: boolean },
+): MirrorRowView {
   const stmts = servedStmts(store.db);
   const row = stmts.metaGetHashes(sessionKey, path);
   if (!row) return EMPTY_MIRROR_VIEW;
@@ -974,27 +1022,64 @@ function readMirrorRow(store: HashStore, sessionKey: string, path: string): Mirr
     const raw = `dense:${snapshotId}:${snapshotHash}`;
     const cached = cachedServedMirror(store.db, sessionKey, path, raw);
     if (cached !== undefined) {
-      return { values: cached, mode: "dense", snapshotId, snapshotHash };
+      return {
+        values: cached,
+        mode: "dense",
+        snapshotId,
+        snapshotHash,
+        lineCount: bound.line_count,
+      };
     }
-    const anchors = stmts.lineageAnchorsOf(snapshotId).map((entry) => entry.anchor);
-    if (anchors.length !== bound.line_count) {
+    if (options?.materializeDense === false) {
+      return {
+        values: EMPTY_SERVED_MIRROR,
+        mode: "dense",
+        snapshotId,
+        snapshotHash,
+        lineCount: bound.line_count,
+      };
+    }
+    let anchors: string[] | undefined;
+    try {
+      anchors = stmts.snapshotAnchorStrings(snapshotId);
+    } catch {
+      anchors = undefined;
+    }
+    if (anchors === undefined || anchors.length !== bound.line_count) {
       dropServedState(store, sessionKey, path);
       return EMPTY_MIRROR_VIEW;
     }
     const values = Object.freeze(dedupServedAnchors(anchors));
     rememberServedMirror(store.db, sessionKey, path, raw, values);
-    return { values, mode: "dense", snapshotId, snapshotHash };
+    return { values, mode: "dense", snapshotId, snapshotHash, lineCount: bound.line_count };
   }
   if (row.hashes === null) return EMPTY_MIRROR_VIEW;
   const cached = cachedServedMirror(store.db, sessionKey, path, row.hashes);
   if (cached !== undefined) {
-    return { values: cached, mode: row.mirror_mode, snapshotId: null, snapshotHash: null };
+    return {
+      values: cached,
+      mode: row.mirror_mode,
+      snapshotId: null,
+      snapshotHash: null,
+      lineCount: cached.length,
+    };
   }
-  const parsed = decodeMirrorPayload(row.hashes);
+  let parsed: (string | null)[] | undefined;
+  try {
+    parsed = decodeMirrorPayload(row.hashes);
+  } catch {
+    parsed = undefined;
+  }
   if (parsed !== undefined) {
     const values = Object.freeze(parsed);
     rememberServedMirror(store.db, sessionKey, path, row.hashes, values);
-    return { values, mode: row.mirror_mode, snapshotId: null, snapshotHash: null };
+    return {
+      values,
+      mode: row.mirror_mode,
+      snapshotId: null,
+      snapshotHash: null,
+      lineCount: values.length,
+    };
   }
   dropServedState(store, sessionKey, path);
   return EMPTY_MIRROR_VIEW;
@@ -1018,15 +1103,17 @@ function upsertMirrorSpans(
   path: string,
   values: readonly (string | null)[],
 ): void {
+  const payload = encodeSpansPayload(values);
   servedStmts(store.db).metaUpsertMirror(
     sessionKey,
     path,
     "spans",
     null,
     null,
-    encodeSpansPayload(values),
+    payload,
     Date.now(),
   );
+  rememberServedMirror(store.db, sessionKey, path, payload, Object.freeze([...values]));
 }
 
 function upsertMirrorDense(
@@ -1035,6 +1122,7 @@ function upsertMirrorDense(
   path: string,
   snapshotId: number,
   snapshotHash: string,
+  mirrorValues?: readonly (string | null)[],
 ): void {
   servedStmts(store.db).metaUpsertMirror(
     sessionKey,
@@ -1045,6 +1133,15 @@ function upsertMirrorDense(
     null,
     Date.now(),
   );
+  if (mirrorValues !== undefined) {
+    rememberServedMirror(
+      store.db,
+      sessionKey,
+      path,
+      `dense:${snapshotId}:${snapshotHash}`,
+      Object.freeze([...mirrorValues]),
+    );
+  }
 }
 
 /**
@@ -1064,13 +1161,16 @@ function upsertMirrorValues(
     const stmts = servedStmts(store.db);
     const snapshot = stmts.snapshotByHash(path, contentHash);
     if (snapshot && snapshot.line_count === values.length) {
-      const anchors = stmts.lineageAnchorsOf(snapshot.snapshot_id).map((entry) => entry.anchor);
-      if (anchors.length === values.length) {
-        const deduped = dedupServedAnchors(anchors);
-        if (deduped.every((value, index) => value === values[index])) {
-          upsertMirrorDense(store, sessionKey, path, snapshot.snapshot_id, snapshot.snapshot_hash);
-          return;
-        }
+      if (stmts.snapshotDedupedMirrorMatch(snapshot.snapshot_id, values)) {
+        upsertMirrorDense(
+          store,
+          sessionKey,
+          path,
+          snapshot.snapshot_id,
+          snapshot.snapshot_hash,
+          values,
+        );
+        return;
       }
     }
   }
@@ -1097,8 +1197,17 @@ interface TruncatedServeShape {
 }
 
 type ServedMirrorWrite =
-  | { rows: ReadonlyArray<{ position: number; hash: string | null }>; denseHashes?: never }
-  | { denseHashes: readonly string[]; rows?: never; snapshotHash?: string };
+  | {
+      rows: ReadonlyArray<{ position: number; hash: string | null }>;
+      denseHashes?: never;
+      contentHash?: string;
+    }
+  | {
+      denseHashes: readonly string[];
+      rows?: never;
+      snapshotHash?: string;
+      provenSnapshotId?: number;
+    };
 
 /** Clamp (`lineCount`) and clear (`clearFrom`) a served mirror, leaving the caller's copy intact. */
 function shapeMirror(
@@ -1148,46 +1257,82 @@ function writeServeMirrorInner(
   path: string,
   write: ServedMirrorWrite,
   shape?: TruncatedServeShape,
+  provenBinding?: { snapshotId: number; snapshotHash: string; lineCount: number },
 ): void {
-  const beforeRow = readMirrorRow(store, sessionKey, path);
-  const before = beforeRow.values;
+  const meta = readMirrorRow(store, sessionKey, path, { materializeDense: false });
+  const materializedBefore = (): readonly (string | null)[] =>
+    meta.mode === "dense" && meta.values.length !== meta.lineCount
+      ? readMirrorRow(store, sessionKey, path).values
+      : meta.values;
   if (write.rows !== undefined) {
+    if (
+      write.contentHash !== undefined &&
+      meta.mode === "dense" &&
+      meta.snapshotHash === write.contentHash &&
+      meta.snapshotId !== null &&
+      write.rows.length === meta.lineCount &&
+      (shape === undefined || shape.lineCount >= meta.lineCount) &&
+      write.rows.every((row, index) => row.position === index && row.hash !== null)
+    ) {
+      const candidate = dedupServedAnchors(write.rows.map((row) => row.hash!));
+      if (
+        candidate[candidate.length - 1] !== null &&
+        servedStmts(store.db).snapshotDedupedMirrorMatch(meta.snapshotId, candidate)
+      ) {
+        return;
+      }
+    }
+    const before = materializedBefore();
     const updated = patchServed(shape ? shapeMirror(before, shape) : [...before], write.rows);
     const isNoOp = before.length === updated.length && before.every((v, i) => v === updated[i]);
     if (!isNoOp) {
       upsertMirrorSpans(store, sessionKey, path, updated);
-    } else if (!shape) {
-      return;
+      const disp = displacedHashes(before, updated);
+      if (disp.size > 0) addRetiredAnchors(store, sessionKey, path, disp);
     }
-    const disp = displacedHashes(before, updated);
-    if (disp.size > 0) addRetiredAnchors(store, sessionKey, path, disp);
     return;
   }
   const hashes = write.denseHashes;
-  const binding = denseMirrorBinding(store, path, hashes, write.snapshotHash, shape, before.length);
+  const proven =
+    provenBinding !== undefined &&
+    write.snapshotHash === provenBinding.snapshotHash &&
+    provenBinding.lineCount === hashes.length &&
+    !(shape !== undefined ? shape.lineCount !== hashes.length : meta.lineCount > hashes.length)
+      ? provenBinding
+      : undefined;
+  const binding =
+    proven ?? denseMirrorBinding(store, path, hashes, write.snapshotHash, shape, meta.lineCount);
   if (binding !== null) {
     const alreadyBound =
-      beforeRow.mode === "dense" &&
-      beforeRow.snapshotId === binding.snapshotId &&
-      beforeRow.snapshotHash === binding.snapshotHash;
-    if (!alreadyBound) {
-      upsertMirrorDense(store, sessionKey, path, binding.snapshotId, binding.snapshotHash);
-    } else if (!shape) {
-      return;
+      meta.mode === "dense" &&
+      meta.snapshotId === binding.snapshotId &&
+      meta.snapshotHash === binding.snapshotHash;
+    if (alreadyBound) return;
+    upsertMirrorDense(
+      store,
+      sessionKey,
+      path,
+      binding.snapshotId,
+      binding.snapshotHash,
+      dedupServedAnchors(hashes),
+    );
+    if (meta.mode === "dense" && meta.snapshotId !== null) {
+      const disp = servedStmts(store.db).snapshotDisplacedAnchors(meta.snapshotId, new Set(hashes));
+      if (disp.length > 0) addRetiredAnchors(store, sessionKey, path, disp);
+    } else {
+      const disp = displacedHashes(materializedBefore(), hashes);
+      if (disp.size > 0) addRetiredAnchors(store, sessionKey, path, disp);
     }
-    const disp = displacedHashes(before, hashes);
-    if (disp.size > 0) addRetiredAnchors(store, sessionKey, path, disp);
     return;
   }
+  const before = materializedBefore();
   const updated = patchServedDenseHashes(before, hashes, shape);
   const isNoOp = before.length === updated.length && before.every((v, i) => v === updated[i]);
   if (!isNoOp) {
     upsertMirrorSpans(store, sessionKey, path, updated);
-  } else if (!shape) {
-    return;
+    const disp = displacedHashes(before, updated);
+    if (disp.size > 0) addRetiredAnchors(store, sessionKey, path, disp);
   }
-  const disp = displacedHashes(before, updated);
-  if (disp.size > 0) addRetiredAnchors(store, sessionKey, path, disp);
 }
 
 /** The single writer for a serve observation: the served mirror, then the lease grant. */
@@ -1201,7 +1346,13 @@ function writeServeRecord(
 ): void {
   try {
     withStore(() => {
-      writeServeMirrorInner(store, sessionKey, path, { rows }, shape);
+      writeServeMirrorInner(
+        store,
+        sessionKey,
+        path,
+        { rows, ...(contentHash !== undefined ? { contentHash } : {}) },
+        shape,
+      );
     });
   } catch (error) {
     reportDiagnostic(
@@ -1254,7 +1405,24 @@ function grantLeasesForRows(
 ): void {
   if (!contentHash) return;
   try {
-    grantLeasesInTransaction(store.db, sessionKey, path, rows, contentHash);
+    if (inTransaction(store.db)) {
+      grantLeasesInTransaction(store.db, sessionKey, path, rows, contentHash);
+    } else {
+      withBusyRetry(() => {
+        store.db.exec("BEGIN IMMEDIATE");
+        try {
+          grantLeasesInTransaction(store.db, sessionKey, path, rows, contentHash);
+          store.db.exec("COMMIT");
+        } catch (error) {
+          try {
+            store.db.exec("ROLLBACK");
+          } catch (rollbackError) {
+            reportDiagnostic("served-session", "Failed to rollback lease grant:", rollbackError);
+          }
+          throw error;
+        }
+      });
+    }
   } catch (error) {
     reportDiagnostic("served-session", "Failed to grant served leases:", error);
   }
@@ -1312,34 +1480,49 @@ function grantLeasesCore(
   if (live.liveCount > 0) {
     // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md
     const lineNumbers = live.lineNumbers;
-    const entries =
-      boundLineage !== undefined
-        ? lineNumbers !== null
+    const grants = new Map<string, LeaseGrant>();
+    if (lineNumbers === null) {
+      const lastByAnchor = new Map<string, { lineId: number; canonHash: number }>();
+      if (boundLineage !== undefined) {
+        visitValidatedSnapshotLineage(boundLineage, (_index, lineId, canonHash, anchor) => {
+          lastByAnchor.set(anchor, { lineId, canonHash });
+        });
+      } else {
+        stmts.streamLineageAnchors(snapshot.snapshot_id, (anchor, lineId, canonHash) => {
+          lastByAnchor.set(anchor, { lineId, canonHash });
+        });
+      }
+      live.visit((position, hash) => {
+        const lineage = lastByAnchor.get(hash);
+        if (!lineage) return;
+        grants.set(hash, {
+          anchor: hash,
+          lineId: lineage.lineId,
+          canonHash: String(lineage.canonHash),
+          lineNumber: position + 1,
+        });
+      });
+    } else {
+      const entries =
+        boundLineage !== undefined
           ? decodeSnapshotLineageLinesIn(boundLineage, lineNumbers).map((row) => ({
               anchor: row.anchor,
               line_id: row.lineId,
               canon_hash: String(row.canonHash),
             }))
-          : decodeSnapshotLineageValidated(boundLineage).map((row) => ({
-              anchor: row.anchor,
-              line_id: row.lineId,
-              canon_hash: String(row.canonHash),
-            }))
-        : lineNumbers !== null
-          ? stmts.lineageForLines(snapshot.snapshot_id, lineNumbers)
-          : stmts.lineageAnchorsOf(snapshot.snapshot_id);
-    const byAnchor = new Map(entries.map((entry) => [entry.anchor, entry]));
-    const grants = new Map<string, LeaseGrant>();
-    live.visit((position, hash) => {
-      const lineage = byAnchor.get(hash);
-      if (!lineage) return;
-      grants.set(hash, {
-        anchor: hash,
-        lineId: lineage.line_id,
-        canonHash: lineage.canon_hash,
-        lineNumber: position + 1,
+          : stmts.lineageForLines(snapshot.snapshot_id, lineNumbers);
+      const byAnchor = new Map(entries.map((entry) => [entry.anchor, entry]));
+      live.visit((position, hash) => {
+        const lineage = byAnchor.get(hash);
+        if (!lineage) return;
+        grants.set(hash, {
+          anchor: hash,
+          lineId: lineage.line_id,
+          canonHash: lineage.canon_hash,
+          lineNumber: position + 1,
+        });
       });
-    });
+    }
     const refreshed = stmts.leaseUpsertMany(sessionKey, path, snapshot.snapshot_hash, now, [
       ...grants.values(),
     ]);
@@ -1502,6 +1685,8 @@ export function recordServedMirrorInTransaction(
     shape?: { lineCount: number; clearFrom?: number };
     /** Anchors added to the legacy retired set in this transaction (undo's displaced cleanup). */
     retireAnchors?: readonly string[];
+    /** Binding already proven by the materialization transaction (fresh insert or adopt-verified). */
+    provenBinding?: { snapshotId: number; snapshotHash: string; lineCount: number };
   },
 ): void {
   const store: HashStore = { db, engine: "node:sqlite" };
@@ -1510,7 +1695,7 @@ export function recordServedMirrorInTransaction(
   }
   const count = write.rows !== undefined ? write.rows.length : write.denseHashes.length;
   if (count === 0) return;
-  writeServeMirrorInner(store, sessionKey, path, write, options?.shape);
+  writeServeMirrorInner(store, sessionKey, path, write, options?.shape, options?.provenBinding);
 }
 
 function getReportedInner(store: HashStore, sessionKey: string, path: string): Set<string> {
@@ -1764,7 +1949,8 @@ export function createSessionHandle(
             (row, index) => row.position === index && row.hash === input.fullReadHashes![index],
           ));
       withStore(() => {
-        const current = readServedMirror(store, sessionKey, path);
+        const beforeRow = readMirrorRow(store, sessionKey, path);
+        const current = beforeRow.values;
         let updated = [...current];
         if (input.rows.length > 0) {
           if (input.lineCount !== undefined && updated.length > input.lineCount)
@@ -1775,16 +1961,28 @@ export function createSessionHandle(
         }
         const changed =
           current.length !== updated.length || current.some((v, i) => v !== updated[i]);
-        if (changed || input.rows.length > 0) {
+        const alreadyDenseBound =
+          !changed &&
+          beforeRow.mode === "dense" &&
+          input.contentHash !== undefined &&
+          beforeRow.snapshotHash === input.contentHash;
+        if (!alreadyDenseBound && (changed || input.rows.length > 0)) {
           if (updated.length === 0 && input.rows.length === 0) {
           } else {
             upsertMirrorValues(store, sessionKey, path, updated, input.contentHash);
           }
         }
         if (isFullRead) {
-          servedStmts(store.db).metaClearBlocked(sessionKey, path);
-          if (isFullRead && input.snapshotId)
-            servedStmts(store.db).metaUpsertEpoch(sessionKey, path, input.snapshotId, Date.now());
+          const stmts = servedStmts(store.db);
+          if (stmts.metaGetBlocked(sessionKey, path)?.blocked_hashes != null) {
+            stmts.metaClearBlocked(sessionKey, path);
+          }
+          if (
+            input.snapshotId &&
+            stmts.metaGetEpoch(sessionKey, path)?.epoch_id !== input.snapshotId
+          ) {
+            stmts.metaUpsertEpoch(sessionKey, path, input.snapshotId, Date.now());
+          }
         } else {
           const disp = displacedHashes(current, updated);
           if (disp.size > 0) addRetiredAnchors(store, sessionKey, path, disp);

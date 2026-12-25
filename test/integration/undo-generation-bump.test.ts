@@ -10,6 +10,7 @@ import {
   type HashStore,
 } from "../../src/hash-store.js";
 import { getUndoEntry, readUndo, upsertUndo } from "../../src/undo-store.js";
+import { SERVED_TTL_MS } from "../../src/constants.js";
 import { saveUndo } from "../../src/edit-undo.js";
 import {
   ANCHOR_GENERATION,
@@ -579,6 +580,9 @@ describe("generation bump refuses pre-v3 anchors", () => {
         .prepare("UPDATE served_leases SET retired_at = ?, updated_at = ? WHERE file_path = ?")
         .run(now - 2 * VACUUM_RETIRED_PIN_MS, now, absH);
       store.db.prepare("DELETE FROM file_undo WHERE path = ?").run(absH);
+      store.db
+        .prepare("UPDATE served_session_meta SET updated_at = ? WHERE file_path = ?")
+        .run(now - SERVED_TTL_MS - 1000, absH);
       const OTHER = "ddd\neee\nfff\n";
       for (let i = 0; i < 14; i++) {
         plantSnapshotRow(store, absH, `3:forged-${i}`, contentOnlyHashes(OTHER));

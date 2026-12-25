@@ -20,7 +20,10 @@ import { reportDiagnostic } from "./diagnostics.js";
 
 import { reportInfo } from "./diagnostics.js";
 import { migrateLegacyState } from "./state-migration.js";
-import { migrateLineageToPackedColumns } from "./snapshot-lineage.js";
+import {
+  migrateLineageToPackedColumns,
+  snapshotLineageDedupedMirrorEquals,
+} from "./snapshot-lineage.js";
 import { encodeSpansPayload, parseLegacyServedList } from "./served-session/mirror-codec.js";
 
 import { stateRoot } from "./config-dir.js";
@@ -732,8 +735,9 @@ export function ensureFileUndoSchema(db: DatabaseSync): void {
 /**
  * SAFETY: the one-time served-mirror migration (#455), called only on the stamp-due slow path, so
  * a re-opened upgraded store performs zero rewrite work. Legacy JSON-array rows become spans rows
- * losslessly where the spans payload is smaller; rows it is not smaller for (or that do not parse)
- * stay legacy-readable. Runs in one `BEGIN IMMEDIATE` unit and only touches `mirror_mode IS NULL`
+ * losslessly to dense when a committed snapshot for the path carries exactly the row's
+ * duplicate-resolved lineage, else to spans where the spans payload is smaller; rows neither
+ * (or that do not parse) stay legacy-readable and convert lazily on their next write.
  * rows, so a crash mid-migration re-runs idempotently on the next slow open.
  */
 function migrateLegacyServedMirrors(db: DatabaseSync): void {
@@ -751,6 +755,17 @@ function migrateLegacyServedMirrors(db: DatabaseSync): void {
       "mirror_snapshot_id = NULL, mirror_snapshot_hash = NULL " +
       "WHERE session_id = ? AND file_path = ? AND mirror_mode IS NULL AND hashes = ?",
   );
+  const denseUpdate = db.prepare(
+    "UPDATE served_session_meta SET hashes = NULL, mirror_mode = 'dense', " +
+      "mirror_snapshot_id = ?, mirror_snapshot_hash = ? " +
+      "WHERE session_id = ? AND file_path = ? AND mirror_mode IS NULL AND hashes = ?",
+  );
+  const snapshotsForPath = tableColumns(db, "file_snapshots").has("lineage")
+    ? db.prepare(
+        "SELECT snapshot_id, snapshot_hash, lineage, line_count FROM file_snapshots " +
+          "WHERE path = ? AND committed = 1 AND anchor_generation = ? ORDER BY created_at DESC",
+      )
+    : undefined;
   // SAFETY: `isTransaction` is absent-when-false per the sweep guards above; nested callers join.
   const inTransaction = (db as unknown as { isTransaction?: boolean }).isTransaction === true;
   if (!inTransaction) db.exec("BEGIN IMMEDIATE");
@@ -758,6 +773,33 @@ function migrateLegacyServedMirrors(db: DatabaseSync): void {
     for (const row of rows) {
       const parsed = parseLegacyServedList(row.hashes);
       if (parsed === undefined) continue;
+      let bound = false;
+      if (snapshotsForPath !== undefined && parsed.length > 0) {
+        // SAFETY: node:sqlite returns untyped rows; the SELECT lists exactly these columns.
+        const candidates = snapshotsForPath.all(row.file_path, ANCHOR_GENERATION) as unknown as {
+          snapshot_id: number;
+          snapshot_hash: string;
+          lineage: Uint8Array | null;
+          line_count: number;
+        }[];
+        for (const candidate of candidates) {
+          if (
+            candidate.line_count === parsed.length &&
+            snapshotLineageDedupedMirrorEquals(candidate.lineage, parsed)
+          ) {
+            denseUpdate.run(
+              candidate.snapshot_id,
+              candidate.snapshot_hash,
+              row.session_id,
+              row.file_path,
+              row.hashes,
+            );
+            bound = true;
+            break;
+          }
+        }
+      }
+      if (bound) continue;
       const payload = encodeSpansPayload(parsed);
       if (payload.length >= row.hashes.length) continue;
       update.run(payload, row.session_id, row.file_path, row.hashes);

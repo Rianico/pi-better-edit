@@ -248,9 +248,9 @@ describe("M2 claim pins — snapshot store", () => {
     });
     expect(sql).toContain("FROM file_snapshots fs");
     expect(sql).toContain(RESOLVABLE_LEASE_SQL);
-    expect(sql.match(/\?/g) ?? []).toHaveLength(2);
+    expect(sql.match(/\?/g) ?? []).toHaveLength(3);
 
-    const plan = queryPlan(store, sql, [1, 1]);
+    const plan = queryPlan(store, sql, [1, 1, 1]);
     const leaseProbe = plan.filter((line) => line.includes("served_leases"));
     expect(leaseProbe).toHaveLength(1);
     expect(leaseProbe[0]).toBe(

@@ -10,6 +10,7 @@
  * `undefined` and drops to corrupt-mirror handling — never a guessed mirror.
  */
 import { isAnchorSpelling } from "../hashline/alphabet.js";
+import { SERVED_MAX_LINES } from "../constants.js";
 
 export type ServedMirrorMode = "dense" | "spans";
 
@@ -56,6 +57,7 @@ function decodeSpansPayload(raw: string): (string | null)[] | undefined {
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
   const { len, at } = parsed as { len?: unknown; at?: unknown };
   if (typeof len !== "number" || !Number.isSafeInteger(len) || len < 0) return undefined;
+  if (len > SERVED_MAX_LINES) return undefined;
   if (typeof at !== "object" || at === null || Array.isArray(at)) return undefined;
   const values: (string | null)[] = Array.from({ length: len }, () => null);
   for (const [key, value] of Object.entries(at as Record<string, unknown>)) {

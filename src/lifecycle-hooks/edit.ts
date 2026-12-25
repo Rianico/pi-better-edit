@@ -55,6 +55,7 @@ async function handleEdit(
         sourceTool: event.toolName === "undo_last_edit" ? "undo_last_edit" : "edit",
       });
       await commitServe({
+        contentHash: entry.contentHash,
         sessionKey: deps.sessionKeyFor(ctx),
         path: resolvedPath,
         servedRows: entry.servedRows,
@@ -91,6 +92,7 @@ async function handleEdit(
         sourceTool: event.toolName === "undo_last_edit" ? "undo_last_edit" : "edit",
       });
       await commitServe({
+        ...(details.contentHash !== undefined ? { contentHash: details.contentHash } : {}),
         sessionKey: deps.sessionKeyFor(ctx),
         path: resolvedPath,
         servedRows,
