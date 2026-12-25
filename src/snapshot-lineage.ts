@@ -976,13 +976,14 @@ export function decodeSnapshotLineageIds(
 
 /**
  * Content-addressed chunked lineage (#456): packed records cut into fixed 1024-line
- * (16 KiB) chunks in `lineage_chunks`, keyed by xxh64 of the chunk bytes (8-byte LE);
- * a `chunked` snapshot row holds only the manifest (~8 B/chunk) in `lineage`, with
- * `lineage_mode` (the #455 `mirror_mode` idiom) saying which. Chunk hash: pure-JS
- * XXH64, 64-bit over exact chunk bytes — identical chunks dedupe, a 1-line edit on
- * 100k lines writes one dirty chunk + manifest; collision-safe at store scale, and
- * the write path byte-compares on a hash hit while reads recompute the hash, so
- * corruption fails closed to the content-hash heal instead of serving garbage.
+ * (16 KiB) chunks in `lineage_chunks`, keyed by a dual-seed XXH32 chunk hash (8-byte
+ * LE; see `xxh32Bytes`); a `chunked` snapshot row holds only the manifest (~8 B/chunk)
+ * in `lineage`, with `lineage_mode` (the #455 `mirror_mode` idiom) saying which. The
+ * chunk hash needs only internal consistency (v18 chunks are unshipped, so no persisted
+ * compatibility constraint) plus a good avalanche: identical chunks dedupe, a 1-line
+ * edit on 100k lines writes one dirty chunk + manifest. A hash collision is detectable,
+ * never silent — the write path byte-compares on a hash hit while reads recompute the
+ * hash, so corruption fails closed to the content-hash heal instead of serving garbage.
  */
 export const SNAPSHOT_LINEAGE_CHUNK_LINES = 1024;
 export const SNAPSHOT_LINEAGE_CHUNK_BYTES =
@@ -990,79 +991,76 @@ export const SNAPSHOT_LINEAGE_CHUNK_BYTES =
 const SNAPSHOT_LINEAGE_CHUNK_HASH_BYTES = 8;
 export const SNAPSHOT_LINEAGE_CHUNKED_MODE = "chunked";
 
-const XXH64_MASK = (1n << 64n) - 1n;
-const XXH64_P1 = 11400714785074694791n;
-const XXH64_P2 = 14029467366897019727n;
-const XXH64_P3 = 1609587929392839161n;
-const XXH64_P4 = 9650029242287828579n;
-const XXH64_P5 = 2870177450012600261n;
+const XXH32_P1 = 2654435761;
+const XXH32_P2 = 2246822519;
+const XXH32_P3 = 3266489917;
+const XXH32_P4 = 668265263;
+const XXH32_P5 = 374761393;
 
-function rotl64(value: bigint, shift: number): bigint {
-  const s = BigInt(shift);
-  return ((value << s) | (value >> (64n - s))) & XXH64_MASK;
+function rotl32(x: number, r: number): number {
+  return (x << r) | (x >>> (32 - r)) | 0;
 }
 
-/** Pure-JS XXH64 over raw bytes (seed 0) — bit-exact with xxhash-wasm `h64` (pinned in tests). */
-export function xxh64Bytes(input: Uint8Array): bigint {
+/**
+ * Pure-JS XXH32 over raw bytes (`Math.imul`, little-endian 4-byte lanes), mirroring
+ * `xxh32Ascii` (`src/hashline/hasher.ts`) — but defined directly on bytes: chunk-hash
+ * keys need only internal consistency (migration, write and read recompute all share
+ * `lineageChunkHash`), not bit-exactness with xxhash-wasm over strings.
+ */
+export function xxh32Bytes(input: Uint8Array, seed = 0): number {
   const len = input.byteLength;
   const view = new DataView(input.buffer, input.byteOffset, len);
-  const lane = (offset: number): bigint => view.getBigUint64(offset, true);
-  let hash: bigint;
-  let offset = 0;
-  if (len >= 32) {
-    let v1 = (XXH64_P1 + XXH64_P2) & XXH64_MASK;
-    let v2 = XXH64_P2;
-    let v3 = 0n;
-    let v4 = -XXH64_P1 & XXH64_MASK;
-    const limit = len - 32;
+  const s = seed >>> 0;
+  let p = 0;
+  let h: number;
+  if (len >= 16) {
+    let v1 = (s + XXH32_P1 + XXH32_P2) | 0;
+    let v2 = (s + XXH32_P2) | 0;
+    let v3 = s | 0;
+    let v4 = (s - XXH32_P1) | 0;
+    const limit = len - 16;
     do {
-      v1 = (rotl64((v1 + lane(offset) * XXH64_P2) & XXH64_MASK, 31) * XXH64_P1) & XXH64_MASK;
-      offset += 8;
-      v2 = (rotl64((v2 + lane(offset) * XXH64_P2) & XXH64_MASK, 31) * XXH64_P1) & XXH64_MASK;
-      offset += 8;
-      v3 = (rotl64((v3 + lane(offset) * XXH64_P2) & XXH64_MASK, 31) * XXH64_P1) & XXH64_MASK;
-      offset += 8;
-      v4 = (rotl64((v4 + lane(offset) * XXH64_P2) & XXH64_MASK, 31) * XXH64_P1) & XXH64_MASK;
-      offset += 8;
-    } while (offset <= limit);
-    hash = (rotl64(v1, 1) + rotl64(v2, 7) + rotl64(v3, 12) + rotl64(v4, 18)) & XXH64_MASK;
-    for (const v of [v1, v2, v3, v4]) {
-      const merged = (rotl64((v * XXH64_P2) & XXH64_MASK, 31) * XXH64_P1) & XXH64_MASK;
-      hash ^= merged;
-      hash = (hash * XXH64_P1 + XXH64_P4) & XXH64_MASK;
-    }
+      v1 = Math.imul(rotl32((v1 + Math.imul(view.getUint32(p, true), XXH32_P2)) | 0, 13), XXH32_P1);
+      p += 4;
+      v2 = Math.imul(rotl32((v2 + Math.imul(view.getUint32(p, true), XXH32_P2)) | 0, 13), XXH32_P1);
+      p += 4;
+      v3 = Math.imul(rotl32((v3 + Math.imul(view.getUint32(p, true), XXH32_P2)) | 0, 13), XXH32_P1);
+      p += 4;
+      v4 = Math.imul(rotl32((v4 + Math.imul(view.getUint32(p, true), XXH32_P2)) | 0, 13), XXH32_P1);
+      p += 4;
+    } while (p <= limit);
+    h = (rotl32(v1, 1) + rotl32(v2, 7) + rotl32(v3, 12) + rotl32(v4, 18)) | 0;
   } else {
-    hash = XXH64_P5;
+    h = (s + XXH32_P5) | 0;
   }
-  hash = (hash + BigInt(len)) & XXH64_MASK;
-  while (offset + 8 <= len) {
-    const k = (rotl64((lane(offset) * XXH64_P2) & XXH64_MASK, 31) * XXH64_P1) & XXH64_MASK;
-    hash ^= k;
-    hash = (rotl64(hash, 27) * XXH64_P1 + XXH64_P4) & XXH64_MASK;
-    offset += 8;
+  h = (h + len) | 0;
+  while (p + 4 <= len) {
+    h = Math.imul(rotl32((h + Math.imul(view.getUint32(p, true), XXH32_P3)) | 0, 17), XXH32_P4);
+    p += 4;
   }
-  if (offset + 4 <= len) {
-    hash ^= (BigInt(view.getUint32(offset, true)) * XXH64_P1) & XXH64_MASK;
-    hash = (rotl64(hash, 23) * XXH64_P2 + XXH64_P3) & XXH64_MASK;
-    offset += 4;
+  while (p < len) {
+    h = Math.imul(rotl32((h + Math.imul(input[p]!, XXH32_P5)) | 0, 11), XXH32_P1);
+    p++;
   }
-  while (offset < len) {
-    hash ^= (BigInt(input[offset]!) * XXH64_P5) & XXH64_MASK;
-    hash = (rotl64(hash, 11) * XXH64_P1) & XXH64_MASK;
-    offset += 1;
-  }
-  hash ^= hash >> 33n;
-  hash = (hash * XXH64_P2) & XXH64_MASK;
-  hash ^= hash >> 29n;
-  hash = (hash * XXH64_P3) & XXH64_MASK;
-  hash ^= hash >> 32n;
-  return hash & XXH64_MASK;
+  h ^= h >>> 15;
+  h = Math.imul(h, XXH32_P2);
+  h ^= h >>> 13;
+  h = Math.imul(h, XXH32_P3);
+  h ^= h >>> 16;
+  return h >>> 0;
 }
 
-/** The 8-byte little-endian xxh64 chunk key for one chunk's exact bytes. */
-function lineageChunkHash(data: Uint8Array): Uint8Array {
+/**
+ * The 8-byte little-endian chunk key for one chunk's exact bytes: two independent
+ * XXH32 seeds concatenated (seed 0, then 0x9e3779b1 = XXH32_P1), keeping the
+ * pre-existing 8-byte key/manifest layout. The single shared helper — migration,
+ * persist diff, assembly validation and window-fetch validation all route here.
+ */
+export function lineageChunkHash(data: Uint8Array): Uint8Array {
   const hash = new Uint8Array(SNAPSHOT_LINEAGE_CHUNK_HASH_BYTES);
-  new DataView(hash.buffer).setBigUint64(0, xxh64Bytes(data), true);
+  const view = new DataView(hash.buffer);
+  view.setUint32(0, xxh32Bytes(data, 0), true);
+  view.setUint32(4, xxh32Bytes(data, 0x9e3779b1), true);
   return hash;
 }
 
@@ -1088,10 +1086,10 @@ function lineageChunkBytesEqual(left: Uint8Array, right: Uint8Array): boolean {
 }
 
 /**
- * Process-local cache of chunks that passed full validation (length + xxh64 + anchors) on
+ * Process-local cache of chunks that passed full validation (length + chunk hash + anchors) on
  * assembly, keyed by chunk hash (#456 bench follow-up). A hit never skips the DB fetch: the
  * fetched bytes are memcmp'd against the cached validated copy, so a flipped or replaced
- * chunk row still fails closed, while the pure-JS xxh64 recompute and anchor scan are paid
+ * chunk row still fails closed, while the chunk-hash recompute and anchor scan are paid
  * only on first validation. Bounded with oldest-first eviction; eviction only costs a
  * revalidation, never correctness.
  */
@@ -1304,7 +1302,7 @@ function lineageChunkStmts(db: DatabaseSync): LineageChunkStmts {
 }
 
 /**
- * One fetched chunk, fail closed: exact byte length for its line span, xxh64 recomputation
+ * One fetched chunk, fail closed: exact byte length for its line span, chunk-hash recomputation
  * equal to the manifest hash, and every record's anchor spelling valid — else `null`, so a
  * corrupt/missing/wrong-hash chunk reads as invalid lineage and the caller heals by
  * content-hash re-materialization, never serving garbage.

@@ -1,7 +1,9 @@
 /**
  * #456 — content-addressed CoW 1024-line chunked lineage: versioned migration from
  * packed rows, dirty-chunk-only writes, windowed chunk reads, fail-closed validation
- * with content-hash heal, and dedup-aware vacuum pricing/reclaim.
+ * with content-hash heal, and dedup-aware vacuum pricing/reclaim. The dual-seed XXH32
+ * chunk hash is internal-consistency only (no xxhash-wasm parity contract); a collision
+ * is detectable, never silent — write-path byte-compare on a hit plus read recompute.
  */
 import { describe, expect, it, vi, beforeAll } from "vitest";
 import { mkdtemp, rm } from "fs/promises";
@@ -11,7 +13,6 @@ import { DatabaseSync, StatementSync } from "node:sqlite";
 import { loadHashStore, shutdownHashStore, hashStorePath } from "../../src/hash-store";
 import { ANCHOR_GENERATION } from "../../src/hashline/hash-identity.js";
 import { initHasher } from "../../src/hashline/hasher";
-import xxhash from "xxhash-wasm";
 import {
   getSnapshot,
   latestLineageFor,
@@ -27,7 +28,8 @@ import {
   parseChunkManifest,
   persistLineageChunks,
   resolveSnapshotLineageBytes,
-  xxh64Bytes,
+  lineageChunkHash,
+  xxh32Bytes,
 } from "../../src/snapshot-lineage.js";
 import {
   fixtureLineageBytes,
@@ -97,24 +99,38 @@ function downgradeStamp(home: string): void {
   void home;
 }
 
-describe("xxh64 chunk hash parity with xxhash-wasm (#456)", () => {
-  it("is bit-exact across empty, short, stripe-boundary, and full-chunk inputs", async () => {
-    const wasm = (await xxhash()) as unknown as {
-      h64ToString(input: string, seed?: bigint): string;
-    };
-    const cases: Uint8Array[] = [
-      new Uint8Array(0),
-      new Uint8Array([1]),
-      new Uint8Array(31).fill(7),
-      new Uint8Array(32).fill(7),
-      new Uint8Array(33).fill(7),
-      new Uint8Array(100).map((_, i) => i % 127),
+describe("dual-seed xxh32 chunk hash (#456 cold-read fix)", () => {
+  const hex = (bytes: Uint8Array): string =>
+    Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  const cases: [string, Uint8Array, string][] = [
+    ["empty", new Uint8Array(0), "055dcc02e78ab736"],
+    ["one byte", new Uint8Array([1]), "31f792384f115e2f"],
+    ["31 bytes (tail)", new Uint8Array(31).fill(7), "9b7c2ebe82225f89"],
+    ["32 bytes (stripe)", new Uint8Array(32).fill(7), "75b84d81011d594f"],
+    ["100 bytes", new Uint8Array(100).map((_, i) => i % 127), "44ba897f246f99fa"],
+    [
+      "full chunk",
       new Uint8Array(SNAPSHOT_LINEAGE_CHUNK_BYTES).map((_, i) => (i * 31) % 128),
-    ];
-    for (const bytes of cases) {
-      const latin1 = Array.from(bytes, (b) => String.fromCharCode(b)).join("");
-      const expected = wasm.h64ToString(latin1);
-      expect(xxh64Bytes(bytes).toString(16).padStart(16, "0")).toBe(expected);
+      "9e879420692770f9",
+    ],
+  ];
+  it("pins known vectors for the 8-byte LE dual-seed key", () => {
+    for (const [name, bytes, expected] of cases) {
+      expect(hex(lineageChunkHash(bytes)), name).toBe(expected);
+    }
+  });
+  it("is deterministic and seed-sensitive", () => {
+    const bytes = cases[5]![1];
+    expect(xxh32Bytes(bytes, 0)).toBe(xxh32Bytes(bytes.slice(), 0));
+    expect(xxh32Bytes(bytes, 0)).not.toBe(xxh32Bytes(bytes, 0x9e3779b1));
+    expect(hex(lineageChunkHash(bytes))).toBe(hex(lineageChunkHash(bytes.slice())));
+  });
+  it("avalanches: a 1-byte flip changes the full-chunk hash", () => {
+    const base = cases[5]![1];
+    for (const at of [0, 8000, base.byteLength - 1]) {
+      const flipped = base.slice();
+      flipped[at] ^= 1;
+      expect(hex(lineageChunkHash(flipped))).not.toBe(hex(lineageChunkHash(base)));
     }
   });
 });
