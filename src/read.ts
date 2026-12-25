@@ -215,6 +215,7 @@ interface PreparedTarget {
   snapshotId?: string | undefined;
   /** Precomputed snapshot cache key for this page's content (#453), computed at most once. */
   snapshotHashCache?: string;
+  fullTextPromise?: Promise<string>;
   /** Whether `adoptStatSnapshotFor` committed this entry's stat adoption (#453 round-1 P2): only then may the stat hash key its descriptor/anchor recording. */
   statAdoptionCommitted?: boolean;
   /** The finished selection-range clause this page's header carries, absent when it has none. */
@@ -239,20 +240,42 @@ function fullTextOf(prepared: PrepareResult): string {
     : prepared.normalized;
 }
 
-function preparedSnapshotHash(entry: PreparedTarget): string {
+/**
+ * Full text on demand (#454 round-2): a window-only page above the retention ceiling holds only
+ * its window spans, so the rare whole-file fallback re-reads through the streaming load. The
+ * fast path gated on no-BOM/no-CR, so the raw decode here equals the normalized text.
+ */
+async function fullTextOfAsync(entry: PreparedTarget): Promise<string> {
+  const prepared = entry.prepared;
+  if (prepared.windowDecodedOnly !== true) return prepared.normalized;
+  if (prepared.rawBytes !== undefined) return decodeUtf8RawBytes(prepared.rawBytes).text;
+  entry.fullTextPromise ??= (async (): Promise<string> => {
+    const loaded = await loadFileKindAndText(prepared.absolutePath);
+    return loaded.kind === "text" ? loaded.text : prepared.normalized;
+  })();
+  return entry.fullTextPromise;
+}
+
+/** Observer content (#454 round-2): full text derived on demand from retained raw bytes; a window-only page that holds no bytes omits content (coverage-only, per the served-spans contract). */
+function observerContentOf(prepared: PrepareResult): string | undefined {
+  if (prepared.windowDecodedOnly === true && prepared.rawBytes === undefined) return undefined;
+  return fullTextOf(prepared);
+}
+
+async function preparedSnapshotHash(entry: PreparedTarget): Promise<string> {
   if (entry.snapshotHashCache !== undefined) return entry.snapshotHashCache;
   const adopted = entry.prepared.statAdoption;
   // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md — the stat snapshot hash keys this entry only after adoption committed; undefined/false commitment keys on the decoded content hash (#453 round-2).
   entry.snapshotHashCache =
     adopted !== undefined && entry.statAdoptionCommitted === true
       ? adopted.snapshotHash
-      : snapshotHashFor(fullTextOf(entry.prepared));
+      : snapshotHashFor(await fullTextOfAsync(entry));
   return entry.snapshotHashCache;
 }
 
 /** The checksum component of `preparedSnapshotHash(entry)` — the epoch suffix `fileSnap` reports. */
-function preparedChecksum(entry: PreparedTarget): string {
-  const hash = preparedSnapshotHash(entry);
+async function preparedChecksum(entry: PreparedTarget): Promise<string> {
+  const hash = await preparedSnapshotHash(entry);
   return parseEpoch(hash)?.checksum ?? hash;
 }
 
@@ -428,11 +451,11 @@ async function fullHashesFor(
   const prepared = entry.prepared;
   if (prepared.fileHashes.length === prepared.lineTotals.split) return prepared.fileHashes;
   const hashStore = store ?? (await loadHashStore());
-  return defaultHashIdentity.hashesFor(fullTextOf(prepared), {
+  return defaultHashIdentity.hashesFor(await fullTextOfAsync(entry), {
     path: prepared.absolutePath,
     persist: false,
     snapshotIO: snapshotIOFor(hashStore),
-    snapshotHash: preparedSnapshotHash(entry),
+    snapshotHash: await preparedSnapshotHash(entry),
     ...(prepared.lines !== undefined ? { lines: prepared.lines } : {}),
   });
 }
@@ -504,7 +527,6 @@ async function prepareReadPage(input: ReadPageInput): Promise<ReadPageOutcome> {
     noPersist: true,
     render: plan.mode === "verbatim" ? "verbatim" : "served",
     ...(plan.derivedOutlineWindows ? { derivedWindows: true } : {}),
-    ...(hasServedSpanObservers() ? { needFullText: true } : {}),
     ...(input.precomputedSnapshotHash !== undefined
       ? { precomputedSnapshotHash: input.precomputedSnapshotHash }
       : {}),
@@ -759,7 +781,7 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
               entry.snapshotId = (
                 await fileSnap(
                   entry.prepared.absolutePath,
-                  preparedChecksum(entry),
+                  await preparedChecksum(entry),
                   entry.prepared.stats,
                 )
               ).snapshotId;
@@ -855,10 +877,10 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
                   return {
                     descriptor: {
                       path: prepared.absolutePath,
-                      snapshotHash: preparedSnapshotHash(entry),
+                      snapshotHash: await preparedSnapshotHash(entry),
                       lineCount: prepared.lineTotals.split,
                       hashes,
-                      content: fullTextOf(prepared),
+                      content: await fullTextOfAsync(entry),
 
                       ...(prepared.lines !== undefined ? { lines: prepared.lines } : {}),
                       ...(prepared.lineIds !== undefined && hashes === prepared.fileHashes
@@ -897,7 +919,7 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
                 ? { blockedHashes: entry.prepared.retiredHashes }
                 : {}),
             });
-            const snapshot = preparedSnapshotHash(entry);
+            const snapshot = await preparedSnapshotHash(entry);
             const servedRows = servedRowsOf(entry);
             const slices =
               entry.prepared.windowDecodedOnly === true &&
@@ -926,11 +948,14 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
                 .sort((a, b) => a - b);
               await session.recordOutlineFolds(outlineFoldRanges(servedLines));
             }
+            const observerContent = hasServedSpanObservers()
+              ? observerContentOf(entry.prepared)
+              : undefined;
             notifyServedSpans({
               filePath: entry.prepared.absolutePath,
               spans: servedRowsToSpans(entry.prepared.served),
               source: "read",
-              ...(hasServedSpanObservers() ? { content: fullTextOf(entry.prepared) } : {}),
+              ...(observerContent !== undefined ? { content: observerContent } : {}),
             });
           }
           return withReadOutput({

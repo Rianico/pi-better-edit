@@ -80,6 +80,8 @@ interface LFileText {
   rawBytes?: Uint8Array;
   /** Raw `0x0a` byte count, counted before decode when raw bytes were read (#454). */
   newlineCount?: number;
+  /** Requested-window byte spans + the file-level raw scan, captured during a `rawOnly` load (#454 round-2): lets a stat-hit window decode run above the whole-file retention ceiling without retaining or rescanning the file. */
+  windowCapture?: RawWindowCapture;
 }
 
 export type LFile =
@@ -96,6 +98,12 @@ export interface LoadFileOptions {
    * `decodeUtf8RawBytes`/`decodeRawWindows`. Binary/directory verdicts are unchanged.
    */
   rawOnly?: boolean;
+  /**
+   * Merged 0-based line ranges whose byte spans a `rawOnly` load retains during its scan
+   * (#454 round-2), bounded by the ranges' size rather than the whole file. Ends may exceed
+   * the file's line count; spans past EOF are simply absent.
+   */
+  windowRanges?: readonly { start: number; end: number }[];
 }
 
 /**
@@ -177,11 +185,34 @@ export async function loadFileKindAndText(
     const buffer = Buffer.alloc(SNIFF_BYTES);
     const { bytesRead } = await fileHandle.read(buffer, 0, SNIFF_BYTES, 0);
     if (bytesRead === 0) {
+      const emptySpans = new Map<number, Uint8Array>();
+      if (options?.windowRanges?.some((range) => range.start <= 0 && range.end > 0)) {
+        emptySpans.set(0, new Uint8Array(0));
+      }
       return {
         kind: "text",
         text: "",
         stats: pathStat,
-        ...(options?.rawOnly === true ? { rawBytes: new Uint8Array(0), newlineCount: 0 } : {}),
+        ...(options?.rawOnly === true
+          ? {
+              rawBytes: new Uint8Array(0),
+              newlineCount: 0,
+              ...(options.windowRanges !== undefined
+                ? {
+                    windowCapture: {
+                      spans: emptySpans,
+                      scan: {
+                        lfCount: 0,
+                        crCount: 0,
+                        splitCount: 1,
+                        hasBom: false,
+                        hadUtf8DecodeErrors: false,
+                      },
+                    } satisfies RawWindowCapture,
+                  }
+                : {}),
+            }
+          : {}),
       };
     }
 
@@ -200,12 +231,68 @@ export async function loadFileKindAndText(
       // Ref: docs/spec/search-and-read-evolution.md — bounded raw scan (#454 round-1): read to EOF
       const validator = new Utf8Validator();
       let newlineCount = 0;
+      let crCount = 0;
+      let lastByte = -1;
+      let totalBytes = 0;
       let retaining = pathStat.size <= RAW_RETAIN_MAX_BYTES;
       const retainedParts: Uint8Array[] = retaining ? [sample] : [];
       let retainedBytes = retaining ? sample.byteLength : 0;
+      // Ref: docs/spec/search-and-read-evolution.md — window span capture (#454 round-2): retain only the requested lines' bytes during the same scan.
+      const captureRanges = options.windowRanges ?? [];
+      const captureSpans = new Map<number, Uint8Array>();
+      let captureLine = 0;
+      let captureRangeIdx = 0;
+      let captureParts: Uint8Array[] = [];
+      const capturingLine = (): boolean => {
+        while (
+          captureRangeIdx < captureRanges.length &&
+          captureLine >= captureRanges[captureRangeIdx]!.end
+        )
+          captureRangeIdx++;
+        return (
+          captureRangeIdx < captureRanges.length &&
+          captureLine >= captureRanges[captureRangeIdx]!.start
+        );
+      };
+      let capturing = captureRanges.length > 0 && capturingLine();
+      const flushCaptureLine = (): void => {
+        captureSpans.set(
+          captureLine,
+          captureParts.length === 0
+            ? new Uint8Array(0)
+            : captureParts.length === 1
+              ? captureParts[0]!
+              : Buffer.concat(captureParts),
+        );
+        captureParts = [];
+      };
+      const feedCapture = (chunk: Uint8Array): void => {
+        if (captureRanges.length === 0) return;
+        let segStart = 0;
+        for (
+          let lfAt = chunk.indexOf(0x0a, segStart);
+          lfAt !== -1;
+          lfAt = chunk.indexOf(0x0a, segStart)
+        ) {
+          if (capturing) {
+            if (lfAt > segStart) captureParts.push(Buffer.from(chunk.subarray(segStart, lfAt)));
+            flushCaptureLine();
+          }
+          captureLine++;
+          segStart = lfAt + 1;
+          capturing = capturingLine();
+        }
+        if (capturing && chunk.length > segStart) {
+          captureParts.push(Buffer.from(chunk.subarray(segStart)));
+        }
+      };
       const scanChunk = (chunk: Uint8Array): void => {
         validator.feed(chunk);
         newlineCount += countNewlineBytes(chunk);
+        if (captureRanges.length > 0) crCount += countCrBytes(chunk);
+        if (chunk.length > 0) lastByte = chunk[chunk.length - 1]!;
+        totalBytes += chunk.length;
+        feedCapture(chunk);
         if (options.maxLines !== undefined && newlineCount > options.maxLines) {
           throw new DomainError("E_LARGE_FILE", {
             path: options.displayPath ?? filePath,
@@ -215,7 +302,8 @@ export async function loadFileKindAndText(
         }
       };
       scanChunk(sample);
-      const chunkBuffer = Buffer.alloc(STREAM_CHUNK_BYTES);
+      // Ref: docs/spec/search-and-read-evolution.md — allocUnsafe sound here: reads fill the chunk and only subarray(0, bytesRead) is exposed.
+      const chunkBuffer = Buffer.allocUnsafe(STREAM_CHUNK_BYTES);
       let position = bytesRead;
       while (true) {
         const { bytesRead: chunkBytesRead } = await fileHandle.read(
@@ -233,24 +321,43 @@ export async function loadFileKindAndText(
             retaining = false;
             retainedParts.length = 0;
           } else {
+            // Ref: docs/spec/search-and-read-evolution.md — one copy per chunk; the reused read buffer must not be retained by reference.
             retainedParts.push(Buffer.from(chunk));
           }
         }
         position += chunkBytesRead;
       }
       const hadUtf8DecodeErrors = !validator.finish();
+      const splitCount = totalBytes === 0 ? 1 : lastByte === 0x0a ? newlineCount : newlineCount + 1;
+      if (capturing && captureLine < splitCount) flushCaptureLine();
+      const windowCapture: RawWindowCapture | undefined =
+        options.windowRanges !== undefined
+          ? {
+              spans: captureSpans,
+              scan: {
+                lfCount: newlineCount,
+                crCount,
+                splitCount,
+                hasBom:
+                  sample.length >= 3 &&
+                  sample[0] === 0xef &&
+                  sample[1] === 0xbb &&
+                  sample[2] === 0xbf,
+                hadUtf8DecodeErrors,
+              },
+            }
+          : undefined;
       return {
         kind: "text",
         text: "",
         stats: pathStat,
         newlineCount,
         ...(hadUtf8DecodeErrors ? { hadUtf8DecodeErrors: true as const } : {}),
+        ...(windowCapture !== undefined ? { windowCapture } : {}),
         ...(retaining
           ? {
               rawBytes:
-                retainedParts.length === 1
-                  ? retainedParts[0]!
-                  : Buffer.concat(retainedParts.map((part) => Buffer.from(part))),
+                retainedParts.length === 1 ? retainedParts[0]! : Buffer.concat(retainedParts),
             }
           : {}),
       };
@@ -279,7 +386,8 @@ export async function loadFileKindAndText(
     }
 
     parts.push(decodeChunk(sample, true));
-    const chunkBuffer = Buffer.alloc(STREAM_CHUNK_BYTES);
+    // Ref: docs/spec/search-and-read-evolution.md — allocUnsafe sound here: reads fill the chunk and only subarray(0, bytesRead) is decoded.
+    const chunkBuffer = Buffer.allocUnsafe(STREAM_CHUNK_BYTES);
     let position = bytesRead;
     while (true) {
       const { bytesRead: chunkBytesRead } = await fileHandle.read(
@@ -318,6 +426,13 @@ function countNewlineBytes(bytes: Uint8Array): number {
   return count;
 }
 
+/** Count raw `0x0d` bytes (#454 round-2): the CR half of the raw terminator census. */
+function countCrBytes(bytes: Uint8Array): number {
+  let count = 0;
+  for (let i = 0; i < bytes.length; i++) if (bytes[i] === 0x0d) count++;
+  return count;
+}
+
 /** Lossy UTF-8 decode of retained raw bytes, with the exact DFA decode-error
  * verdict (#454 round-1). `ignoreBOM: true` matches the load path: a BOM
  * survives as `\uFEFF` for the decode pass to strip. */
@@ -343,6 +458,11 @@ export interface RawLineScan {
   hadUtf8DecodeErrors: boolean;
 }
 
+/** Window spans + scan captured during a `rawOnly` load (#454 round-2): `spans` maps 0-based line numbers to their LF-free bytes. */
+export interface RawWindowCapture {
+  spans: ReadonlyMap<number, Uint8Array>;
+  scan: RawLineScan;
+}
 export function scanRawLineBytes(raw: Uint8Array): RawLineScan {
   let lfCount = 0;
   let crCount = 0;
@@ -371,14 +491,53 @@ export interface RawWindowDecode {
   lfCount: number;
   crCount: number;
   splitCount: number;
+  hasBom: boolean;
   hadUtf8DecodeErrors: boolean;
+}
+
+function emitRawWindowDecode(
+  spans: ReadonlyMap<number, Uint8Array>,
+  ranges: readonly { start: number; end: number }[],
+  scan: RawLineScan,
+): RawWindowDecode {
+  const decoder = new TextDecoder("utf-8", { fatal: false, ignoreBOM: true });
+  const lineTexts = new Map<number, string>();
+  for (const range of ranges) {
+    const end = Math.min(range.end, scan.splitCount);
+    for (let line = range.start; line < end; line++) {
+      const bytes = spans.get(line);
+      if (bytes !== undefined) lineTexts.set(line + 1, decoder.decode(bytes));
+    }
+  }
+  // Ref: docs/spec/search-and-read-evolution.md — exact splitCount-sized emitter (#454 round-1/2): one slot per split line joined by `\n`; append the synthetic terminator when the raw text ends LF OR the final slot is unpopulated, so a no-trailing-LF pre-EOF window still counts splitCount lines.
+  const endsWithLf = scan.lfCount > 0 && scan.splitCount === scan.lfCount;
+  const syntheticParts: string[] = [];
+  for (let index = 0; index < scan.splitCount; index++) {
+    if (index > 0) syntheticParts.push("\n");
+    syntheticParts.push(lineTexts.get(index + 1) ?? "");
+  }
+  if (endsWithLf || !lineTexts.has(scan.splitCount)) syntheticParts.push("\n");
+  const syntheticText = syntheticParts.join("");
+  if (walkLines(syntheticText).total !== scan.splitCount) {
+    throw new Error("synthetic window text line total diverges from the raw split count");
+  }
+  return {
+    syntheticText,
+    lineTexts,
+    lfCount: scan.lfCount,
+    crCount: scan.crCount,
+    splitCount: scan.splitCount,
+    hasBom: scan.hasBom,
+    hadUtf8DecodeErrors: scan.hadUtf8DecodeErrors,
+  };
 }
 
 export function decodeRawWindows(
   raw: Uint8Array,
   ranges: readonly { start: number; end: number }[],
+  scanOverride?: RawLineScan,
 ): RawWindowDecode {
-  const scan = scanRawLineBytes(raw);
+  const scan = scanOverride ?? scanRawLineBytes(raw);
   const wantedStarts = new Set(ranges.map((range) => range.start));
   const wantedEnds = new Set(ranges.map((range) => range.end - 1));
   const starts = new Map<number, number>();
@@ -391,46 +550,34 @@ export function decodeRawWindows(
     line++;
     if (wantedStarts.has(line)) starts.set(line, i + 1);
   }
+  if (wantedStarts.has(line)) starts.set(line, raw.length);
   if (wantedEnds.has(line)) ends.set(line, raw.length);
-
-  const decoder = new TextDecoder("utf-8", { fatal: false, ignoreBOM: true });
-  const lineTexts = new Map<number, string>();
+  if (raw.length === 0 && wantedStarts.has(0)) ends.set(0, 0);
+  // Ref: docs/spec/search-and-read-evolution.md — per-line spans derived from the segment offsets above; decodeRawWindowSpans reuses the same emitter for load-captured spans.
+  const lineSpans = new Map<number, Uint8Array>();
   for (const range of ranges) {
     const startOff = starts.get(range.start);
     const endOff = ends.get(range.end - 1);
-    if (startOff !== undefined && endOff !== undefined && range.end > range.start) {
-      const segment = raw.subarray(startOff, endOff);
-      const text = decoder.decode(segment);
-      let segLine = range.start + 1;
-      let segStart = 0;
-      for (;;) {
-        const segBreak = text.indexOf("\n", segStart);
-        lineTexts.set(segLine, text.slice(segStart, segBreak === -1 ? text.length : segBreak));
-        if (segBreak === -1) break;
-        segLine++;
-        segStart = segBreak + 1;
-      }
+    if (startOff === undefined || endOff === undefined || range.end <= range.start) continue;
+    let segLine = range.start;
+    let segStart = startOff;
+    for (;;) {
+      let segEnd = raw.indexOf(0x0a, segStart);
+      if (segEnd === -1 || segEnd > endOff) segEnd = endOff;
+      lineSpans.set(segLine, raw.subarray(segStart, segEnd));
+      if (segEnd >= endOff) break;
+      segLine++;
+      segStart = segEnd + 1;
     }
   }
-  // Ref: docs/spec/search-and-read-evolution.md — exact splitCount-sized emitter (#454 round-1): one slot per split line joined by `\n` plus the trailing terminator when the last byte is LF; padding-by-repeated-newlines lost terminators at segment edges.
-  const syntheticParts: string[] = [];
-  for (let index = 0; index < scan.splitCount; index++) {
-    if (index > 0) syntheticParts.push("\n");
-    syntheticParts.push(lineTexts.get(index + 1) ?? "");
-  }
-  if (raw.length > 0 && raw[raw.length - 1] === 0x0a) syntheticParts.push("\n");
-  const syntheticText = syntheticParts.join("");
-  if (walkLines(syntheticText).total !== scan.splitCount) {
-    throw new Error("synthetic window text line total diverges from the raw split count");
-  }
-  return {
-    syntheticText,
-    lineTexts,
-    lfCount: scan.lfCount,
-    crCount: scan.crCount,
-    splitCount: scan.splitCount,
-    hadUtf8DecodeErrors: scan.hadUtf8DecodeErrors,
-  };
+  return emitRawWindowDecode(lineSpans, ranges, scan);
+}
+
+export function decodeRawWindowSpans(
+  capture: RawWindowCapture,
+  ranges: readonly { start: number; end: number }[],
+): RawWindowDecode {
+  return emitRawWindowDecode(capture.spans, ranges, capture.scan);
 }
 
 /**

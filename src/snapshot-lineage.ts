@@ -539,6 +539,7 @@ export function validatedLineageForLoadedView(
   view: LoadedSnapshotView | undefined | null,
 ): ValidatedSnapshotLineage | null {
   if (typeof view !== "object" || view === null) return null;
+  if (rowBoundLoadedViewMetas.get(view) === undefined) return null;
   const record = loadedViewRecords.get(view);
   if (record === undefined) return null;
   if (!Object.isFrozen(view)) return null;

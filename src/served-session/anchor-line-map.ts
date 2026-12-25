@@ -79,6 +79,8 @@ export function sliceServedLines(
   let start = 0;
   for (;;) {
     const breakAt = content.indexOf("\n", start);
+    // Ref: docs/spec/search-and-read-evolution.md — a trailing LF ends the last split line; the phantom line after it does not exist and must not be stored.
+    if (breakAt === -1 && start >= content.length && line > 1) break;
     const end = breakAt === -1 ? content.length : breakAt;
     if (wanted.has(line)) slices.set(line, content.slice(start, end));
     if (breakAt === -1 || line >= maxLine) break;

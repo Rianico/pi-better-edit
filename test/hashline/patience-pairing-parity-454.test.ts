@@ -52,12 +52,13 @@ function frozenStableBackbone(pins: readonly Pin[]): Pin[] {
   for (let i = 0; i < n; i++) {
     for (let j = 0; j < i; j++) {
       if (pins[j]!.currLine >= pins[i]!.currLine) continue;
-      if (
-        len[j]! + 1 > len[i]! ||
-        (len[j]! + 1 === len[i]! && bestDispEnding[j]! < bestDispEnding[i]! - disp(pins[i]!))
-      ) {
-        if (len[j]! + 1 > len[i]!) len[i] = len[j]! + 1;
-        bestDispEnding[i] = Math.min(bestDispEnding[i]!, bestDispEnding[j]! + disp(pins[i]!));
+      const candLen = len[j]! + 1;
+      const candDisp = bestDispEnding[j]! + disp(pins[i]!);
+      if (candLen > len[i]!) {
+        len[i] = candLen;
+        bestDispEnding[i] = candDisp;
+      } else if (candLen === len[i]! && candDisp < bestDispEnding[i]!) {
+        bestDispEnding[i] = candDisp;
       }
     }
   }
@@ -66,15 +67,23 @@ function frozenStableBackbone(pins: readonly Pin[]): Pin[] {
   for (let i = n - 1; i >= 0; i--) {
     for (let j = i + 1; j < n; j++) {
       if (pins[j]!.currLine <= pins[i]!.currLine) continue;
-      if (suffLen[j]! + 1 > suffLen[i]!) suffLen[i] = suffLen[j]! + 1;
-      if (suffLen[j]! + 1 === suffLen[i]!)
-        bestDispStarting[i] = Math.min(bestDispStarting[i]!, bestDispStarting[j]! + disp(pins[i]!));
+      const candLen = suffLen[j]! + 1;
+      const candDisp = bestDispStarting[j]! + disp(pins[i]!);
+      if (candLen > suffLen[i]!) {
+        suffLen[i] = candLen;
+        bestDispStarting[i] = candDisp;
+      } else if (candLen === suffLen[i]! && candDisp < bestDispStarting[i]!) {
+        bestDispStarting[i] = candDisp;
+      }
     }
   }
   let totalLen = 0;
   let totalDisp = Infinity;
   for (let i = 0; i < n; i++) {
-    if (len[i]! > totalLen) totalLen = len[i]!;
+    if (len[i]! > totalLen) {
+      totalLen = len[i]!;
+      totalDisp = Infinity;
+    }
     if (len[i]! === totalLen) totalDisp = Math.min(totalDisp, bestDispEnding[i]!);
   }
   const optimalAtRank = new Map<number, number>();
@@ -314,9 +323,11 @@ describe("pairLineage parity (#454)", () => {
     const alphabet: readonly (readonly [string, string])[] = [
       ["A", "a"],
       ["B", "b"],
+      ["C", "c"],
+      ["D", "d"],
     ];
     const sequences: (readonly [string, string])[][] = [[]];
-    for (let len = 1; len <= 4; len++) {
+    for (let len = 1; len <= 3; len++) {
       const prevBase = sequences.filter((s) => s.length === len - 1);
       for (const base of prevBase) {
         for (const sym of alphabet) sequences.push([...base, sym]);
@@ -356,6 +367,21 @@ describe("pairLineage parity (#454)", () => {
         sorted(oraclePairLineage(prev, curr, options)),
       );
     }
+  });
+
+  it("pins the trim:false swap case to the production backbone result", () => {
+    const prev = lines([
+      ["A", "a"],
+      ["B", "b"],
+      ["C", "c"],
+    ]);
+    const curr = lines([
+      ["A", "a"],
+      ["C", "c"],
+      ["B", "b"],
+    ]);
+    expect(sorted(pairLineage(prev, curr, { trim: false }))).toEqual([[1, 1]]);
+    expect(sorted(oraclePairLineage(prev, curr, { trim: false }))).toEqual([[1, 1]]);
   });
 
   it("sorts pairing entries exactly once per pairLineage call (single-sort contract)", () => {

@@ -16,6 +16,7 @@ import { valAccess } from "../validation.js";
 import { abortIf } from "../utils.js";
 import { visLines } from "../utils.js";
 import {
+  decodeRawWindowSpans,
   decodeRawWindows,
   decodeUtf8RawBytes,
   loadFileKindAndText,
@@ -174,8 +175,6 @@ export interface PrepareOptions {
   store?: import("../hash-store.js").HashStore;
   noPersist?: boolean;
   preloadedFile?: LFile;
-  /** Caller policy (#454 round-1): the composition layer passes this when an observer needs the full text, so the stat-hit window path edits disabled rather than core reading a global registry. */
-  needFullText?: boolean;
   leadingHeader?: string;
   foldMarkers?: boolean;
   /** Precomputed snapshot hash for `normalized` (#453 round-1 M2), already derived by an anchor-window plan; validated before use. */
@@ -187,9 +186,8 @@ export interface PrepareOptions {
  * when the request is not a plain positive-integer window this path can prove
  * (invalid windows fall through to the preview's own validation refusals).
  */
-function statWindowRanges(
+function requestedStatWindowRanges(
   options: PrepareOptions | undefined,
-  total: number,
 ): { start: number; end: number }[] | undefined {
   const positive = (value: number | undefined): boolean =>
     value === undefined || (Number.isInteger(value) && value >= 1);
@@ -198,18 +196,31 @@ function statWindowRanges(
     if (!options.windows.every((w) => positive(w.offset) && positive(w.limit))) return undefined;
     requested = options.windows.map((w) => ({
       start: w.offset - 1,
-      end: Math.min(w.offset - 1 + w.limit, total),
+      end: w.offset - 1 + w.limit,
     }));
   } else if (options?.offset !== undefined || options?.limit !== undefined) {
     if (!positive(options.offset) || !positive(options.limit)) return undefined;
     const start = (options.offset ?? 1) - 1;
     requested = [
-      { start, end: options.limit !== undefined ? Math.min(start + options.limit, total) : total },
+      {
+        start,
+        end: options.limit !== undefined ? start + options.limit : Number.MAX_SAFE_INTEGER,
+      },
     ];
   } else {
     return undefined;
   }
-  const intersecting = requested.filter((r) => r.start < total && r.end > r.start);
+  return mergeRanges(requested);
+}
+
+function statWindowRanges(
+  options: PrepareOptions | undefined,
+  total: number,
+): { start: number; end: number }[] | undefined {
+  const requested = requestedStatWindowRanges(options);
+  if (requested === undefined) return undefined;
+  const clamped = requested.map((r) => ({ start: r.start, end: Math.min(r.end, total) }));
+  const intersecting = clamped.filter((r) => r.start < total && r.end > r.start);
   return intersecting.length === 0 ? undefined : mergeRanges(intersecting);
 }
 
@@ -234,13 +245,18 @@ export async function prepareFile(
     (options?.windows !== undefined ||
       options?.offset !== undefined ||
       options?.limit !== undefined) &&
-    options?.needFullText !== true;
+    (options?.windows !== undefined ||
+      options?.offset !== undefined ||
+      options?.limit !== undefined);
+  // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md — ranges threaded into the raw load (#454 round-2) so only the requested window spans are retained, above the whole-file retention ceiling too.
+  const preloadRanges = statWindowCandidate ? requestedStatWindowRanges(options) : undefined;
   const file =
     options?.preloadedFile ??
     (await loadFileKindAndText(absolutePath, {
       ...(maxLines === undefined ? {} : { maxLines }),
       displayPath: path,
       ...(statWindowCandidate ? { rawOnly: true } : {}),
+      ...(preloadRanges !== undefined ? { windowRanges: preloadRanges } : {}),
     }));
   if (file.kind !== "text") {
     const resolved = await resolveTarget(absolutePath).catch(() => absolutePath);
@@ -320,20 +336,18 @@ export async function prepareFile(
   };
   let fastNorm: NormText | undefined;
   let fastWindow: ReturnType<typeof decodeRawWindows> | undefined;
-  if (
-    matched !== undefined &&
-    statWindowCandidate &&
-    file.kind === "text" &&
-    file.rawBytes !== undefined &&
-    file.rawBytes.length > 0
-  ) {
+  if (matched !== undefined && statWindowCandidate && file.kind === "text") {
     const ranges = statWindowRanges(options, matched.lineCount);
     if (ranges !== undefined) {
-      const decodedWin = decodeRawWindows(file.rawBytes, ranges);
-      const raw = file.rawBytes;
-      const hasBom = raw.length >= 3 && raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf;
+      const decodedWin =
+        file.windowCapture !== undefined
+          ? decodeRawWindowSpans(file.windowCapture, ranges)
+          : file.rawBytes !== undefined && file.rawBytes.length > 0
+            ? decodeRawWindows(file.rawBytes, ranges)
+            : undefined;
       if (
-        !hasBom &&
+        decodedWin !== undefined &&
+        !decodedWin.hasBom &&
         decodedWin.crCount === 0 &&
         decodedWin.splitCount === matched.lineCount &&
         (maxLines === undefined || decodedWin.splitCount <= maxLines)
@@ -493,9 +507,9 @@ export async function prepareFile(
     ...(resolvedLines !== undefined ? { lines: resolvedLines } : {}),
 
     endingCounts: norm.endingCounts,
-    ...(fastWindow !== undefined && file.kind === "text" && file.rawBytes !== undefined
+    ...(fastWindow !== undefined && file.kind === "text"
       ? {
-          rawBytes: file.rawBytes,
+          ...(file.rawBytes !== undefined ? { rawBytes: file.rawBytes } : {}),
           windowDecodedOnly: true,
           windowLineTexts: fastWindow.lineTexts,
         }

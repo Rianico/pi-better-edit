@@ -10,7 +10,13 @@ import { describe, expect, it, vi } from "vitest";
 import { realpath, writeFile } from "node:fs/promises";
 import { getText, setupIntegrationTest, withTempFile } from "../support/fixtures";
 import { loadHashStore } from "../../src/hash-store";
-import { clearServedSpanObserversForTests } from "../../src/served-spans.js";
+import {
+  addServedSpanObserver,
+  clearServedSpanObserversForTests,
+  type ServedSpanNotification,
+} from "../../src/served-spans.js";
+import { attachIOBridgeAdapter } from "../../src/integrations/pi-lens/io-bridge-adapter.js";
+import { SNIFF_BYTES } from "../../src/constants.js";
 import { fmtReadPreview, prepareFile } from "../../src/file-content/index.js";
 import {
   decodeRawWindows,
@@ -22,9 +28,14 @@ import { walkLines } from "../../src/file-content/line-walker.js";
 
 vi.mock("../../src/file-content/detection.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../src/file-content/detection.js")>();
-  return { ...actual, decodeUtf8RawBytes: vi.fn(actual.decodeUtf8RawBytes) };
+  return {
+    ...actual,
+    decodeUtf8RawBytes: vi.fn(actual.decodeUtf8RawBytes),
+    loadFileKindAndText: vi.fn(actual.loadFileKindAndText),
+  };
 });
 const decodeSpy = vi.mocked(decodeUtf8RawBytes);
+const loadSpy = vi.mocked(loadFileKindAndText);
 
 describe("decodeRawWindows (#454 unit)", () => {
   it("decodes only requested ranges and maps line texts at true positions", () => {
@@ -93,6 +104,15 @@ describe("decodeRawWindows (#454 unit)", () => {
     const preEof = decodeRawWindows(Buffer.from("a\nb\nc\nd\n"), [{ start: 1, end: 2 }]);
     expect(preEof.syntheticText).toBe("\nb\n\n\n");
     expect(walkLines(preEof.syntheticText).total).toBe(4);
+    expect(walkLines(preEof.syntheticText).total).toBe(4);
+  });
+
+  it("appends the synthetic terminator for a no-trailing-LF pre-EOF window", () => {
+    const decoded = decodeRawWindows(Buffer.from("a\nb\nc"), [{ start: 0, end: 1 }]);
+    expect(decoded.splitCount).toBe(3);
+    expect(decoded.syntheticText).toBe("a\n\n\n");
+    expect(walkLines(decoded.syntheticText).total).toBe(3);
+    expect(decoded.lineTexts.get(1)).toBe("a");
   });
 });
 
@@ -106,6 +126,14 @@ describe("UTF-8 DFA verdict (#454 round-1)", () => {
     expect(decodeUtf8RawBytes(Buffer.from([0xff])).hadUtf8DecodeErrors).toBe(true);
     expect(decodeUtf8RawBytes(Buffer.from([0xc0, 0x80])).hadUtf8DecodeErrors).toBe(true);
     expect(decodeUtf8RawBytes(Buffer.from([0xed, 0xa0, 0x80])).hadUtf8DecodeErrors).toBe(true);
+    expect(decodeUtf8RawBytes(Buffer.from([0xe0, 0x9f, 0x80])).hadUtf8DecodeErrors).toBe(true);
+    expect(decodeUtf8RawBytes(Buffer.from([0xf4, 0x90, 0x80, 0x80])).hadUtf8DecodeErrors).toBe(
+      true,
+    );
+    expect(decodeUtf8RawBytes(Buffer.from([0xe0, 0xa0, 0x80])).hadUtf8DecodeErrors).toBe(false);
+    expect(decodeUtf8RawBytes(Buffer.from([0xf4, 0x8f, 0xbf, 0xbf])).hadUtf8DecodeErrors).toBe(
+      false,
+    );
   });
 
   it("accepts valid multibyte text, including a literal U+FFFD", () => {
@@ -120,6 +148,44 @@ describe("UTF-8 DFA verdict (#454 round-1)", () => {
       const file = await loadFileKindAndText(path);
       expect(file.kind).toBe("text");
       if (file.kind === "text") expect(file.hadUtf8DecodeErrors).toBe(true);
+    });
+  });
+
+  it("validates a multibyte sequence split across the sniff/stream chunk boundary", async () => {
+    await withTempFile("chunk-boundary.bin", "placeholder\n", async ({ path }) => {
+      const euro = Buffer.from("\u20ac", "utf-8");
+      await writeFile(
+        path,
+        Buffer.concat([
+          Buffer.alloc(SNIFF_BYTES - 1, 0x61),
+          euro,
+          Buffer.from("\nsecond\n", "utf-8"),
+        ]),
+      );
+      const file = await loadFileKindAndText(path);
+      expect(file.kind).toBe("text");
+      if (file.kind === "text") {
+        expect(file.hadUtf8DecodeErrors).toBeUndefined();
+        expect(file.text).toContain("\u20ac");
+      }
+    });
+    await withTempFile("stream-boundary.bin", "placeholder\n", async ({ path }) => {
+      const streamBytes = 256 * 1024;
+      const pad = SNIFF_BYTES + streamBytes - 1;
+      await writeFile(
+        path,
+        Buffer.concat([
+          Buffer.alloc(pad, 0x62),
+          Buffer.from("\u20ac", "utf-8"),
+          Buffer.from("\n", "utf-8"),
+        ]),
+      );
+      const file = await loadFileKindAndText(path);
+      expect(file.kind).toBe("text");
+      if (file.kind === "text") {
+        expect(file.hadUtf8DecodeErrors).toBeUndefined();
+        expect(file.text).toContain("\u20ac");
+      }
     });
   });
 });
@@ -205,6 +271,186 @@ describe("stat-hit window decode (#454 integration)", () => {
         expect(prepared.preview).toContain("alpha");
         expect(prepared.preview).toContain("bravo");
         expect(prepared.served).toHaveLength(2);
+      },
+    );
+  });
+
+  it("serves a no-trailing-LF stat-hit window before EOF", async () => {
+    await withTempFile(
+      "stat-window-no-trailing-lf.txt",
+      "alpha\nbravo\ncharlie",
+      async ({ cwd, path }) => {
+        const { ctx, readTool } = setupIntegrationTest(cwd);
+        await readTool.execute(
+          "r0",
+          { file: "stat-window-no-trailing-lf.txt" },
+          undefined,
+          undefined,
+          ctx,
+        );
+        const store = await loadHashStore();
+        clearServedSpanObserversForTests();
+        decodeSpy.mockClear();
+        const prepared = await prepareFile(path, cwd, {
+          store,
+          noPersist: true,
+          render: "served",
+          offset: 1,
+          limit: 1,
+        });
+        expect(prepared.windowDecodedOnly).toBe(true);
+        expect(prepared.lineTotals.split).toBe(3);
+        expect(prepared.preview).toContain("alpha");
+        expect(decodeSpy).not.toHaveBeenCalled();
+      },
+    );
+  });
+
+  it("window-decodes above the 1MiB retention ceiling from captured spans in one read", async () => {
+    await withTempFile("stat-window-large.txt", "placeholder\n", async ({ cwd, path }) => {
+      const lineCount = 40_000;
+      const lines = Array.from(
+        { length: lineCount },
+        (_, i) => `line-${String(i).padStart(6, "0")}-xxxxxxxxxxxxxxxxxxxx`,
+      );
+      const content = lines.join("\n") + "\n";
+      expect(Buffer.byteLength(content)).toBeGreaterThan(1024 * 1024);
+      await writeFile(path, content);
+      const { ctx, readTool } = setupIntegrationTest(cwd);
+      await readTool.execute("r0", { file: "stat-window-large.txt" }, undefined, undefined, ctx);
+      const store = await loadHashStore();
+      clearServedSpanObserversForTests();
+      decodeSpy.mockClear();
+      loadSpy.mockClear();
+      const prepared = await prepareFile(path, cwd, {
+        store,
+        noPersist: true,
+        render: "served",
+        offset: 2,
+        limit: 2,
+      });
+      expect(prepared.windowDecodedOnly).toBe(true);
+      expect(prepared.statAdoption).toBeDefined();
+      expect(loadSpy).toHaveBeenCalledTimes(1);
+      expect(decodeSpy).not.toHaveBeenCalled();
+      expect(prepared.lineTotals.split).toBe(lineCount);
+      expect(prepared.preview).toContain("line-000001");
+      expect(prepared.preview).toContain("line-000002");
+      expect(prepared.preview).not.toContain("line-000003");
+      expect(prepared.windowLineTexts?.get(2)).toBe(lines[1]);
+      expect(prepared.windowLineTexts?.get(3)).toBe(lines[2]);
+    });
+  });
+
+  it("falls back to full decode for CRLF and BOM stat-hit windows", async () => {
+    await withTempFile(
+      "stat-window-crlf.txt",
+      "alpha\r\nbravo\r\ncharlie\r\n",
+      async ({ cwd, path }) => {
+        const { ctx, readTool } = setupIntegrationTest(cwd);
+        await readTool.execute("r0", { file: "stat-window-crlf.txt" }, undefined, undefined, ctx);
+        const store = await loadHashStore();
+        clearServedSpanObserversForTests();
+        const prepared = await prepareFile(path, cwd, {
+          store,
+          noPersist: true,
+          render: "served",
+          offset: 1,
+          limit: 1,
+        });
+        expect(prepared.windowDecodedOnly).toBeUndefined();
+        expect(prepared.endingCounts?.crlf).toBe(3);
+        expect(prepared.preview).toContain("alpha");
+        expect(prepared.normalized).toContain("alpha\nbravo");
+      },
+    );
+    await withTempFile("stat-window-bom.txt", "placeholder\n", async ({ cwd, path }) => {
+      await writeFile(
+        path,
+        Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from("alpha\nbravo\n")]),
+      );
+      const { ctx, readTool } = setupIntegrationTest(cwd);
+      await readTool.execute("r0", { file: "stat-window-bom.txt" }, undefined, undefined, ctx);
+      const store = await loadHashStore();
+      clearServedSpanObserversForTests();
+      const prepared = await prepareFile(path, cwd, {
+        store,
+        noPersist: true,
+        render: "served",
+        offset: 1,
+        limit: 1,
+      });
+      expect(prepared.windowDecodedOnly).toBeUndefined();
+      expect(prepared.normalized.startsWith("\ufeff")).toBe(false);
+      expect(prepared.preview).toContain("alpha");
+    });
+  });
+
+  it("runs the fast path with the real IO-bridge observer attached and still delivers content", async () => {
+    await withTempFile(
+      "stat-window-observer.txt",
+      "alpha\nbravo\ncharlie\ndelta\n",
+      async ({ cwd, path }) => {
+        const { ctx, readTool } = setupIntegrationTest(cwd);
+        await readTool.execute(
+          "r0",
+          { file: "stat-window-observer.txt" },
+          undefined,
+          undefined,
+          ctx,
+        );
+        const entries: Array<Record<string, unknown>> = [];
+        const bridgeKey = Symbol.for("pi-lens:io-bridge");
+        const bridgeHost = globalThis as Record<symbol, unknown>;
+        const previousBridge = bridgeHost[bridgeKey];
+        bridgeHost[bridgeKey] = {
+          version: 2,
+          record: (entry: unknown): unknown => {
+            entries.push(entry as Record<string, unknown>);
+            return { read: { accepted: true }, mutate: { accepted: true } };
+          },
+        };
+        const detachBridge = attachIOBridgeAdapter({ getCwd: () => cwd });
+        const notifications: ServedSpanNotification[] = [];
+        const detachCapture = addServedSpanObserver((n) => notifications.push(n));
+        try {
+          const store = await loadHashStore();
+          decodeSpy.mockClear();
+          loadSpy.mockClear();
+          const prepared = await prepareFile(path, cwd, {
+            store,
+            noPersist: true,
+            render: "served",
+            offset: 1,
+            limit: 2,
+          });
+          expect(prepared.windowDecodedOnly).toBe(true);
+          expect(decodeSpy).not.toHaveBeenCalled();
+          expect(loadSpy).toHaveBeenCalledTimes(1);
+          notifications.length = 0;
+          entries.length = 0;
+          await readTool.execute(
+            "r1",
+            { file: "stat-window-observer.txt", windows: [{ offset: 1, limit: 2 }] },
+            undefined,
+            undefined,
+            ctx,
+          );
+          const withContent = notifications.find((n) => n.content !== undefined);
+          expect(withContent?.content).toBe("alpha\nbravo\ncharlie\ndelta\n");
+          const readEntry = entries.find(
+            (e) => (e.read as Record<string, unknown> | undefined)?.content !== undefined,
+          );
+          const bridgeRead = readEntry?.read as Record<string, unknown> | undefined;
+          expect(bridgeRead?.content).toContain("alpha");
+          expect(bridgeRead?.content).toContain("bravo");
+        } finally {
+          detachCapture();
+          detachBridge();
+          if (previousBridge === undefined) delete bridgeHost[bridgeKey];
+          else bridgeHost[bridgeKey] = previousBridge;
+          clearServedSpanObserversForTests();
+        }
       },
     );
   });
