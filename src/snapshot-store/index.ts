@@ -1134,10 +1134,11 @@ export async function adoptStatSnapshotFor(
     } catch (error) {
       try {
         store.db.exec("ROLLBACK");
-        clearValidatedLineageChunkCache(store.db);
       } catch (rollbackError: unknown) {
         console.error("[snapshot-store] failed to rollback stat adoption:", rollbackError);
       }
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — clear AFTER the rollback try-catch (persist/reclaim pattern): a failing ROLLBACK must not skip cache invalidation (round-4).
+      clearValidatedLineageChunkCache(store.db);
       throw error;
     }
   });
@@ -1681,7 +1682,6 @@ function materializeSnapshot(
       } catch (error) {
         try {
           store.db.exec("ROLLBACK");
-          clearValidatedLineageChunkCache(store.db);
         } catch (rollbackError: unknown) {
           reportDiagnostic(
             "snapshot-store",
@@ -1689,6 +1689,8 @@ function materializeSnapshot(
             rollbackError,
           );
         }
+        // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — clear AFTER the rollback try-catch: a failing ROLLBACK must not skip cache invalidation (round-4).
+        clearValidatedLineageChunkCache(store.db);
         throw error;
       }
     });
@@ -1759,7 +1761,6 @@ function materializeBatch(
       } catch (error) {
         try {
           store.db.exec("ROLLBACK");
-          clearValidatedLineageChunkCache(store.db);
         } catch (rollbackError: unknown) {
           reportDiagnostic(
             "snapshot-store",
@@ -1767,6 +1768,8 @@ function materializeBatch(
             rollbackError,
           );
         }
+        // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — clear AFTER the rollback try-catch: a failing ROLLBACK must not skip cache invalidation (round-4).
+        clearValidatedLineageChunkCache(store.db);
         throw error;
       }
     });

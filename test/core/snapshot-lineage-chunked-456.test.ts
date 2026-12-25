@@ -30,12 +30,14 @@ import {
   parseChunkManifest,
   persistLineageChunks,
   resolveSnapshotLineageBytes,
+  clearValidatedLineageChunkCache,
   lineageChunkHash,
   reclaimUnreferencedLineageChunks,
-  seedValidatedLineageChunkForTests,
+  seedValidatedLineageChunk_TEST_ONLY,
   deleteUnreferencedLineageChunks,
   xxh32Bytes,
 } from "../../src/snapshot-lineage.js";
+import { retireAbsentLeasesInRange } from "../../src/served-session/session.js";
 import {
   fixtureLineageBytes,
   fixtureLineageFromAnchors,
@@ -1351,7 +1353,7 @@ describe("round-3 remediation (#456)", () => {
         firstHash,
       );
       db.prepare("UPDATE snapshot_chunk_bytes SET generation = ? WHERE id = 1").run(generation);
-      seedValidatedLineageChunkForTests(db, hexOf(firstHash), colliding, generation);
+      seedValidatedLineageChunk_TEST_ONLY(db, hexOf(firstHash), colliding, generation);
       expect(persistLineageChunks(db, packed, { manifest, lineCount: count })).toEqual(manifest);
       const healed = db
         .prepare("SELECT data FROM lineage_chunks WHERE chunk_hash = ?")
@@ -1371,6 +1373,8 @@ describe("round-3 remediation (#456)", () => {
       });
       const { manifest } = chunkPackedLineageBytes(packed);
       persistLineageChunks(db, packed);
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — clear the validated+assembled caches so assemble takes the cache-MISS fetch path (post-fetch stamp via rememberValidatedLineageChunk at the pre-fetch generation), not the memcmp cache-hit branch the warm persist cache would otherwise serve (round-4 refutability fix).
+      clearValidatedLineageChunkCache(db);
       const firstHash = parseChunkManifest(manifest, count)![0]!;
       // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — bump the generation via a second connection after the fetch rows materialize but before validation stamps them.
       const rival = new DatabaseSync(hashStorePath(), { defensive: false } as never);
@@ -1496,6 +1500,65 @@ describe("round-3 remediation (#456)", () => {
     });
   });
 
+  it("rollback ABA: high-water resets on generation decrease so consecutive warm edits after a rolled-back bump still skip-fetch", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      const count = 5120;
+      const packed = fixtureLineageFromAnchors(hashesFor(count), {
+        lineIds: hashesFor(count).map((_, i) => i + 1),
+      });
+      const { manifest } = chunkPackedLineageBytes(packed);
+      persistLineageChunks(db, packed);
+      expect(assembleChunkedLineageBytes(db, manifest, count)).toEqual(packed);
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — explicit txn: insert a dummy chunk (trigger bumps the generation), observe the bumped generation via an assemble inside the txn (raises the high-water), then ROLLBACK restores the pre-txn generation below the high-water (round-4 ABA regression).
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const dummy = new Uint8Array(16).fill(9);
+        db.prepare("INSERT OR IGNORE INTO lineage_chunks (chunk_hash, data) VALUES (?, ?)").run(
+          lineageChunkHash(dummy),
+          dummy,
+        );
+        expect(assembleChunkedLineageBytes(db, manifest, count)).toEqual(packed);
+      } finally {
+        db.exec("ROLLBACK");
+      }
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — Re-warm once: the first post-rollback generation read may ABA-clear stamps/assembled entries, but the high-water must reset so later reads do not re-clear.
+      persistLineageChunks(db, packed, { manifest, lineCount: count });
+      expect(assembleChunkedLineageBytes(db, manifest, count)).toEqual(packed);
+      const assembledProbe = countChunkFetchesIn(db);
+      try {
+        expect(assembleChunkedLineageBytes(db, manifest, count)).toEqual(packed);
+      } finally {
+        assembledProbe.restore();
+      }
+      expect(assembledProbe.fetched).toEqual([]);
+      const editOnce = (
+        base: Uint8Array,
+        baseManifest: Uint8Array,
+        line: number,
+      ): { changed: Uint8Array; changedManifest: Uint8Array } => {
+        const changed = Uint8Array.from(base);
+        changed[line * 16 + 4] ^= 0xff;
+        const probe = countChunkFetchesIn(db);
+        let changedManifest: Uint8Array;
+        try {
+          changedManifest = persistLineageChunks(db, changed, {
+            manifest: baseManifest,
+            lineCount: count,
+          });
+        } finally {
+          probe.restore();
+        }
+        expect(probe.fetched).toEqual([]);
+        expect(assembleChunkedLineageBytes(db, changedManifest, count)).toEqual(changed);
+        return { changed, changedManifest };
+      };
+      const first = editOnce(packed, manifest, 2500);
+      editOnce(first.changed, first.changedManifest, 100);
+    });
+  });
+
   it("same-length corrupt predecessor with a cold cache byte-compares and heals", async () => {
     await withTempHome(async () => {
       const store = await loadHashStore();
@@ -1566,6 +1629,95 @@ describe("round-3 remediation (#456)", () => {
         }
       ).retired_at;
       expect(retiredAt).toBeNull();
+    });
+  });
+
+  it("retirement defers when absence cannot be proven: no resolver, and a corrupt out-of-page chunk under stat adoption", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      const path = "/deferral.ts";
+      const count = 3000;
+      const statKey = "stat-deferral";
+      const content = contentFor(count);
+      const snapshotHash = snapshotHashFor(content);
+      upsertSnapshot(
+        store,
+        {
+          path,
+          snapshotHash,
+          lineCount: count,
+          hashes: hashesFor(count),
+          content,
+          lineIds: hashesFor(count).map((_, i) => i + 1),
+        },
+        { statKey },
+      );
+      const insertLease = db.prepare(
+        "INSERT INTO served_leases (session_id, file_path, anchor, line_id, canon_hash, served_snapshot_hash, served_line_number, updated_at, retired_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+      );
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — live line 2500 (chunk 2, outside the served first page) bound to another snapshot.
+      insertLease.run(
+        "other-session",
+        path,
+        encodeAnchor(2499),
+        2500,
+        "0",
+        "other-hash",
+        2500,
+        1000,
+      );
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — absent line_id bound to the other snapshot: retireable only on a complete-lineage proof.
+      insertLease.run(
+        "other-session-2",
+        path,
+        encodeAnchor(2999),
+        999999,
+        "0",
+        "other-hash",
+        3000,
+        1000,
+      );
+      const retiredAt = (session: string) =>
+        (
+          db.prepare("SELECT retired_at FROM served_leases WHERE session_id = ?").get(session) as {
+            retired_at: number | null;
+          }
+        ).retired_at;
+      const manifest = (
+        db
+          .prepare("SELECT lineage FROM file_snapshots WHERE snapshot_hash = ?")
+          .get(snapshotHash) as {
+          lineage: Uint8Array;
+        }
+      ).lineage;
+      const range = assembleChunkedLineageRangeBytes(db, manifest, count, 0, 1024);
+      expect(range).not.toBeNull();
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — no resolver (undefined): the out-of-range candidates cannot be proven absent, so retirement defers and touches nothing (round-4 deferral branch).
+      retireAbsentLeasesInRange(db, path, snapshotHash, 2000, [range!]);
+      expect(retiredAt("other-session")).toBeNull();
+      expect(retiredAt("other-session-2")).toBeNull();
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — corrupt the out-of-page chunk (index 2 holds line 2500) while the served page (chunk 0) still validates: stat adoption commits, but the full-lineage resolver returns null and retirement defers instead of spuriously retiring.
+      const thirdHash = parseChunkManifest(manifest, count)![2]!;
+      const originalThird = db
+        .prepare("SELECT data FROM lineage_chunks WHERE chunk_hash = ?")
+        .get(thirdHash) as { data: Uint8Array };
+      const corrupt = Uint8Array.from(originalThird.data);
+      corrupt[100] ^= 0xff;
+      db.prepare("UPDATE lineage_chunks SET data = ? WHERE chunk_hash = ?").run(corrupt, thirdHash);
+      const committed = await adoptStatSnapshotFor(
+        { path, statKey, snapshotHash },
+        {
+          retireLeases: true,
+          leases: {
+            sessionKey: "adopter",
+            rows: [{ position: 100, hash: hashesFor(count)[100]! }],
+          },
+        },
+      );
+      expect(committed).toBe(true);
+      expect(retiredAt("other-session")).toBeNull();
+      expect(retiredAt("other-session-2")).toBeNull();
     });
   });
 

@@ -1124,11 +1124,17 @@ export function clearValidatedLineageChunkCache(db: DatabaseSync): void {
   const cache = validatedLineageChunkCacheOf(db);
   cache.byHash.clear();
   cache.totalBytes = 0;
+  // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — reset the high-water too: a stale rolled-back generation must not make every later chunkGeneration() re-clear freshly stamped entries (#456 round-4 ABA fix).
+  cache.highestGenerationSeen = null;
   clearValidatedLineageChunkStamps(db);
 }
 
-/** Test seam (#456): seed the validated-chunk cache directly so tests can stage the post-race cache state (different bytes under a current-generation stamp) that a real dual-XXH32 collision would produce. */
-export function seedValidatedLineageChunkForTests(
+/**
+ * TEST-ONLY seam (#456): seed the validated-chunk cache directly so tests can stage the post-race cache state (different bytes under a current-generation stamp) that a real dual-XXH32 collision would produce.
+ *
+ * PERIL: this forges validated-cache trust — arbitrary bytes under an arbitrary stamp. NEVER call from production code; the validated cache (and `rememberValidatedLineageChunk`) is module-private, so a test-support module cannot reach it without this export, which is why it stays here under a TEST_ONLY name instead of moving to `test/support/`.
+ */
+export function seedValidatedLineageChunk_TEST_ONLY(
   db: DatabaseSync,
   hashHex: string,
   data: Uint8Array,
@@ -1143,6 +1149,8 @@ function observeChunkGeneration(db: DatabaseSync, generation: number | null): vo
   const cache = validatedLineageChunkCacheOf(db);
   if (cache.highestGenerationSeen !== null && generation < cache.highestGenerationSeen) {
     clearValidatedLineageChunkStamps(db);
+    // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — lower the high-water to the observed generation: leaving the stale pre-rollback high-water in place would re-clear stamps/assembled entries on EVERY subsequent chunkGeneration() read until the generation climbed back past it, permanently disabling skip-fetch + the assembled cache (#456 round-4 ABA fix).
+    cache.highestGenerationSeen = generation;
   }
   if (cache.highestGenerationSeen === null || generation > cache.highestGenerationSeen) {
     cache.highestGenerationSeen = generation;

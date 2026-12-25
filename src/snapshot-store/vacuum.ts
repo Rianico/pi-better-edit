@@ -578,7 +578,6 @@ function deleteVacuumSnapshots(
     } catch (error) {
       try {
         db.exec("ROLLBACK");
-        clearValidatedLineageChunkCache(db);
       } catch (rollbackError: unknown) {
         reportDiagnostic(
           "snapshot-store",
@@ -586,6 +585,8 @@ function deleteVacuumSnapshots(
           rollbackError,
         );
       }
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — clear AFTER the rollback try-catch: a failing ROLLBACK must not skip cache invalidation (round-4).
+      clearValidatedLineageChunkCache(db);
       throw error;
     }
   });
