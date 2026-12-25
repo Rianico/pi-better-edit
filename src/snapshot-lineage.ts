@@ -409,27 +409,52 @@ export interface LoadedSnapshotView {
   lineIds(): Uint32Array;
   /** One pass over the records; `rawHashes` is `undefined` when any row lacks raw evidence. */
   digests(): { canonHashes: Uint32Array; rawHashes: Uint32Array | undefined };
-  /** A copy of the packed 16-byte lineage records (validated at mint; safe to retain and splice). */
-  lineageBytes(): Uint8Array;
   entries(): DecodedSnapshotLineageLine[];
 }
 
 /**
- * Provenance brand for loaded views (#453 round-2): only `makeLoadedSnapshotView` (reached via
- * `loadedSnapshotViewFromBlob` / the store's bound-lineage path) can mint a member, and
- * `WeakSet` membership cannot be forged by a structurally-identical plain object. Store seams
- * that skip validation on a view's word must ask `isBrandedLoadedSnapshotView` first.
+ * Provenance brands for loaded views (#453 round-3): `brandedLoadedSnapshotViews` marks any
+ * view minted inside this module. That alone is NOT skip-trusted provenance — a caller can mint
+ * an unbound view via the public `loadedSnapshotViewFromBlob` with any claimed identity.
+ * Skip/identity consumers must instead require a ROW-bound brand: `rowBoundLoadedViewMeta`
+ * returns the `{path, snapshotId, snapshotHash}` recorded only by
+ * `makeLoadedSnapshotViewFromRow`, the internal constructor the store uses with a committed
+ * row it actually read. Views from `loadedSnapshotViewFromBlob` carry no row brand.
  */
 const brandedLoadedSnapshotViews = new WeakSet<object>();
 
-/** True only for a view minted inside this module — never for a cast plain-object spoof. */
+/** The committed-row identity a row-bound view was minted from. */
+export interface RowBoundLoadedViewMeta {
+  readonly path: string;
+  readonly snapshotId: number;
+  readonly snapshotHash: string;
+}
+
+const rowBoundLoadedViewMetas = new WeakMap<object, RowBoundLoadedViewMeta>();
+
+/** True only for a view minted inside this module — never for a cast plain-object spoof. This says nothing about row provenance; use `rowBoundLoadedViewMeta` for that. */
 export function isBrandedLoadedSnapshotView(
   view: LoadedSnapshotView | undefined | null,
 ): view is LoadedSnapshotView {
   return typeof view === "object" && view !== null && brandedLoadedSnapshotViews.has(view);
 }
 
-function makeLoadedSnapshotView(record: BoundSnapshotLineage): LoadedSnapshotView {
+/**
+ * The row-bound meta for a view minted from a committed store row, or `null` for every other
+ * view (caller-minted via `loadedSnapshotViewFromBlob`, or a spoof). Provenance consumers
+ * (snapshot-store skip/identity seams, finalize) gate on this, never on structural fields.
+ */
+export function rowBoundLoadedViewMeta(
+  view: LoadedSnapshotView | undefined | null,
+): RowBoundLoadedViewMeta | null {
+  if (typeof view !== "object" || view === null) return null;
+  return rowBoundLoadedViewMetas.get(view) ?? null;
+}
+
+function makeLoadedSnapshotView(
+  record: BoundSnapshotLineage,
+  rowMeta?: RowBoundLoadedViewMeta,
+): LoadedSnapshotView {
   const { bytes, lineCount, snapshotId, snapshotHash } = record;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let idsCache: Uint32Array | undefined;
@@ -504,16 +529,18 @@ function makeLoadedSnapshotView(record: BoundSnapshotLineage): LoadedSnapshotVie
       };
     },
     entries: () => decodeAllLinesInBytes(bytes, lineCount),
-    lineageBytes: () => bytes.slice(),
   };
   Object.freeze(loaded);
   brandedLoadedSnapshotViews.add(loaded);
+  if (rowMeta !== undefined) rowBoundLoadedViewMetas.set(loaded, Object.freeze({ ...rowMeta }));
   return loaded;
 }
 
 /**
  * Validates one persisted BLOB (exact length + anchor spellings) and copies it into private
  * backing bytes, so later caller mutation of `blob` cannot reach the view or its lazy caches.
+ * The view carries NO row-bound brand: the caller-supplied identity is a claim, not provenance,
+ * so skip/identity consumers must reject it (`rowBoundLoadedViewMeta` returns `null`).
  */
 export function loadedSnapshotViewFromBlob(
   blob: Uint8Array | ArrayBuffer | null | undefined,
@@ -528,6 +555,32 @@ export function loadedSnapshotViewFromBlob(
   if (validated === null) return null;
   const internalBytes = validated.slice();
   return makeLoadedSnapshotView({ bytes: internalBytes, lineCount, snapshotId, snapshotHash });
+}
+
+/**
+ * The ONLY row-bound constructor (#453 round-3): mints a view stamped with the committed
+ * row's `{path, snapshotId, snapshotHash}`. Internal-exported for the snapshot store's lookup
+ * paths (`getSnapshotView`); calling it with an identity the caller did not read from a
+ * committed row would forge provenance, so production callers must pass a row they read.
+ */
+export function makeLoadedSnapshotViewFromRow(row: {
+  path: string;
+  snapshotId: number;
+  snapshotHash: string;
+  lineCount: number;
+  lineage: Uint8Array | ArrayBuffer | null | undefined;
+}): LoadedSnapshotView | null {
+  const { path, snapshotId, snapshotHash, lineCount } = row;
+  if (typeof path !== "string" || path.length === 0) return null;
+  if (!Number.isSafeInteger(snapshotId) || snapshotId < 0) return null;
+  if (typeof snapshotHash !== "string" || snapshotHash.length === 0) return null;
+  const validated = validateSnapshotLineageBlob(row.lineage, lineCount);
+  if (validated === null) return null;
+  const internalBytes = validated.slice();
+  return makeLoadedSnapshotView(
+    { bytes: internalBytes, lineCount, snapshotId, snapshotHash },
+    { path, snapshotId, snapshotHash },
+  );
 }
 
 /** True only for a prepared bound lineage whose identity equals the given snapshot row. */

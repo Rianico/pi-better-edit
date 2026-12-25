@@ -101,6 +101,25 @@ export function xxh32Ascii(input: string, seed = 0): number {
   return h >>> 0;
 }
 
+/**
+ * The single snapshot-epoch shape validator (#453 round-3): exactly three `:`-separated parts,
+ * digit canon/generation, and a 16-hex checksum STRING (leading zeros preserved, never routed
+ * through `Number`). Lives here because both `snapshot-store/epoch.ts` and `hash-identity.ts`
+ * must use it and neither may import the other (epoch already imports hash-identity constants;
+ * hasher imports neither), keeping the dependency acyclic.
+ */
+export function parseSnapshotEpochShape(
+  hash: string | null | undefined,
+): { canonVersion: number; anchorGeneration: number; checksum: string } | undefined {
+  if (typeof hash !== "string") return undefined;
+  const parts = hash.split(":");
+  if (parts.length !== 3) return undefined;
+  const [canon, generation, checksum] = parts;
+  if (canon === undefined || generation === undefined || checksum === undefined) return undefined;
+  if (!/^\d+$/.test(canon) || !/^\d+$/.test(generation)) return undefined;
+  if (checksum.length !== 16 || !/^[0-9a-f]+$/.test(checksum)) return undefined;
+  return { canonVersion: Number(canon), anchorGeneration: Number(generation), checksum };
+}
 export function xxh32(input: string, seed = 0): number {
   const hasher = getH();
   const ascii = xxh32Ascii(input, seed);

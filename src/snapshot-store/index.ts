@@ -6,7 +6,7 @@ import {
   CANON_VERSION,
   ANCHOR_GENERATION,
   fillLineDigests,
-  isBrandedLineDigests,
+  brandedLineDigestsOf,
   lineDigestsU32,
 } from "../hashline/hash-identity.js";
 import {
@@ -17,8 +17,8 @@ import {
   encodeAndBindCheckedSnapshotLineageColumns,
   prepareSnapshotLineage,
   validateSnapshotLineageBlob,
-  isBrandedLoadedSnapshotView,
-  loadedSnapshotViewFromBlob,
+  makeLoadedSnapshotViewFromRow,
+  rowBoundLoadedViewMeta,
   type LoadedSnapshotView,
   type ValidatedSnapshotLineage,
 } from "../snapshot-lineage.js";
@@ -46,13 +46,13 @@ import { pairLineage, type LineageLine } from "../hashline/patience-pairing.js";
 import { vacuumSnapshots } from "./vacuum.js";
 import type { VacuumResult } from "./vacuum.js";
 
-export { isCurrentRawAnchorGeneration, isCurrentSnapshotEpoch } from "./epoch.js";
+export { isCurrentRawAnchorGeneration, isCurrentSnapshotEpoch, parseEpoch } from "./epoch.js";
 export { vacuumSnapshots };
 export { snapshotIOFor } from "./snapshot-io.js";
 export type { HashSnapshotIO, HashSnapshotUpsertOptions } from "./snapshot-io.js";
 export type { SnapshotLineageLine } from "./snapshot-io.js";
 export type { LoadedSnapshotView } from "../snapshot-lineage.js";
-export { isBrandedLoadedSnapshotView } from "../snapshot-lineage.js";
+export { rowBoundLoadedViewMeta } from "../snapshot-lineage.js";
 export type { VacuumResult };
 export {
   VACUUM_GLOBAL_BUDGET_BYTES,
@@ -336,36 +336,42 @@ export function snapshotHashFor(content: string): string {
   return cacheKey(contentChecksum(content));
 }
 
-/** Line count of `content` without materializing the split array (walk total equals `splitLines(content).length`). */
+/** Line count of `content` without materializing the split array (walk total equals `splitLines(content).length`, with empty content counting zero lines). */
 function contentLineCount(content: string): number {
-  return walkLines(content).total;
+  return content === "" ? 0 : walkLines(content).total;
 }
 
 /**
- * The one fail-closed view-consumption gate (#453 round-2): a loaded view is honored only when it
- * is brand-minted by the lineage module, a precomputed snapshot hash was actually supplied, and
- * the view names that exact hash at the exact line count. Anything else — a cast plain-object
- * spoof, a view from another row, a missing precomputed hash — is ignored and the caller falls
- * through to the committed lookup.
+ * The one fail-closed view-consumption gate (#453 round-3): a loaded view is honored only when
+ * it carries a ROW-bound brand for exactly this path, a precomputed snapshot hash was supplied
+ * naming the current epoch, and the view names that exact hash at the exact line count with
+ * the row's snapshot id. Caller-minted (`loadedSnapshotViewFromBlob`) views carry no row brand
+ * and are always rejected here, as are spoofs and cross-row/cross-path views.
  */
 function trustedLoadedView(
   view: LoadedSnapshotView | undefined,
   precomputedSnapshotHash: string | undefined,
   lineCount: number,
+  expectedPath: string,
 ): LoadedSnapshotView | undefined {
   if (view === undefined || precomputedSnapshotHash === undefined) return undefined;
-  if (!isBrandedLoadedSnapshotView(view)) return undefined;
+  if (!isCurrentSnapshotEpoch(precomputedSnapshotHash)) return undefined;
+  const meta = rowBoundLoadedViewMeta(view);
+  if (meta === null) return undefined;
+  if (meta.path !== expectedPath) return undefined;
+  if (meta.snapshotId !== view.snapshotId || meta.snapshotHash !== view.snapshotHash)
+    return undefined;
   if (view.snapshotHash !== precomputedSnapshotHash || view.lineCount !== lineCount)
     return undefined;
   return view;
 }
 
 /**
- * Content-bound snapshot-row lookup (#453 round-2): a precomputed key is honored only when it
- * names the current epoch AND the row it finds carries this content's line count. A key whose
- * row carries a different line count is ignored and the lookup recomputes the content hash —
- * the row under the real key, when it exists, is the only honest hit. An absent row is a plain
- * miss: the caller's precomputed key already names this content, so no checksum is recomputed.
+ * Content-bound snapshot-row lookup (#453 round-3): a supplied precomputed key is verified
+ * against `content` here — the snapshot hash is recomputed (one checksum) and the supplied key
+ * is honored only on equality. A stale key (same line count, different content included) is
+ * never trusted: the lookup proceeds under the computed key, so the row returned is always
+ * the row for this content. A row whose line count disagrees with the content is a miss.
  */
 function lookupSnapshotRow(
   stmts: ReturnType<typeof snapshotStmts>,
@@ -373,15 +379,16 @@ function lookupSnapshotRow(
   content: string,
   precomputedSnapshotHash: string | undefined,
 ): SnapshotRef | undefined {
-  if (precomputedSnapshotHash !== undefined && isCurrentSnapshotEpoch(precomputedSnapshotHash)) {
-    const row = stmts.findSnapshot(path, precomputedSnapshotHash);
-    if (row === undefined) return undefined;
-    if (row.line_count === contentLineCount(content)) return row;
-    const computed = cacheKey(contentChecksum(content));
-    if (computed === precomputedSnapshotHash) return undefined;
-    return stmts.findSnapshot(path, computed);
-  }
-  return stmts.findSnapshot(path, cacheKey(contentChecksum(content)));
+  const computed = cacheKey(contentChecksum(content));
+  const key =
+    precomputedSnapshotHash !== undefined &&
+    isCurrentSnapshotEpoch(precomputedSnapshotHash) &&
+    precomputedSnapshotHash === computed
+      ? precomputedSnapshotHash
+      : computed;
+  const row = stmts.findSnapshot(path, key);
+  if (row === undefined) return undefined;
+  return row.line_count === contentLineCount(content) ? row : undefined;
 }
 
 /** The compact committed lineage rows of `content`'s snapshot, or `undefined` on a cache miss or
@@ -417,6 +424,7 @@ export function positionsByIdentity(
     snapshotView,
     precomputedSnapshotHash,
     contentLineCount(content),
+    path,
   );
   if (trustedView !== undefined) {
     const ids = trustedView.lineIds();
@@ -455,7 +463,7 @@ export function lineIdsByLine(
 ): (number | null)[] {
   const lines = precomputedLines ?? splitLines(content);
   const ids: (number | null)[] = Array.from<number | null>({ length: lines.length }).fill(null);
-  const trustedView = trustedLoadedView(snapshotView, precomputedSnapshotHash, lines.length);
+  const trustedView = trustedLoadedView(snapshotView, precomputedSnapshotHash, lines.length, path);
   if (trustedView !== undefined) {
     const viewIds = trustedView.lineIds();
     for (let index = 0; index < viewIds.length; index++) ids[index] = viewIds[index]!;
@@ -583,9 +591,13 @@ export function getSnapshotView(
     return undefined;
   };
   if (row.anchor_generation !== ANCHOR_GENERATION) return refuse();
-  const view = loadedSnapshotViewFromBlob(row.lineage, row.line_count, {
+  if (!isCurrentSnapshotEpoch(row.snapshot_hash)) return refuse();
+  const view = makeLoadedSnapshotViewFromRow({
+    path,
     snapshotId: row.snapshot_id,
     snapshotHash: row.snapshot_hash,
+    lineCount: row.line_count,
+    lineage: row.lineage,
   });
   if (view === null) return refuse();
   const viewAnchors = view.anchors();
@@ -1110,6 +1122,11 @@ function materializeSnapshotInTxn(
   plan: MaterializePlan,
 ): MaterializedSnapshot | undefined {
   const { path, snapshotHash, lineCount, hashes, content, lineTable, lineIds } = descriptor;
+  if (!isCurrentSnapshotEpoch(snapshotHash)) {
+    throw new DomainError("E_INTERNAL_INVARIANT", {
+      message: `Refusing to materialize snapshot outside the current epoch: ${JSON.stringify(snapshotHash)}.`,
+    });
+  }
   const { retireLeases, leases, servedMirror, statKey, lines: planLines } = plan;
   const stmts = snapshotStmts(store.db);
   const meta = stmts.findSnapshotMeta(path, snapshotHash);
@@ -1124,10 +1141,14 @@ function materializeSnapshotInTxn(
     stmts.countActiveLeases(path) === 0
   ) {
     const view = descriptor.snapshotView;
+    const viewMeta = rowBoundLoadedViewMeta(view);
     const viewAnchors =
       view !== undefined &&
-      isBrandedLoadedSnapshotView(view) &&
-      view.snapshotId === meta.snapshot_id
+      viewMeta !== null &&
+      viewMeta.path === path &&
+      viewMeta.snapshotId === meta.snapshot_id &&
+      viewMeta.snapshotHash === snapshotHash &&
+      isCurrentSnapshotEpoch(view.snapshotHash)
         ? view.anchors()
         : undefined;
     if (
@@ -1156,7 +1177,14 @@ function materializeSnapshotInTxn(
             snapshotHash: existing.snapshot_hash,
           })
         : null;
-    if (existingLineage !== null) {
+    const existingAdoptable =
+      existingLineage !== null &&
+      existing.line_count === lineCount &&
+      decodeSnapshotLineageAnchors(existing.lineage).length === hashes.length &&
+      decodeSnapshotLineageAnchors(existing.lineage).every(
+        (anchor, index) => anchor === hashes[index],
+      );
+    if (existingAdoptable) {
       if (retireLeases) {
         retireAbsentLeases(store.db, path, existing.snapshot_id, Date.now(), existingLineage);
       }
@@ -1177,25 +1205,70 @@ function materializeSnapshotInTxn(
     const digests = lineTable.digests();
     canonHashes = digests.canonHashes;
     rawHashes = digests.rawHashes;
-  } else if (
-    descriptor.canonHashes !== undefined &&
-    descriptor.rawHashes !== undefined &&
-    descriptor.canonHashes.length === hashes.length &&
-    descriptor.rawHashes.length === hashes.length &&
-    (lines === undefined || lines.length === hashes.length) &&
-    (isBrandedLineDigests(descriptor.canonHashes, descriptor.rawHashes) ||
-      (lines !== undefined &&
-        digestsMatchLines(lines, descriptor.canonHashes, descriptor.rawHashes)))
-  ) {
-    assertMaterializeAlignment(path, lineCount, hashes.length, lines?.length ?? hashes.length);
-    canonHashes = descriptor.canonHashes;
-    rawHashes = descriptor.rawHashes;
+  } else if (descriptor.canonHashes !== undefined && descriptor.rawHashes !== undefined) {
+    const branded = brandedLineDigestsOf(descriptor.canonHashes, descriptor.rawHashes);
+    const lengthsAlign =
+      descriptor.canonHashes.length === hashes.length &&
+      descriptor.rawHashes.length === hashes.length &&
+      (lines === undefined || lines.length === hashes.length);
+    if (branded !== null && branded !== undefined && lengthsAlign) {
+      assertMaterializeAlignment(path, lineCount, hashes.length, lines?.length ?? hashes.length);
+      canonHashes = branded.canonHashes;
+      rawHashes = branded.rawHashes;
+    } else if (
+      lengthsAlign &&
+      lines !== undefined &&
+      digestsMatchLines(lines, descriptor.canonHashes, descriptor.rawHashes)
+    ) {
+      assertMaterializeAlignment(path, lineCount, hashes.length, lines.length);
+      canonHashes = Uint32Array.from(descriptor.canonHashes);
+      rawHashes = Uint32Array.from(descriptor.rawHashes);
+    } else if (lines !== undefined) {
+      assertMaterializeAlignment(path, lineCount, hashes.length, lines.length);
+      canonHashes = new Uint32Array(hashes.length);
+      rawHashes = new Uint32Array(hashes.length);
+      fillLineDigests(lines, canonHashes, rawHashes);
+    } else if (content === "" && hashes.length === 0) {
+      assertMaterializeAlignment(path, lineCount, hashes.length, 0);
+      canonHashes = new Uint32Array(0);
+      rawHashes = new Uint32Array(0);
+      walkedRows = [];
+    } else {
+      const expected = hashes.length;
+      const canon = new Uint32Array(expected);
+      const raw = new Uint32Array(expected);
+      const pairing: LineageLine[] | undefined = lineIds === undefined ? [] : undefined;
+      let count = 0;
+      walkLines(content, [], (line, index) => {
+        const { canonHash, rawHash } = lineDigestsU32(line);
+        if (index < expected) {
+          canon[index] = canonHash;
+          raw[index] = rawHash;
+        }
+        if (pairing !== undefined) {
+          pairing.push({ lineNumber: index + 1, canonHash, rawHash });
+        }
+        count++;
+      });
+      assertMaterializeAlignment(path, lineCount, expected, count);
+      canonHashes = canon;
+      rawHashes = raw;
+      walkedRows = pairing;
+    }
   } else {
     const view = descriptor.snapshotView;
-    const viewDigests = view?.digests();
+    const viewMeta = rowBoundLoadedViewMeta(view);
+    const viewDigests =
+      view !== undefined && viewMeta !== null && viewMeta.path === path
+        ? view.digests()
+        : undefined;
     if (
       view !== undefined &&
-      isBrandedLoadedSnapshotView(view) &&
+      viewMeta !== null &&
+      viewMeta.path === path &&
+      viewMeta.snapshotHash === snapshotHash &&
+      viewMeta.snapshotId === view.snapshotId &&
+      isCurrentSnapshotEpoch(view.snapshotHash) &&
       viewDigests !== undefined &&
       view.snapshotHash === snapshotHash &&
       view.lineCount === hashes.length &&

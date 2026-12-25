@@ -5,7 +5,7 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { loadHashStore, shutdownHashStore, type HashStore } from "../../src/hash-store";
 import { ANCHOR_GENERATION } from "../../src/hashline/hash-identity.js";
-import { snapshotHashFor } from "../../src/snapshot-store";
+import { cacheKey, snapshotHashFor } from "../../src/snapshot-store";
 import { readNormFile } from "../../src/file-reader";
 import { createSessionHandle, loadLeases } from "../../src/served-session/index.js";
 import { visLines } from "../../src/utils";
@@ -198,6 +198,8 @@ function totalBytes(db: DatabaseSync): number {
  */
 const BIG_LINES = 720_000;
 const BIG_FILES = 6;
+// Ref: docs/adr/0013-anchor-identity-derives-from-raw-bytes.md — current-epoch keys for descriptors committed through upsertSnapshotsFor.
+const epochHash = (n: number): string => cacheKey(String(n).padStart(16, "0"));
 
 function seedBigStore(db: DatabaseSync): void {
   for (let i = 0; i < BIG_FILES; i++) {
@@ -600,13 +602,17 @@ describe("retention is owed only by a fresh commit", () => {
       seedBigStore(db);
       expect(totalBytes(db)).toBeGreaterThan(VACUUM_GLOBAL_BUDGET_BYTES);
 
+      // Ref: docs/adr/0013-anchor-identity-derives-from-raw-bytes.md — rename the seeded row to a current-epoch key so the batch adopts it through materialization.
+      db.prepare(
+        "UPDATE file_snapshots SET snapshot_hash = ? WHERE path = ? AND snapshot_hash = ?",
+      ).run(epochHash(3), "/p3.ts", "hash-3");
       await upsertSnapshotsFor([
         {
           descriptor: {
             path: "/p3.ts",
-            snapshotHash: "hash-3",
+            snapshotHash: epochHash(3),
             lineCount: BIG_LINES,
-            hashes: [],
+            hashes: Array.from({ length: BIG_LINES }, () => "AAAA"),
             content: "",
           },
         },
@@ -627,7 +633,7 @@ describe("retention is owed only by a fresh commit", () => {
         {
           descriptor: {
             path: "/p6.ts",
-            snapshotHash: "hash-6",
+            snapshotHash: epochHash(6),
             lineCount: 1,
             hashes: ["AAAA"],
             content: "fresh\n",
@@ -640,7 +646,7 @@ describe("retention is owed only by a fresh commit", () => {
         "hash-3",
         "hash-4",
         "hash-5",
-        "hash-6",
+        epochHash(6),
       ]);
       expect(totalBytes(db)).toBeLessThanOrEqual(VACUUM_GLOBAL_BUDGET_BYTES);
     });

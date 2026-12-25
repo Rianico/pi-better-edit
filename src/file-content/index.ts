@@ -36,7 +36,7 @@ import {
   type RenderAnchors,
   type ShownRange,
 } from "./preview.js";
-import { findStatSnapshotFor, isCurrentSnapshotEpoch, snapshotHashFor } from "../snapshot-store";
+import { findStatSnapshotFor, snapshotHashFor } from "../snapshot-store";
 import type { ServedRow } from "../served-session/serve-render.js";
 import type { TruncationResult } from "@earendil-works/pi-coding-agent";
 import type { LineEndingCounts } from "../edit-diff.js";
@@ -274,9 +274,10 @@ export async function prepareFile(
   let retiredHashes: string[] | undefined;
   let alignedLineIds: (number | null)[] | undefined;
   let resolvedLines: string[] | undefined;
+  // Ref: docs/spec/content-addressed-line-identity-mvcc.md — supplied precomputed hash honored only when equal to the hash recomputed from this call's decoded norm (one checksum at this boundary); stale keys are ignored and recomputed below.
   let pageSnapshotHash: string | undefined =
     options?.precomputedSnapshotHash !== undefined &&
-    isCurrentSnapshotEpoch(options.precomputedSnapshotHash)
+    options.precomputedSnapshotHash === snapshotHashFor(norm.normalized)
       ? options.precomputedSnapshotHash
       : undefined;
   if (statAdoption !== undefined) pageSnapshotHash = statAdoption.snapshotHash;

@@ -40,6 +40,7 @@ import { recordAnchorLine } from "./served-session/anchor-line-map.js";
 import { fileSnap } from "./file-reader.js";
 import {
   adoptStatSnapshotFor,
+  parseEpoch,
   snapshotHashFor,
   snapshotIOFor,
   upsertSnapshotsFor,
@@ -239,8 +240,7 @@ function preparedSnapshotHash(entry: PreparedTarget): string {
 /** The checksum component of `preparedSnapshotHash(entry)` — the epoch suffix `fileSnap` reports. */
 function preparedChecksum(entry: PreparedTarget): string {
   const hash = preparedSnapshotHash(entry);
-  const second = hash.indexOf(":", hash.indexOf(":") + 1);
-  return second >= 0 ? hash.slice(second + 1) : hash;
+  return parseEpoch(hash)?.checksum ?? hash;
 }
 
 /** The `E_UNSUPPORTED_FILE` a non-text file owes, shaped exactly like the single-file read's. */
@@ -736,8 +736,7 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
             if (entry.mode === "verbatim" || entry.plan.omittedAll) continue;
             const adopted = entry.prepared.statAdoption;
             if (adopted !== undefined) {
-              // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md
-              entry.snapshotId = adopted.snapshotId;
+              // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md — snapshotId is assigned only after adoptStatSnapshotFor commits below, never on speculation.
               continue;
             }
             try {
@@ -823,11 +822,13 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
                 { retireLeases: true, leases: { sessionKey, rows: servedRowsOf(entry) } },
               );
               entry.statAdoptionCommitted = committed;
-              if (!entry.statAdoptionCommitted) {
+              if (committed) {
+                entry.snapshotId = adopted.snapshotId;
+              } else {
                 delete entry.snapshotHashCache;
                 entry.snapshotId = undefined;
+                unmatched.push(entry);
               }
-              if (!committed) unmatched.push(entry);
             }
             if (unmatched.length > 0) {
               const enrollments = await Promise.all(
@@ -858,6 +859,9 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
               await upsertSnapshotsFor(enrollments);
             }
           } catch (error) {
+            for (const entry of servedEntries) {
+              if (entry.statAdoptionCommitted !== true) entry.snapshotId = undefined;
+            }
             reportDiagnostic("read", "Failed to commit read-path snapshot materialization:", error);
           }
           for (const entry of servedEntries) {

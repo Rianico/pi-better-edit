@@ -9,7 +9,13 @@ import type { LeaseSpanSource } from "../hashline/resolve.js";
 import { xxh32 } from "../hashline/hasher.js";
 import { LineTable, type LineSpliceSpan } from "../hashline/line-table.js";
 import { splitLines } from "../utils.js";
-import { digestsMatchLines, isBrandedLoadedSnapshotView, lineIdsByLine } from "../snapshot-store";
+import {
+  digestsMatchLines,
+  isCurrentSnapshotEpoch,
+  lineIdsByLine,
+  rowBoundLoadedViewMeta,
+  snapshotHashFor,
+} from "../snapshot-store";
 import {
   buildServedAnchorEvidence,
   type ServedAnchorEvidence,
@@ -53,6 +59,37 @@ function viewDigestsMatchLines(
   return true;
 }
 
+/**
+ * Validate every supplied digest seed against `lines` (#453 round-3): a pair is kept only when
+ * `digestsMatchLines` reproduces the lines exactly; a single supplied array is kept only when
+ * it matches on its own. Anything mismatched is dropped (never seeded), so a stale caller cache
+ * cannot poison the table — the view digests or a fresh fill take its place.
+ */
+function validatedSuppliedDigests(
+  lines: readonly string[],
+  canonHashes: Uint32Array | undefined,
+  rawHashes: Uint32Array | undefined,
+): { canonHashes?: Uint32Array; rawHashes?: Uint32Array } | undefined {
+  if (canonHashes !== undefined && rawHashes !== undefined) {
+    return digestsMatchLines(lines, canonHashes, rawHashes)
+      ? { canonHashes, rawHashes }
+      : undefined;
+  }
+  if (canonHashes !== undefined) {
+    return viewDigestsMatchLines(lines, canonHashes, undefined) ? { canonHashes } : undefined;
+  }
+  if (rawHashes !== undefined) {
+    if (rawHashes.length !== lines.length) return undefined;
+    const expectedCanon = new Uint32Array(lines.length);
+    const expectedRaw = new Uint32Array(lines.length);
+    fillLineDigests(lines, expectedCanon, expectedRaw);
+    for (let index = 0; index < lines.length; index++) {
+      if (rawHashes[index] !== expectedRaw[index]) return undefined;
+    }
+    return { rawHashes };
+  }
+  return undefined;
+}
 export class TurnFileState {
   readonly store: HashStore;
   readonly sessionKey: string;
@@ -87,37 +124,33 @@ export class TurnFileState {
     }
     const lines = input.lines ?? splitLines(input.content);
     this.originalLineCount = lines.length;
-    const lineIds =
-      input.lineIds ??
-      lineIdsByLine(
-        this.store,
-        this.absolutePath,
-        input.content,
-        lines,
-        input.snapshotHash,
-        input.snapshotView,
-      );
-    const viewUsable =
-      input.snapshotView !== undefined &&
-      input.snapshotHash !== undefined &&
-      isBrandedLoadedSnapshotView(input.snapshotView) &&
-      input.snapshotView.snapshotHash === input.snapshotHash &&
-      input.snapshotView.lineCount === lines.length &&
-      input.canonHashes === undefined &&
-      input.rawHashes === undefined;
-    const decodedViewDigests = viewUsable ? input.snapshotView!.digests() : undefined;
+    const suppliedDigests = validatedSuppliedDigests(lines, input.canonHashes, input.rawHashes);
+    const expectedHash = input.snapshotHash ?? snapshotHashFor(input.content);
+    const view = input.snapshotView;
+    const viewMeta = rowBoundLoadedViewMeta(view);
+    const viewIdentityValid =
+      view !== undefined &&
+      viewMeta !== null &&
+      viewMeta.path === this.absolutePath &&
+      viewMeta.snapshotHash === expectedHash &&
+      view.snapshotHash === expectedHash &&
+      viewMeta.snapshotId === view.snapshotId &&
+      view.lineCount === lines.length &&
+      isCurrentSnapshotEpoch(view.snapshotHash);
+    const decodedViewDigests = viewIdentityValid ? view!.digests() : undefined;
     const viewDigests =
       decodedViewDigests !== undefined &&
       viewDigestsMatchLines(lines, decodedViewDigests.canonHashes, decodedViewDigests.rawHashes)
         ? decodedViewDigests
         : undefined;
-    this.snapshotView = viewDigests !== undefined ? input.snapshotView : undefined;
-    const canonSeed = input.canonHashes ?? viewDigests?.canonHashes;
-    const rawSeed = input.rawHashes ?? viewDigests?.rawHashes;
-    const lineageSeed =
-      this.snapshotView !== undefined
-        ? LineTable.lineageBytesFromView(this.snapshotView)
-        : undefined;
+    this.snapshotView = viewDigests !== undefined ? view : undefined;
+    const lineIds =
+      input.lineIds ??
+      (viewDigests !== undefined && view !== undefined
+        ? Array.from(view.lineIds())
+        : lineIdsByLine(this.store, this.absolutePath, input.content, lines, input.snapshotHash));
+    const canonSeed = suppliedDigests?.canonHashes ?? viewDigests?.canonHashes;
+    const rawSeed = suppliedDigests?.rawHashes ?? viewDigests?.rawHashes;
     this.table = LineTable.fromLines({
       content: input.content,
       lines,
@@ -127,7 +160,6 @@ export class TurnFileState {
       ...(input.snapshotHash !== undefined ? { snapshotHash: input.snapshotHash } : {}),
       ...(canonSeed !== undefined ? { canonHashes: canonSeed } : {}),
       ...(rawSeed !== undefined ? { rawHashes: rawSeed } : {}),
-      ...(lineageSeed !== undefined ? { lineageBytes: lineageSeed } : {}),
     });
 
     const byAnchor = activeLeasesByAnchor(this.store, this.sessionKey, this.absolutePath);

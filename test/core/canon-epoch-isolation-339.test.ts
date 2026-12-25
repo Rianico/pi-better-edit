@@ -79,13 +79,24 @@ async function plantServed(store: HashStore, canonVersion: number): Promise<Plan
     store,
     {
       path: PATH,
-      snapshotHash,
+      snapshotHash: snapshotHashFor(SERVED),
       lineCount: splitLines(SERVED).length,
       hashes,
       content: SERVED,
     },
     { leases: { sessionKey: SESSION, rows: [{ position: 0, hash: anchor }] }, statKey: STAT_KEY },
   );
+  // Ref: docs/adr/0013-anchor-identity-derives-from-raw-bytes.md — plant the prior-canon row by renaming after a current-epoch commit; upsertSnapshot now rejects foreign-epoch hashes.
+  if (canonVersion !== CANON_VERSION) {
+    store.db
+      .prepare("UPDATE file_snapshots SET snapshot_hash = ? WHERE path = ? AND snapshot_hash = ?")
+      .run(snapshotHash, PATH, snapshotHashFor(SERVED));
+    store.db
+      .prepare(
+        "UPDATE served_leases SET served_snapshot_hash = ? WHERE file_path = ? AND served_snapshot_hash = ?",
+      )
+      .run(snapshotHash, PATH, snapshotHashFor(SERVED));
+  }
   const snapshotId = snapshotIdByPathHash(store.db, PATH, snapshotHash)!;
   const lineId = snapshotLineageRowsByPathHash(store.db, PATH, snapshotHash)[0]!.lineId;
   const storedDigest = canonDigest(REWRITTEN_LINE);

@@ -17,7 +17,7 @@ import {
 import type { HashStore } from "../hash-store.js";
 import { LineTable } from "../hashline/line-table.js";
 import type { ResolvedRange, ServedRow } from "../served-session/serve-render.js";
-import { getSnapshotView } from "../snapshot-store";
+import { getSnapshotView, isCurrentSnapshotEpoch, rowBoundLoadedViewMeta } from "../snapshot-store";
 import type { SpanMode } from "../span-mode-config.js";
 import { splitLines } from "../utils.js";
 import type { MutateLoopState } from "./mutate-loop.js";
@@ -84,12 +84,19 @@ export async function finalizeMutation(input: FinalizeInput): Promise<ProcessedE
     // Ref: docs/spec/content-addressed-line-identity-mvcc.md — the snapshot committed for this exact content is the identity every read serves, so it outranks an anchor a tombstone just forced away from.
     // Ref: docs/spec/content-addressed-line-identity-mvcc.md — a preview reads the same identity but never cleans up: the corrupt-row policy is "keep", so an unpersisted turn cannot delete a row it never owned.
     const resultSnapshotHash = baseTable.snapshotHash();
+    const threadedMeta = rowBoundLoadedViewMeta(turn?.snapshotView);
     const threadedView =
       turn?.snapshotView !== undefined &&
+      threadedMeta !== null &&
+      threadedMeta.path === absolutePath &&
+      threadedMeta.snapshotHash === resultSnapshotHash &&
+      threadedMeta.snapshotId === turn.snapshotView.snapshotId &&
+      isCurrentSnapshotEpoch(turn.snapshotView.snapshotHash) &&
       turn.snapshotView.snapshotHash === resultSnapshotHash &&
       turn.snapshotView.lineCount === resultHashes.length
         ? turn.snapshotView
         : undefined;
+    // Ref: docs/spec/content-addressed-line-identity-mvcc.md — threaded load view preferred when row-brand valid; committed lookup fallback only for revert/noop adoption where result content differs from load content.
     const committedView =
       threadedView ??
       getSnapshotView(

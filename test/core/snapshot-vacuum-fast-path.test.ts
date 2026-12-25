@@ -9,7 +9,7 @@ import {
   loadHashStore,
   shutdownHashStore,
 } from "../../src/hash-store";
-import { upsertSnapshotsFor, vacuumSnapshots } from "../../src/snapshot-store";
+import { snapshotHashFor, upsertSnapshotsFor, vacuumSnapshots } from "../../src/snapshot-store";
 import { ANCHOR_GENERATION } from "../../src/hashline/hash-identity.js";
 import { initHasher } from "../../src/hashline/hasher";
 import { getWritableTempRoot } from "../support/fixtures";
@@ -118,7 +118,7 @@ describe("vacuum committed-byte counter and fast path (#396)", () => {
           {
             descriptor: {
               path: "/fresh.ts",
-              snapshotHash: "fresh-hash",
+              snapshotHash: snapshotHashFor("fresh\n"),
               lineCount: 1,
               hashes: ["AAAA"],
               content: "fresh\n",

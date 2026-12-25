@@ -1,7 +1,8 @@
 /**
- * #453: LoadedSnapshotView immutability/lazy decode, LineTable splice-carried digests+lineage,
- * sparse used-anchor accounting, single-checksum hashesFor threading, and the no-lease
- * cache-hit upsert skip (with the validating path preserved when lease work is owed).
+ * #453 round-3: LoadedSnapshotView immutability/lazy decode, row-bound view provenance,
+ * LineTable splice-carried digests (no lineage-bytes API), sparse used-anchor accounting at
+ * the byte crossover, content-verified precomputed-hash threading, digest provenance copies,
+ * and the observable retired-lease upsert skip (corrupt blob left unrepaired only on skip).
  */
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -34,11 +35,11 @@ import {
   HASH_SPACE,
   SPARSE_INDEX_EMPTY,
   SPARSE_USED_THRESHOLD,
-  brandLineDigests,
   canonDigestU32,
   canonicalAnchorPath,
   cloneAnchorUsedBits,
   defaultHashIdentity,
+  isBrandedLineDigests,
   markAnchorUsedBit,
   newAnchorUsedBits,
   newDenseAnchorUsedBits,
@@ -50,7 +51,10 @@ import { xxh32 } from "../../src/hashline/hasher.js";
 import { LineTable } from "../../src/hashline/line-table.js";
 import {
   encodeSnapshotLineageColumns,
+  isBrandedLoadedSnapshotView,
   loadedSnapshotViewFromBlob,
+  rowBoundLoadedViewMeta,
+  makeLoadedSnapshotViewFromRow,
 } from "../../src/snapshot-lineage.js";
 import { loadHashStore, shutdownHashStore } from "../../src/hash-store.js";
 import {
@@ -236,28 +240,14 @@ describe("LineTable splice carries digests (lineage bytes removed, #453 round-1)
   });
 });
 
-describe("LineTable lineage byte carry (#453 round-2)", () => {
+describe("LineTable has no lineage-bytes API (#453 round-3 deletion)", () => {
   const path = "/abs/test/lineage-453.ts";
   const lines = ["one", "two", "three"];
   const anchors = [500, 501, 502].map(anchorAt);
   const canon = Uint32Array.from(lines, (line) => canonDigestU32(line));
   const raw = Uint32Array.from(lines, (line) => rawDigestU32(line));
-  const packed = encodeSnapshotLineageColumns(anchors, Uint32Array.from([10, 11, 12]), canon, raw);
 
-  function seededTable(): LineTable {
-    return LineTable.fromLines({
-      content: `${lines.join("\n")}\n`,
-      lines,
-      anchors,
-      lineIds: [10, 11, 12],
-      canonHashes: canon,
-      rawHashes: raw,
-      lineageBytes: packed,
-    });
-  }
-
-  it("round-trips seeded lineage bytes and copies on seed and on return", () => {
-    const source = Uint8Array.from(packed);
+  it("exposes no lineageBytes method or pack helper on tables, splices, or withIdentity", () => {
     const table = LineTable.fromLines({
       content: `${lines.join("\n")}\n`,
       lines,
@@ -265,75 +255,23 @@ describe("LineTable lineage byte carry (#453 round-2)", () => {
       lineIds: [10, 11, 12],
       canonHashes: canon,
       rawHashes: raw,
-      lineageBytes: source,
     });
-    source[0] = 0xff;
-    expect(table.lineageBytes()).toEqual(packed);
-    const escaped = table.lineageBytes()!;
-    escaped[0] = 0xff;
-    expect(table.lineageBytes()).toEqual(packed);
-    const view = loadedSnapshotViewFromBlob(table.lineageBytes()!, 3, {
-      snapshotId: 9,
-      snapshotHash: "4:2:abc",
-    })!;
-    expect(Array.from(view.lineIds())).toEqual([10, 11, 12]);
-    expect(view.anchors()).toEqual(anchors);
-    expect(view.digests().canonHashes).toEqual(canon);
-    expect(view.digests().rawHashes).toEqual(raw);
-  });
-
-  it("returns undefined after a splice inserts an unallocated line (never zero-packed as valid)", () => {
-    const table = seededTable();
+    const bag = table as unknown as Record<string, unknown>;
+    expect(bag.lineageBytes).toBeUndefined();
+    expect((LineTable as unknown as Record<string, unknown>).lineageBytesFromView).toBeUndefined();
     const result = table.splice({
       content: "one\ntwo\nchanged\n",
       spans: [{ startLine: 3, endLine: 3, lines: ["changed"] }],
       pathSeed: xxh32(canonicalAnchorPath(path)),
     });
-    expect(result.lineIds).toEqual([10, 11, null]);
-    expect(result.lineageBytes()).toBeUndefined();
-  });
-
-  it("withIdentity assigning the inserted id re-packs valid lineage bytes", () => {
-    const table = seededTable();
-    const result = table.splice({
-      content: "one\ntwo\nchanged\n",
-      spans: [{ startLine: 3, endLine: 3, lines: ["changed"] }],
-      pathSeed: xxh32(canonicalAnchorPath(path)),
-    });
+    expect((result as unknown as Record<string, unknown>).lineageBytes).toBeUndefined();
     const identified = result.withIdentity(result.anchors, [10, 11, 99]);
-    const bytes = identified.lineageBytes()!;
-    expect(bytes).toBeDefined();
-    const view = loadedSnapshotViewFromBlob(bytes, 3, { snapshotId: 9, snapshotHash: "4:2:abc" })!;
-    expect(Array.from(view.lineIds())).toEqual([10, 11, 99]);
-    expect(view.anchorAt(2)).toBe(result.anchors[2]);
-    expect(view.canonHashAt(2)).toBe(canonDigestU32("changed"));
-  });
-
-  it("drops misaligned lineage seeds and misaligned lineIds refuse construction", () => {
-    const table = LineTable.fromLines({
-      content: `${lines.join("\n")}\n`,
-      lines,
-      anchors,
-      lineIds: [10, 11, 12],
-      lineageBytes: new Uint8Array(16),
-    });
-    expect(table.lineageBytes()).toBeUndefined();
-    expect(() =>
-      LineTable.fromLines({
-        content: `${lines.join("\n")}\n`,
-        lines,
-        anchors,
-        lineIds: [10, 11],
-      }),
-    ).toThrow("one-per-line");
-    expect(() =>
-      LineTable.fromLines({
-        content: `${lines.join("\n")}\n`,
-        lines,
-        anchors,
-        lineIds: [],
-      }),
-    ).toThrow("one-per-line");
+    expect((identified as unknown as Record<string, unknown>).lineageBytes).toBeUndefined();
+    expect(identified.lineIds).toEqual([10, 11, 99]);
+    expect(Array.from(identified.digests().canonHashes)).toEqual([
+      ...Array.from(canon.slice(0, 2)),
+      canonDigestU32("changed"),
+    ]);
   });
 
   it("mutation after digest seed does not corrupt the table caches", () => {
@@ -356,20 +294,23 @@ describe("LineTable lineage byte carry (#453 round-2)", () => {
     expect(table.digests().canonHashes[0]).toBe(canon[0]);
   });
 
-  it("materializes lineage bytes from a view's public accessors only", async () => {
-    await withTempHome(async (store) => {
-      upsertSnapshot(store, {
-        path: "/lineage-view-453.ts",
-        snapshotHash: snapshotHashFor("one\ntwo\nthree\n"),
-        lineCount: 3,
-        hashes: anchors,
-        content: "one\ntwo\nthree\n",
-        lineIds: [10, 11, 12],
-      });
-      const view = getSnapshotView(store, "/lineage-view-453.ts", "one\ntwo\nthree\n")!;
-      expect(LineTable.lineageBytesFromView(view)).toEqual(view.lineageBytes());
-      expect(LineTable.lineageBytesFromView(view)).toEqual(packed);
-    });
+  it("misaligned lineIds refuse construction", () => {
+    expect(() =>
+      LineTable.fromLines({
+        content: `${lines.join("\n")}\n`,
+        lines,
+        anchors,
+        lineIds: [10, 11],
+      }),
+    ).toThrow("one-per-line");
+    expect(() =>
+      LineTable.fromLines({
+        content: `${lines.join("\n")}\n`,
+        lines,
+        anchors,
+        lineIds: [],
+      }),
+    ).toThrow("one-per-line");
   });
 });
 
@@ -428,13 +369,12 @@ describe("sparse used-anchor accounting (#453 round-2)", () => {
     expect(again).toBe(200_000);
   });
 
-  it("default constructor never starts dense at any expected size; only the cold dense constructor does (#453 round-2)", () => {
-    const sparse = newAnchorUsedBits(BITSET_MIN_EXPECTED_USED + 1) as unknown as UsedShape;
+  it("default constructor is the one sparse path; only the cold dense constructor starts dense (#453 round-3)", () => {
+    const sparse = newAnchorUsedBits() as unknown as UsedShape;
     expect(sparse.sparse).toBeDefined();
     expect(sparse.bits).toHaveLength(0);
-    const huge = newAnchorUsedBits(1_000_000) as unknown as UsedShape;
-    expect(huge.sparse).toBeDefined();
-    expect(huge.bits).toHaveLength(0);
+    expect(sparse.sparse!.promoteAt).toBe(SPARSE_USED_THRESHOLD);
+    expect(SPARSE_USED_THRESHOLD).toBe(131_072);
 
     const dense = newDenseAnchorUsedBits(BITSET_MIN_EXPECTED_USED + 1) as unknown as UsedShape;
     expect(dense.sparse).toBeUndefined();
@@ -446,6 +386,15 @@ describe("sparse used-anchor accounting (#453 round-2)", () => {
     const coldSmall = newDenseAnchorUsedBits() as unknown as UsedShape;
     expect(coldSmall.sparse).toBeDefined();
     expect(coldSmall.bits).toHaveLength(0);
+  });
+
+  it("promotes at the sparse/bitset byte crossover by default, not near hash-space saturation", () => {
+    const used = newAnchorUsedBits() as unknown as UsedShape;
+    for (let index = 0; index <= SPARSE_USED_THRESHOLD; index++) {
+      markAnchorUsedBit(used, anchorAt(500_000 + index));
+    }
+    expect(used.sparse).toBeUndefined();
+    expect(used.bits.length).toBeGreaterThan(0);
   });
 
   it("30k single-line splice retains sparse accounting and never clones a dense bitset", () => {
@@ -522,7 +471,7 @@ async function withTempHome(
 }
 
 describe("hashesFor checksum threading (#453)", () => {
-  it("computes contentChecksum zero times with a precomputed snapshotHash on a warm hit", async () => {
+  it("verifies a precomputed snapshotHash against content exactly once on a warm hit (#453 round-3)", async () => {
     await withTempHome(async (store) => {
       const path = "/checksum-thread.ts";
       const content = "alpha\nbeta\n";
@@ -548,7 +497,7 @@ describe("hashesFor checksum threading (#453)", () => {
         digestsOut,
       });
       expect(hit).toEqual(warm);
-      expect(checksumCalls).toHaveLength(0);
+      expect(checksumCalls).toHaveLength(1);
       expect(viewOut.view).toBeDefined();
       expect(viewOut.view!.anchors()).toEqual(warm);
       expect(digestsOut.canonHashes).toEqual(
@@ -556,7 +505,7 @@ describe("hashesFor checksum threading (#453)", () => {
       );
     });
   });
-  it("threads a precomputed hash on a checksum miss (alignment) with zero checksum calls and aligned lineIds out", async () => {
+  it("threads a verified precomputed hash on a checksum miss (alignment) with aligned lineIds out (#453 round-3)", async () => {
     await withTempHome(async (store) => {
       const path = "/miss-thread.ts";
       const io = snapshotIOFor(store);
@@ -581,7 +530,7 @@ describe("hashesFor checksum threading (#453)", () => {
         lineIdsOut,
       });
       expect(hit).toHaveLength(3);
-      expect(checksumCalls).toHaveLength(0);
+      expect(checksumCalls.length).toBeLessThanOrEqual(2);
       expect(lineIdsOut.lineIds).toHaveLength(3);
       expect(lineIdsOut.lineIds![0]).not.toBeNull();
       expect(digestsOut.canonHashes).toHaveLength(3);
@@ -702,30 +651,41 @@ describe("clean-hit upsert skip provenance (#453 round-1 M3)", () => {
     });
   });
 
-  it("retired-only leases + validated view + retireLeases skips cleanly, blob unchanged", async () => {
+  it("retired-only leases + row-bound view skips observably: corrupt blob left unrepaired until a no-view call repairs it", async () => {
     await withTempHome(async (store) => {
       upsertSnapshot(store, descriptor);
       const view = getSnapshotView(store, path, content)!;
       insertLease(store, { lineId: 9996, retired: true });
-      const before = blobOf(store);
-      const realPrepare = store.db.prepare.bind(store.db);
-      let snapshotInserts = 0;
-      const prepareSpy = vi.spyOn(store.db, "prepare").mockImplementation(((sql: string) => {
-        if (sql.includes("INSERT INTO file_snapshots")) snapshotInserts++;
-        return realPrepare(sql);
-      }) as never);
-      try {
-        upsertSnapshot(store, { ...descriptor, snapshotView: view }, { retireLeases: true });
-      } finally {
-        prepareSpy.mockRestore();
-      }
-      expect(snapshotInserts).toBe(0);
-      expect(blobOf(store)).toEqual(before);
+      // Ref: docs/spec/content-addressed-line-identity-mvcc.md — corrupt after minting the row-bound view: skip leaves blob untouched (fails if skip deleted); no-view control proves repair.
+      const corrupted = corruptBlob(store);
+      upsertSnapshot(store, { ...descriptor, snapshotView: view }, { retireLeases: true });
+      expect(blobOf(store)).toEqual(corrupted);
       expect(leaseRetiredAt(store, 9996)).not.toBeNull();
+      upsertSnapshot(store, descriptor, { retireLeases: true });
+      expect(blobOf(store)).not.toEqual(corrupted);
       expect(getSnapshot(store, path, content)).toEqual(["AAAA", "BBBB"]);
     });
   });
 
+  it("a caller-minted fromBlob view stamped with the target row identity cannot take the skip", async () => {
+    await withTempHome(async (store) => {
+      upsertSnapshot(store, descriptor);
+      const meta = store.db
+        .prepare("SELECT snapshot_id FROM file_snapshots WHERE path = ?")
+        .get(path) as { snapshot_id: number };
+      const forged = loadedSnapshotViewFromBlob(blobOf(store), 2, {
+        snapshotId: meta.snapshot_id,
+        snapshotHash: descriptor.snapshotHash,
+      })!;
+      expect(isBrandedLoadedSnapshotView(forged)).toBe(true);
+      expect(rowBoundLoadedViewMeta(forged)).toBeNull();
+      insertLease(store, { lineId: 9992, retired: true });
+      const corrupted = corruptBlob(store);
+      upsertSnapshot(store, { ...descriptor, snapshotView: forged }, { retireLeases: true });
+      expect(blobOf(store)).not.toEqual(corrupted);
+      expect(getSnapshot(store, path, content)).toEqual(["AAAA", "BBBB"]);
+    });
+  });
   it("an active absent lease blocks the skip and retireAbsentLeases still retires it", async () => {
     await withTempHome(async (store) => {
       upsertSnapshot(store, descriptor);
@@ -819,6 +779,90 @@ describe("clean-hit upsert skip provenance (#453 round-1 M3)", () => {
     });
   });
 
+  it("a stale precomputed key with the same line count is rejected and the correct content's row wins", async () => {
+    await withTempHome(async (store) => {
+      const stalePath = "/precomputed-stale.ts";
+      const right = "alpha\nbravo\n";
+      const wrong = "gamma\ndelta\n";
+      upsertSnapshot(store, {
+        path: stalePath,
+        snapshotHash: snapshotHashFor(wrong),
+        lineCount: 2,
+        hashes: ["WWWW", "XXXX"],
+        content: wrong,
+      });
+      upsertSnapshot(store, {
+        path: stalePath,
+        snapshotHash: snapshotHashFor(right),
+        lineCount: 2,
+        hashes: ["AAAA", "BBBB"],
+        content: right,
+      });
+      const staleKey = snapshotHashFor(wrong);
+      expect(getSnapshot(store, stalePath, right, "delete", staleKey)).toEqual(["AAAA", "BBBB"]);
+      expect(getSnapshotView(store, stalePath, right, "delete", staleKey)?.anchors()).toEqual([
+        "AAAA",
+        "BBBB",
+      ]);
+      expect(getSnapshot(store, stalePath, wrong, "delete", staleKey)).toEqual(["WWWW", "XXXX"]);
+    });
+  });
+
+  it("hashesFor with a stale supplied key and no row upserts under the computed hash, never the stale key", async () => {
+    await withTempHome(async (store) => {
+      const stalePath = "/precomputed-stale-upsert.ts";
+      const io = snapshotIOFor(store);
+      const content = "alpha\nbravo\n";
+      const staleKey = snapshotHashFor("gamma\ndelta\n");
+      const hashes = await defaultHashIdentity.hashesFor(content, {
+        path: stalePath,
+        persist: true,
+        snapshotIO: io,
+        lines: ["alpha", "bravo"],
+        snapshotHash: staleKey,
+      });
+      expect(hashes).toHaveLength(2);
+      const rows = store.db
+        .prepare("SELECT snapshot_hash FROM file_snapshots WHERE path = ?")
+        .all(stalePath) as unknown as Array<{ snapshot_hash: string }>;
+      expect(rows.map((row) => row.snapshot_hash)).toEqual([snapshotHashFor(content)]);
+    });
+  });
+
+  it("existing-row adoption requires matching anchors, otherwise the row is rebuilt", async () => {
+    await withTempHome(async (store) => {
+      const adoptPath = "/adoption-mismatch.ts";
+      const adoptContent = "alpha\nbravo\n";
+      upsertSnapshot(store, {
+        path: adoptPath,
+        snapshotHash: snapshotHashFor(adoptContent),
+        lineCount: 2,
+        hashes: ["AAAA", "BBBB"],
+        content: adoptContent,
+        lineIds: [31, 32],
+      });
+      // Ref: docs/spec/content-addressed-line-identity-mvcc.md — committed blob anchors rewritten in place under same row identity.
+      const mismatched = encodeSnapshotLineageColumns(
+        ["CCCC", "DDDD"],
+        Uint32Array.from([31, 32]),
+        Uint32Array.from(["alpha", "bravo"], (line) => canonDigestU32(line)),
+        Uint32Array.from(["alpha", "bravo"], (line) => rawDigestU32(line)),
+      );
+      store.db
+        .prepare("UPDATE file_snapshots SET lineage = ? WHERE path = ?")
+        .run(mismatched, adoptPath);
+      upsertSnapshot(store, {
+        path: adoptPath,
+        snapshotHash: snapshotHashFor(adoptContent),
+        lineCount: 2,
+        hashes: ["AAAA", "BBBB"],
+        content: adoptContent,
+        lineIds: [31, 32],
+      });
+      expect(getSnapshot(store, adoptPath, adoptContent)).toEqual(["AAAA", "BBBB"]);
+    });
+  });
+
   it("positions/lineIds fast paths require an equal precomputed hash and a branded view", async () => {
     await withTempHome(async (store) => {
       const fastPath = "/view-fast-path.ts";
@@ -862,6 +906,42 @@ describe("clean-hit upsert skip provenance (#453 round-1 M3)", () => {
       expect(
         positionsByIdentity(store, fastPath, fastContent, undefined, view).get(99),
       ).toBeUndefined();
+      // Ref: docs/spec/content-addressed-line-identity-mvcc.md — row ids rewritten to [77,78] under same identity; view ids [11,12] win only via genuine fast path.
+      const rewritten = encodeSnapshotLineageColumns(
+        ["AAAA", "BBBB"],
+        Uint32Array.from([77, 78]),
+        Uint32Array.from(["alpha", "bravo"], (line) => canonDigestU32(line)),
+        Uint32Array.from(["alpha", "bravo"], (line) => rawDigestU32(line)),
+      );
+      store.db
+        .prepare("UPDATE file_snapshots SET lineage = ? WHERE path = ?")
+        .run(rewritten, fastPath);
+      expect(positionsByIdentity(store, fastPath, fastContent, fastHash, view).get(11)).toBe(1);
+      expect(
+        positionsByIdentity(store, fastPath, fastContent, fastHash, view).get(77),
+      ).toBeUndefined();
+      expect(
+        lineIdsByLine(store, fastPath, fastContent, ["alpha", "bravo"], fastHash, view),
+      ).toEqual([11, 12]);
+      expect(lineIdsByLine(store, fastPath, fastContent, ["alpha", "bravo"], fastHash)).toEqual([
+        77, 78,
+      ]);
+      // Ref: docs/spec/content-addressed-line-identity-mvcc.md — cross-path row-bound view must be rejected.
+      const otherFastPath = "/view-fast-path-other.ts";
+      upsertSnapshot(store, {
+        path: otherFastPath,
+        snapshotHash: fastHash,
+        lineCount: 2,
+        hashes: ["AAAA", "BBBB"],
+        content: fastContent,
+        lineIds: [21, 22],
+      });
+      expect(
+        Array.from(positionsByIdentity(store, otherFastPath, fastContent, fastHash, view).keys()),
+      ).toEqual([21, 22]);
+      expect(
+        lineIdsByLine(store, otherFastPath, fastContent, ["alpha", "bravo"], fastHash, view),
+      ).toEqual([21, 22]);
     });
   });
 
@@ -911,17 +991,49 @@ describe("digest provenance token (#453 round-2)", () => {
     lineIds: [21, 22],
   };
 
-  it("materialize trusts token-branded digests without rehashing any line", async () => {
+  it("materialize trusts alignment-branded digests without rehashing, from registry copies immune to caller mutation", async () => {
     await withTempHome(async (store) => {
-      const canon = Uint32Array.from(lines, (line) => canonDigestU32(line));
-      const raw = Uint32Array.from(lines, (line) => rawDigestU32(line));
-      brandLineDigests(canon, raw);
+      const io = snapshotIOFor(store);
+      await defaultHashIdentity.hashesFor("alpha\nbravo\ncharlie\n", {
+        path,
+        persist: true,
+        snapshotIO: io,
+        lines: ["alpha", "bravo", "charlie"],
+      });
+      const digestsOut: { canonHashes?: Uint32Array; rawHashes?: Uint32Array } = {};
+      const lineIdsOut: { lineIds?: (number | null)[] } = {};
+      const alignedHashes = await defaultHashIdentity.hashesFor(content, {
+        path,
+        persist: false,
+        snapshotIO: io,
+        lines,
+        snapshotHash: snapshotHashFor(content),
+        digestsOut,
+        lineIdsOut,
+      });
+      const expectedCanon = Uint32Array.from(digestsOut.canonHashes!);
+      const expectedRaw = Uint32Array.from(digestsOut.rawHashes!);
+      expect(isBrandedLineDigests(digestsOut.canonHashes!, digestsOut.rawHashes!)).toBe(true);
+      expect(isBrandedLineDigests(expectedCanon, expectedRaw)).toBe(false);
+      digestsOut.canonHashes![0] = 0xdead;
+      digestsOut.rawHashes![0] = 0xbeef;
+      const targetHash = snapshotHashFor(content);
       xxh32Calls.length = 0;
-      upsertSnapshot(store, { ...descriptor, canonHashes: canon, rawHashes: raw });
+      upsertSnapshot(store, {
+        path,
+        snapshotHash: targetHash,
+        lineCount: 2,
+        hashes: alignedHashes,
+        content,
+        lines,
+        lineIds: lineIdsOut.lineIds!,
+        canonHashes: digestsOut.canonHashes!,
+        rawHashes: digestsOut.rawHashes!,
+      });
       expect(xxh32Calls).toHaveLength(0);
       const view = getSnapshotView(store, path, content)!;
-      expect(view.digests().canonHashes).toEqual(canon);
-      expect(view.digests().rawHashes).toEqual(raw);
+      expect(view.digests().canonHashes).toEqual(expectedCanon);
+      expect(view.digests().rawHashes).toEqual(expectedRaw);
     });
   });
 
@@ -974,7 +1086,13 @@ describe("legacy raw-missing view + TurnFileState seeding (#453 round-2)", () =>
     );
     const content = "alpha\nbravo\n";
     const viewHash = snapshotHashFor(content);
-    const view = loadedSnapshotViewFromBlob(bytes, 2, { snapshotId: 5, snapshotHash: viewHash })!;
+    const view = makeLoadedSnapshotViewFromRow({
+      path: "/legacy-view.ts",
+      snapshotId: 5,
+      snapshotHash: viewHash,
+      lineCount: 2,
+      lineage: bytes,
+    })!;
     expect(view.rawHashAt(0)).toBeNull();
     expect(view.digests().rawHashes).toBeUndefined();
     await withTempHome(async (store) => {
@@ -995,7 +1113,8 @@ describe("legacy raw-missing view + TurnFileState seeding (#453 round-2)", () =>
       expect(Array.from(turn.lineTable.digests().rawHashes)).toEqual(
         legacyLines.map((line) => rawDigestU32(line)),
       );
-      expect(turn.lineTable.lineageBytes()).toEqual(bytes);
+      expect(turn.lineTable.anchors).toEqual(legacyAnchors);
+      expect(turn.lineTable.lineIds).toEqual([31, 32]);
     });
   });
 
@@ -1011,9 +1130,12 @@ describe("legacy raw-missing view + TurnFileState seeding (#453 round-2)", () =>
       wrongRaw,
     );
     const content = "alpha\nbravo\n";
-    const view = loadedSnapshotViewFromBlob(bytes, 2, {
+    const view = makeLoadedSnapshotViewFromRow({
+      path: "/wrong-view.ts",
       snapshotId: 6,
       snapshotHash: snapshotHashFor(content),
+      lineCount: 2,
+      lineage: bytes,
     })!;
     await withTempHome(async (store) => {
       const turn = new TurnFileState({
@@ -1034,10 +1156,37 @@ describe("legacy raw-missing view + TurnFileState seeding (#453 round-2)", () =>
       );
     });
   });
+
+  it("drops supplied turn digests that disagree with the lines instead of seeding them", async () => {
+    const content = "alpha\nbravo\n";
+    await withTempHome(async (store) => {
+      const turn = new TurnFileState({
+        store,
+        sessionKey: "s-supplied",
+        absolutePath: "/supplied-digests.ts",
+        content,
+        lines: ["alpha", "bravo"],
+        anchors: [anchorAt(500), anchorAt(501)],
+        served: [],
+        canonDigests: [],
+        snapshotHash: snapshotHashFor(content),
+        canonHashes: Uint32Array.from([1, 2]),
+        rawHashes: Uint32Array.from([3, 4]),
+      });
+      expect(Array.from(turn.lineTable.digests().canonHashes)).toEqual([
+        canonDigestU32("alpha"),
+        canonDigestU32("bravo"),
+      ]);
+      expect(Array.from(turn.lineTable.digests().rawHashes)).toEqual([
+        rawDigestU32("alpha"),
+        rawDigestU32("bravo"),
+      ]);
+    });
+  });
 });
 
 describe("edit-load readNormFile checksum bound (#453 round-2)", () => {
-  it("computes at most one content checksum on a warm edit load", async () => {
+  it("bounds checksum work on a warm edit load: mint plus verification (#453 round-3)", async () => {
     await withTempHome(async (store) => {
       const filePath = join(process.env.HOME!, "edit-load-453.txt");
       await writeFile(filePath, "alpha\nbravo\n");
@@ -1047,7 +1196,7 @@ describe("edit-load readNormFile checksum bound (#453 round-2)", () => {
       const second = await readNormFile(filePath, join(process.env.HOME!, ""), { store });
       expect(second.fileHashes).toEqual(first.fileHashes);
       expect(second.snapshotView).toBeDefined();
-      expect(checksumCalls.length).toBeLessThanOrEqual(1);
+      expect(checksumCalls.length).toBeLessThanOrEqual(2);
     });
   });
 });
