@@ -8,6 +8,7 @@ import {
   busyBackoffMs,
   busyBudgetMs,
   resolveBusyBudget,
+  withBusyRetry,
   type BusyBudget,
 } from "../../src/store-kernel/index.js";
 import { HASH_STORE_BUSY_TIMEOUT } from "../../src/store-kernel/index.js";
@@ -410,5 +411,119 @@ describe("busyBackoffMs (#87b)", () => {
     expect(busyBackoffMs(0, schedule)).toBe(75);
     expect(mathRandom).toHaveBeenCalledTimes(1);
     mathRandom.mockRestore();
+  });
+});
+
+describe("withBusyRetry fast path (#451)", () => {
+  const busyError = (): Error => Object.assign(new Error("database is locked"), { errcode: 5 });
+
+  it("runs fn once on the contention-free default path without drawing jitter or re-reading the clock", () => {
+    const mathRandom = vi.spyOn(Math, "random");
+    const dateNow = vi.spyOn(Date, "now");
+    let calls = 0;
+    try {
+      const result = withBusyRetry(() => {
+        calls++;
+        return "ok";
+      });
+      expect(result).toBe("ok");
+      expect(calls).toBe(1);
+      expect(mathRandom).not.toHaveBeenCalled();
+      expect(dateNow).toHaveBeenCalledTimes(1);
+    } finally {
+      mathRandom.mockRestore();
+      dateNow.mockRestore();
+    }
+  });
+
+  it("retries busy failures on the default path, then returns the value", () => {
+    let calls = 0;
+    const result = withBusyRetry(() => {
+      calls++;
+      if (calls < 3) throw busyError();
+      return "recovered";
+    });
+    expect(result).toBe("recovered");
+    expect(calls).toBe(3);
+  });
+
+  it("rethrows a non-busy failure immediately and unchanged on both paths", () => {
+    const failure = new Error("boom");
+    let defaultCalls = 0;
+    let overrideCalls = 0;
+    let defaultCaught: unknown;
+    let overrideCaught: unknown;
+    try {
+      withBusyRetry(() => {
+        defaultCalls++;
+        throw failure;
+      });
+    } catch (error) {
+      defaultCaught = error;
+    }
+    try {
+      withBusyRetry(
+        () => {
+          overrideCalls++;
+          throw failure;
+        },
+        { maxAttempts: 4, backoffBaseMs: 1, backoffCapMs: 1, backoffJitterMs: 0 },
+      );
+    } catch (error) {
+      overrideCaught = error;
+    }
+    expect(defaultCaught).toBe(failure);
+    expect(overrideCaught).toBe(failure);
+    expect(defaultCalls).toBe(1);
+    expect(overrideCalls).toBe(1);
+  });
+  it("keeps the override path deterministic: frozen clock ends at maxAttempts, original error kept", () => {
+    const failure = busyError();
+    let calls = 0;
+    let caught: unknown;
+    try {
+      withBusyRetry(
+        () => {
+          calls++;
+          throw failure;
+        },
+        {
+          timeoutMs: 25,
+          maxAttempts: 3,
+          backoffBaseMs: 1,
+          backoffCapMs: 1,
+          backoffJitterMs: 0,
+          random: () => 0,
+          now: () => 0,
+        },
+      );
+    } catch (error) {
+      caught = error;
+    }
+    expect(calls).toBe(3);
+    expect(caught).toBe(failure);
+  });
+
+  it("keeps the override deadline deterministic: a jumped clock ends the episode between attempts", () => {
+    const readings = [0, 0, 1_000];
+    let calls = 0;
+    expect(() =>
+      withBusyRetry(
+        () => {
+          calls++;
+          throw busyError();
+        },
+        {
+          timeoutMs: 25,
+          maxAttempts: 4,
+          backoffBaseMs: 10,
+          backoffCapMs: 20,
+          backoffJitterMs: 0,
+          random: () => 0,
+          now: () => readings.shift() ?? 1_000,
+        },
+      ),
+    ).toThrow(/locked/);
+    expect(calls).toBe(2);
   });
 });

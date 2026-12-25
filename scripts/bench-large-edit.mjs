@@ -16,6 +16,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { compareBenchmarks, comparisonHasUnavailable, formatComparison } from "./compare-bench.mjs";
+import { EXTERNALS } from "./build-dist.mjs";
 import { sandboxEnv } from "./lib/sandbox-env.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -117,14 +118,7 @@ try {
     platform: "node",
     format: "esm",
     outfile: bundle,
-    external: [
-      "@earendil-works/pi-coding-agent",
-      "@earendil-works/pi-tui",
-      "typebox",
-      "file-type",
-      "xxhash-wasm",
-      "node:ffi",
-    ],
+    external: [...EXTERNALS, "node:ffi"],
     logLevel: "warning",
   });
 

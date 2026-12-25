@@ -958,7 +958,7 @@ export async function healUnhealthyStore(budget?: BusyBudget): Promise<boolean> 
  * observe raw ones. Instance own-property doubles (`vi.spyOn`) are handled one layer up — the traps
  * return those directly — so this lookup never sees a double.
  */
-function realMethod(
+function livePrototypeMethod(
   target: DatabaseSync | StatementSync,
   property: string,
 ): (...args: unknown[]) => unknown {
@@ -970,37 +970,82 @@ function realMethod(
   if (method === undefined) {
     throw new Error(`Missing method ${property} on ${target.constructor.name}`);
   }
-  return method.bind(target);
+  return method;
 }
 
+/** Initial value of an own-override cache slot: no override has been seen yet, so the first one always binds. */
+const NO_OWN_OVERRIDE = Symbol("noOwnOverride");
+
+/** Per-method own-override cache slot: the last override function seen and its stable bound form. */
+interface OwnOverrideBinding {
+  override: unknown;
+  bound: unknown;
+}
+
+function newOwnOverrideBinding(): OwnOverrideBinding {
+  return { override: NO_OWN_OVERRIDE, bound: undefined };
+}
+
+/**
+ * The one own-override state machine behind every guarded method (handle `prepare`/`exec`,
+ * statement `get`/`all`/`run`/`iterate`): an own-property function (e.g. a test's `vi.spyOn`
+ * double) is returned bound to the raw target, and the bound form is cached per method so the
+ * override's identity is stable until the override itself is replaced or restored. Callers
+ * allocate the slot lazily (`??=`) only on the first own-property access for that method, so
+ * the contention-free path allocates nothing here and the guarded hot path is unchanged.
+ */
+function bindOwnOverride(
+  target: DatabaseSync | StatementSync,
+  property: string,
+  binding: OwnOverrideBinding,
+): OwnOverrideBinding["bound"] {
+  const override: unknown = Reflect.get(target, property, target);
+  if (binding.override !== override) {
+    binding.override = override;
+    binding.bound = typeof override === "function" ? override.bind(target) : override;
+  }
+  return binding.bound;
+}
 function guardDatabaseHandle(raw: DatabaseSync, storePath: string): DatabaseSync {
-  const guarded: DatabaseSync = new Proxy(raw, {
+  let guarded!: DatabaseSync;
+  let cachedPrepare: ((sql: string) => StatementSync) | undefined;
+  let cachedExec: ((sql: string) => void) | undefined;
+  let ownPrepareBinding: OwnOverrideBinding | undefined;
+  let ownExecBinding: OwnOverrideBinding | undefined;
+  guarded = new Proxy(raw, {
     get(target, property) {
       if (property === "prepare" || property === "exec") {
         if (Object.prototype.hasOwnProperty.call(target, property)) {
-          const override: unknown = Reflect.get(target, property, target);
-          return typeof override === "function" ? override.bind(target) : override;
+          return bindOwnOverride(
+            target,
+            property,
+            property === "prepare"
+              ? (ownPrepareBinding ??= newOwnOverrideBinding())
+              : (ownExecBinding ??= newOwnOverrideBinding()),
+          );
         }
         if (property === "prepare") {
-          return (sql: string) => {
+          return (cachedPrepare ??= (sql: string) => {
             let statement: StatementSync;
             try {
-              statement = realMethod(target, "prepare")(sql) as StatementSync;
+              statement = livePrototypeMethod(target, "prepare").apply(target, [
+                sql,
+              ]) as StatementSync;
             } catch (error) {
               triggerUseTimeHeal(guarded, storePath, error);
               throw error;
             }
             return guardStatement(statement, guarded, storePath);
-          };
+          });
         }
-        return (sql: string) => {
+        return (cachedExec ??= (sql: string) => {
           try {
-            realMethod(target, "exec")(sql);
+            livePrototypeMethod(target, "exec").apply(target, [sql]);
           } catch (error) {
             triggerUseTimeHeal(guarded, storePath, error);
             throw error;
           }
-        };
+        });
       }
       const value: unknown = Reflect.get(target, property, target);
       return typeof value === "function" ? value.bind(target) : value;
@@ -1009,44 +1054,81 @@ function guardDatabaseHandle(raw: DatabaseSync, storePath: string): DatabaseSync
   return guarded;
 }
 
-/** Statement methods whose failure can be the first proof of damage — the rest forward untouched. */
-const GUARDED_STATEMENT_METHODS: ReadonlySet<string> = new Set(["get", "all", "run", "iterate"]);
+/**
+ * The guarded-method wrapper for ONE statement method (get/all/run/iterate — the methods whose
+ * failure can be the first proof of damage; the rest forward untouched), created only on its
+ * first access: most
+ * statements are prepared and used once, so allocating wrapper/override caches up front (the
+ * earlier Maps) cost more than the bind savings repay on such statements. The wrapper resolves
+ * the LIVE prototype method per call, so a patch applied after capture is still observed.
+ */
+function makeGuardedMethod(
+  target: StatementSync,
+  property: string,
+  generation: DatabaseSync,
+  storePath: string,
+): (...args: unknown[]) => unknown {
+  if (property === "iterate") {
+    return (...args: unknown[]) => {
+      try {
+        return guardIterator(
+          livePrototypeMethod(target, property).apply(target, args) as IterableIterator<unknown>,
+          generation,
+          storePath,
+        );
+      } catch (error) {
+        triggerUseTimeHeal(generation, storePath, error);
+        throw error;
+      }
+    };
+  }
+  return (...args: unknown[]) => {
+    try {
+      return livePrototypeMethod(target, property).apply(target, args);
+    } catch (error) {
+      triggerUseTimeHeal(generation, storePath, error);
+      throw error;
+    }
+  };
+}
 
 function guardStatement(
   statement: StatementSync,
   generation: DatabaseSync,
   storePath: string,
 ): StatementSync {
+  let cachedGet: ((...args: unknown[]) => unknown) | undefined;
+  let cachedAll: ((...args: unknown[]) => unknown) | undefined;
+  let cachedRun: ((...args: unknown[]) => unknown) | undefined;
+  let cachedIterate: ((...args: unknown[]) => unknown) | undefined;
+  let ownGetBinding: OwnOverrideBinding | undefined;
+  let ownAllBinding: OwnOverrideBinding | undefined;
+  let ownRunBinding: OwnOverrideBinding | undefined;
+  let ownIterateBinding: OwnOverrideBinding | undefined;
   return new Proxy(statement, {
     get(target, property) {
-      if (typeof property === "string" && GUARDED_STATEMENT_METHODS.has(property)) {
+      if (
+        property === "get" ||
+        property === "all" ||
+        property === "run" ||
+        property === "iterate"
+      ) {
         if (Object.prototype.hasOwnProperty.call(target, property)) {
-          const override: unknown = Reflect.get(target, property, target);
-          return typeof override === "function" ? override.bind(target) : override;
+          if (property === "get")
+            return bindOwnOverride(target, property, (ownGetBinding ??= newOwnOverrideBinding()));
+          if (property === "all")
+            return bindOwnOverride(target, property, (ownAllBinding ??= newOwnOverrideBinding()));
+          if (property === "run")
+            return bindOwnOverride(target, property, (ownRunBinding ??= newOwnOverrideBinding()));
+          return bindOwnOverride(target, property, (ownIterateBinding ??= newOwnOverrideBinding()));
         }
-        const raw = realMethod(target, property);
-        if (property === "iterate") {
-          return (...args: unknown[]) => {
-            try {
-              return guardIterator(
-                raw(...args) as IterableIterator<unknown>,
-                generation,
-                storePath,
-              );
-            } catch (error) {
-              triggerUseTimeHeal(generation, storePath, error);
-              throw error;
-            }
-          };
-        }
-        return (...args: unknown[]) => {
-          try {
-            return raw(...args);
-          } catch (error) {
-            triggerUseTimeHeal(generation, storePath, error);
-            throw error;
-          }
-        };
+        if (property === "get")
+          return (cachedGet ??= makeGuardedMethod(target, property, generation, storePath));
+        if (property === "all")
+          return (cachedAll ??= makeGuardedMethod(target, property, generation, storePath));
+        if (property === "run")
+          return (cachedRun ??= makeGuardedMethod(target, property, generation, storePath));
+        return (cachedIterate ??= makeGuardedMethod(target, property, generation, storePath));
       }
       const value: unknown = Reflect.get(target, property, target);
       if (typeof value !== "function") return value;
