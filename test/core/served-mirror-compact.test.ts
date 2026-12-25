@@ -62,6 +62,17 @@ function totalChanges(db: DatabaseSync): number {
   return row.n;
 }
 
+/** Length-preserving corruption: `lineCount * 16` bytes whose first record carries an out-of-alphabet anchor byte (0x01 at anchor offset 12) — validation must reject it where a wrong-length blob short-circuits. */
+function forgeCorruptLineage(db: DatabaseSync, snapshotId: number, lineCount: number): void {
+  const row = db
+    .prepare("SELECT lineage FROM file_snapshots WHERE snapshot_id = ?")
+    .get(snapshotId) as { lineage: Uint8Array };
+  const forged = Uint8Array.from(row.lineage);
+  expect(forged.byteLength).toBe(lineCount * 16);
+  forged[12] = 0x01;
+  db.prepare("UPDATE file_snapshots SET lineage = ? WHERE snapshot_id = ?").run(forged, snapshotId);
+}
+
 const BIG_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 function encodeAnchor(index: number): string {
   return (
@@ -785,9 +796,7 @@ describe("served mirror — compact forms (#455)", () => {
           .prepare("SELECT snapshot_id FROM file_snapshots WHERE path = ? AND snapshot_hash = ?")
           .get(path, hash1) as { snapshot_id: number }
       ).snapshot_id;
-      store.db
-        .prepare("UPDATE file_snapshots SET lineage = zeroblob(4) WHERE snapshot_id = ?")
-        .run(id1);
+      forgeCorruptLineage(store.db, id1, 2);
       const content2 = "a\nx\n";
       const hashes2 = ["AAAA", "ZZZZ"];
       const hash2 = snapshotHashFor(content2);
@@ -812,6 +821,189 @@ describe("served mirror — compact forms (#455)", () => {
       ).loadBlockedHashes();
       expect(blocked.size).toBe(0);
       expect(getServed(store, "corrupt-rebind-session", path)).toEqual(hashes2);
+    });
+  });
+
+  it("materialization over a detached dense binding preserves leases, blocked/epoch and retireAnchors", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const path = "/materialize-detached.ts";
+      const sessionKey = "materialize-session";
+      const content1 = "a\nb\nc\n";
+      const hashes1 = ["AAAA", "BBBB", "CCCC"];
+      const hash1 = snapshotHashFor(content1);
+      upsertSnapshot(
+        store,
+        { path, snapshotHash: hash1, lineCount: 3, hashes: hashes1, content: content1 },
+        {
+          leases: { sessionKey, denseHashes: hashes1 },
+          servedMirror: {
+            sessionKey,
+            denseHashes: hashes1,
+            shape: { lineCount: 3, clearFrom: 0 },
+          },
+        },
+      );
+      const activeLeases = (): string[] =>
+        (
+          store.db
+            .prepare(
+              "SELECT anchor FROM served_leases WHERE session_id = ? AND file_path = ? AND retired_at IS NULL ORDER BY anchor",
+            )
+            .all(sessionKey, path) as Array<{ anchor: string }>
+        ).map((row) => row.anchor);
+      expect(activeLeases()).toEqual(["AAAA", "BBBB", "CCCC"]);
+      store.db
+        .prepare(
+          "UPDATE served_session_meta SET blocked_hashes = ?, epoch_id = 'epoch-1' WHERE session_id = ? AND file_path = ?",
+        )
+        .run(JSON.stringify(["BBBB"]), sessionKey, path);
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/455 — Detach the dense binding: the meta-only read inside the materialization must NOT drop (deleting the grant below, blocked/epoch, or retireAnchors).
+      store.db
+        .prepare(
+          "UPDATE served_session_meta SET mirror_snapshot_id = mirror_snapshot_id + 999 WHERE session_id = ? AND file_path = ?",
+        )
+        .run(sessionKey, path);
+      const content2 = "a\nx\nc\n";
+      const hashes2 = ["AAAA", "ZZZZ", "CCCC"];
+      const hash2 = snapshotHashFor(content2);
+      upsertSnapshot(
+        store,
+        { path, snapshotHash: hash2, lineCount: 3, hashes: hashes2, content: content2 },
+        {
+          retireLeases: true,
+          leases: { sessionKey, rows: [{ position: 1, hash: "ZZZZ" }] },
+          servedMirror: {
+            sessionKey,
+            denseHashes: hashes2,
+            shape: { lineCount: 3, clearFrom: 0 },
+            retireAnchors: ["QQQQ"],
+          },
+        },
+      );
+      const row = mirrorRow(store.db, sessionKey, path);
+      expect(row?.mirror_mode).toBe("dense");
+      expect(row?.mirror_snapshot_hash).toBe(hash2);
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/455 — No mirror-without-leases commit: the sparse grant survives (BBBB retired as absent).
+      expect(activeLeases()).toContain("ZZZZ");
+      expect(activeLeases()).not.toContain("BBBB");
+      const meta = store.db
+        .prepare(
+          "SELECT blocked_hashes, epoch_id FROM served_session_meta WHERE session_id = ? AND file_path = ?",
+        )
+        .get(sessionKey, path) as { blocked_hashes: string; epoch_id: string };
+      expect(JSON.parse(meta.blocked_hashes)).toEqual(expect.arrayContaining(["BBBB", "QQQQ"]));
+      expect(meta.epoch_id).toBe("epoch-1");
+      expect(getServed(store, sessionKey, path)).toEqual(hashes2);
+    });
+  });
+
+  it("partial recordEpoch with a content hash repairs leases after a corrupt-binding drop", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const path = "/partial-repair.ts";
+      const sessionKey = "partial-repair-session";
+      const content = "a\nb\na\n";
+      const hashes = ["AAAA", "BBBB", "AAAA"];
+      const contentHash = snapshotHashFor(content);
+      upsertSnapshot(
+        store,
+        { path, snapshotHash: contentHash, lineCount: 3, hashes, content },
+        {
+          leases: { sessionKey, denseHashes: hashes },
+          servedMirror: {
+            sessionKey,
+            denseHashes: hashes,
+            shape: { lineCount: 3, clearFrom: 0 },
+          },
+        },
+      );
+      const activeLeases = (): string[] =>
+        (
+          store.db
+            .prepare(
+              "SELECT anchor FROM served_leases WHERE session_id = ? AND file_path = ? AND retired_at IS NULL ORDER BY anchor",
+            )
+            .all(sessionKey, path) as Array<{ anchor: string }>
+        ).map((row) => row.anchor);
+      expect(activeLeases()).toEqual(["AAAA", "BBBB"]);
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/455 — Detach the binding so recordEpoch's materializing read drops served state (leases included), exactly as a corrupt dense binding does on the read path.
+      store.db
+        .prepare(
+          "UPDATE served_session_meta SET mirror_snapshot_id = mirror_snapshot_id + 999 WHERE session_id = ? AND file_path = ?",
+        )
+        .run(sessionKey, path);
+      const handle = createSessionHandle(sessionKey, path, store);
+      await handle.recordEpoch({
+        rows: [{ position: 1, hash: "BBBB" }],
+        lineCount: 3,
+        contentHash,
+        isFullRead: false,
+        mirrorOnly: true,
+      });
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/455 — Repair-on-invalidated scope: only the served row's lease is restored.
+      expect(activeLeases()).toEqual(["BBBB"]);
+    });
+  });
+
+  it("refreshes aged unchanged spans and legacy mirrors' updated_at only; fresh ones stay zero-write", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const path = "/ttl-spans.ts";
+      const rows = [
+        { position: 0, hash: "AAAA" },
+        { position: 1, hash: "BBBB" },
+      ];
+      recordServes(store, "spans-session", path, rows);
+      const spansRow = mirrorRow(store.db, "spans-session", path);
+      expect(spansRow?.mirror_mode).toBe("spans");
+      const age = (sessionKey: string, p: string, msAgo: number): void => {
+        store.db
+          .prepare(
+            "UPDATE served_session_meta SET updated_at = ? WHERE session_id = ? AND file_path = ?",
+          )
+          .run(Date.now() - msAgo, sessionKey, p);
+      };
+      const handle = createSessionHandle("spans-session", path, store);
+      age("spans-session", path, 1_000);
+      const freshStamp = mirrorRow(store.db, "spans-session", path)!.updated_at;
+      const changesFresh = totalChanges(store.db);
+      await handle.recordEpoch({ rows, isFullRead: false });
+      expect(totalChanges(store.db)).toBe(changesFresh);
+      expect(mirrorRow(store.db, "spans-session", path)?.updated_at).toBe(freshStamp);
+
+      age("spans-session", path, DENSE_MIRROR_REFRESH_MS + 1_000);
+      const staleStamp = mirrorRow(store.db, "spans-session", path)!.updated_at;
+      const changesStale = totalChanges(store.db);
+      await handle.recordEpoch({ rows, isFullRead: false });
+      const refreshed = mirrorRow(store.db, "spans-session", path)!;
+      expect(refreshed.mirror_mode).toBe("spans");
+      expect(refreshed.hashes).toBe(spansRow!.hashes);
+      expect(refreshed.updated_at).toBeGreaterThan(staleStamp);
+      expect(totalChanges(store.db)).toBe(changesStale + 1);
+
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/455 — Legacy (pre-#455 JSON payload, mirror_mode NULL) row: same refresh, payload untouched.
+      const legacyPath = "/ttl-legacy.ts";
+      const legacyPayload = JSON.stringify(["AAAA", null, "CCCC"]);
+      store.db
+        .prepare(
+          "INSERT INTO served_session_meta (session_id, file_path, hashes, updated_at) VALUES (?, ?, ?, ?)",
+        )
+        .run(
+          "legacy-session",
+          legacyPath,
+          legacyPayload,
+          Date.now() - DENSE_MIRROR_REFRESH_MS - 1_000,
+        );
+      const legacyStamp = mirrorRow(store.db, "legacy-session", legacyPath)!.updated_at;
+      const legacyHandle = createSessionHandle("legacy-session", legacyPath, store);
+      await legacyHandle.recordEpoch({
+        rows: [{ position: 2, hash: "CCCC" }],
+        isFullRead: false,
+      });
+      const legacyRow = mirrorRow(store.db, "legacy-session", legacyPath)!;
+      expect(legacyRow.hashes).toBe(legacyPayload);
+      expect(legacyRow.updated_at).toBeGreaterThan(legacyStamp);
     });
   });
 

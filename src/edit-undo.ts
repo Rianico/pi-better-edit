@@ -51,7 +51,8 @@ async function currentHashesFor(content: string, path: string): Promise<string[]
       (await anchorsForSnapshotHash(path, snapshotHashFor(content))) ??
       (await restoreHashes(content, path))
     );
-  } catch {
+  } catch (error) {
+    reportDiagnostic("edit-undo", "Failed to load anchors for current hashes:", error);
     return restoreHashes(content, path);
   }
 }

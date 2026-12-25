@@ -98,11 +98,11 @@ interface ServedStmts {
   /** Whether a snapshot's packed lineage validates (shape + anchor codes), without copying it. */
   snapshotLineageValid: (snapshotId: number) => boolean;
   /**
-   * Re-stamp an unchanged dense mirror's `updated_at` only when it is older than `refreshBefore`
+   * Re-stamp an unchanged mirror's `updated_at` only when it is older than `refreshBefore`
    * (the TTL-refresh companion of `SERVED_LEASE_REFRESH_INTERVAL_MS`): the `updated_at < ?` guard
    * keeps a fresh mirror a genuine zero-write read.
    */
-  metaRefreshDenseUpdatedAt: (
+  metaRefreshMirrorUpdatedAt: (
     sessionKey: string,
     path: string,
     updatedAt: number,
@@ -322,8 +322,8 @@ function buildStmts(db: DatabaseSync): ServedStmts {
   const metaExpiredHashesExistStmt = db.prepare(
     "SELECT 1 AS one FROM served_session_meta WHERE (hashes IS NOT NULL OR mirror_mode IS NOT NULL) AND updated_at < ? LIMIT 1",
   );
-  const metaRefreshDenseUpdatedAtStmt = db.prepare(
-    "UPDATE served_session_meta SET updated_at = ? WHERE session_id = ? AND file_path = ? AND mirror_mode = 'dense' AND updated_at < ?",
+  const metaRefreshMirrorUpdatedAtStmt = db.prepare(
+    "UPDATE served_session_meta SET updated_at = ? WHERE session_id = ? AND file_path = ? AND (hashes IS NOT NULL OR mirror_mode IS NOT NULL) AND updated_at < ?",
   );
   const lineageBySnapshotStmt = db.prepare(
     "SELECT snapshot_id, snapshot_hash, lineage, line_count FROM file_snapshots WHERE snapshot_id = ?",
@@ -549,9 +549,9 @@ function buildStmts(db: DatabaseSync): ServedStmts {
     },
     metaExpiredHashesExist: (updatedBefore) =>
       metaExpiredHashesExistStmt.get(updatedBefore) !== undefined,
-    metaRefreshDenseUpdatedAt: (sessionKey, path, updatedAt, refreshBefore) => {
+    metaRefreshMirrorUpdatedAt: (sessionKey, path, updatedAt, refreshBefore) => {
       withBusyRetry(() => {
-        metaRefreshDenseUpdatedAtStmt.run(updatedAt, sessionKey, path, refreshBefore);
+        metaRefreshMirrorUpdatedAtStmt.run(updatedAt, sessionKey, path, refreshBefore);
       });
     },
     // SAFETY: `node:sqlite` returns untyped rows; the SELECT above lists exactly these columns.
@@ -1039,8 +1039,14 @@ function readMirrorRow(
   store: HashStore,
   sessionKey: string,
   path: string,
-  options?: { materializeDense?: boolean },
+  options?: { materializeDense?: boolean; neverDrop?: boolean },
 ): MirrorRowView {
+  // Ref: https://github.com/Rianico/pi-better-edit/issues/455 — meta-only reads and writer-internal materializing reads NEVER drop: they run inside the materialization transaction (possibly after leases were granted), and dropping would delete those leases plus the meta row (blocked/epoch) that the mirror upsert in the same transaction does not restore. Corruption instead surfaces as the INVALIDATED marker (empty values): the writer overwrites the corrupt binding, and a true fail-closed read (no `neverDrop`) still drops.
+  const noDrop = options?.materializeDense === false || options?.neverDrop === true;
+  const corrupt = (): MirrorRowView => {
+    if (!noDrop) dropServedState(store, sessionKey, path);
+    return INVALIDATED_MIRROR_VIEW;
+  };
   const stmts = servedStmts(store.db);
   const row = stmts.metaGetHashes(sessionKey, path);
   if (!row) return EMPTY_MIRROR_VIEW;
@@ -1048,17 +1054,14 @@ function readMirrorRow(
     const { mirror_snapshot_id: snapshotId, mirror_snapshot_hash: snapshotHash } = row;
     // Ref: https://github.com/Rianico/pi-better-edit/issues/455 — dense rows carry no payload; non-NULL hashes fails closed as corrupt.
     if (row.hashes !== null) {
-      dropServedState(store, sessionKey, path);
-      return INVALIDATED_MIRROR_VIEW;
+      return corrupt();
     }
     if (snapshotId === null || snapshotHash === null) {
-      dropServedState(store, sessionKey, path);
-      return INVALIDATED_MIRROR_VIEW;
+      return corrupt();
     }
     const bound = stmts.snapshotByHash(path, snapshotHash);
     if (!bound || bound.snapshot_id !== snapshotId) {
-      dropServedState(store, sessionKey, path);
-      return INVALIDATED_MIRROR_VIEW;
+      return corrupt();
     }
     const raw = `dense:${snapshotId}:${snapshotHash}`;
     const cached = cachedServedMirror(store.db, sessionKey, path, raw);
@@ -1073,8 +1076,8 @@ function readMirrorRow(
       };
     }
     if (options?.materializeDense === false) {
-      // Ref: https://github.com/Rianico/pi-better-edit/issues/455 — a meta-only dense view must not bless corrupt/detached lineage: validate (scan-only, no copy) and read as empty, so no caller can displaced-retire or early-return `alreadyBound` off garbage bytes. No drop here: this read runs inside materialization transactions that grant leases BEFORE the mirror record, and deleting them would kill the heal; the write that follows overwrites the binding, and a materializing read still drops fail-closed.
-      if (!stmts.snapshotLineageValid(snapshotId)) return EMPTY_MIRROR_VIEW;
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/455 — a meta-only dense view must not bless corrupt/detached lineage: validate (scan-only, no copy) and read as invalidated, so no caller can displaced-retire or early-return `alreadyBound` off garbage bytes. Never drops (see `noDrop`): the write that follows overwrites the binding, and a materializing read still drops fail-closed.
+      if (!stmts.snapshotLineageValid(snapshotId)) return INVALIDATED_MIRROR_VIEW;
       return {
         values: EMPTY_SERVED_MIRROR,
         mode: "dense",
@@ -1091,8 +1094,7 @@ function readMirrorRow(
       anchors = undefined;
     }
     if (anchors === undefined || anchors.length !== bound.line_count) {
-      dropServedState(store, sessionKey, path);
-      return INVALIDATED_MIRROR_VIEW;
+      return corrupt();
     }
     const values = Object.freeze(dedupServedAnchors(anchors));
     rememberServedMirror(store.db, sessionKey, path, raw, values);
@@ -1135,8 +1137,7 @@ function readMirrorRow(
       updatedAt: row.updated_at,
     };
   }
-  dropServedState(store, sessionKey, path);
-  return INVALIDATED_MIRROR_VIEW;
+  return corrupt();
 }
 
 function readServedMirror(
@@ -1198,12 +1199,6 @@ function upsertMirrorDense(
   }
 }
 
-/**
- * SAFETY: store a materialized mirror in its cheapest exact form: dense-bound to `contentHash`'s
- * committed snapshot when the values are exactly that snapshot's duplicate-resolved lineage,
- * spans otherwise. The equality check is elementwise over the already-materialized values, so
- * binding can never change what a later load returns.
- */
 /**
  * Bind `values` dense to `contentHash`'s committed snapshot when they are exactly its
  * duplicate-resolved lineage; write nothing and return false otherwise (no spans fallback —
@@ -1276,7 +1271,6 @@ type ServedMirrorWrite =
       denseHashes: readonly string[];
       rows?: never;
       snapshotHash?: string;
-      provenSnapshotId?: number;
     };
 
 /** Clamp (`lineCount`) and clear (`clearFrom`) a served mirror, leaving the caller's copy intact. */
@@ -1333,7 +1327,8 @@ function writeServeMirrorInner(
   let invalidated = meta.invalidated === true;
   const materializedBefore = (): readonly (string | null)[] => {
     if (meta.mode === "dense" && meta.values.length !== meta.lineCount) {
-      const view = readMirrorRow(store, sessionKey, path);
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/455 — writer-internal read: never drop (the write below overwrites any corrupt binding in this transaction; dropping would delete leases/meta the materialization owns).
+      const view = readMirrorRow(store, sessionKey, path, { neverDrop: true });
       if (view.invalidated === true) invalidated = true;
       return view.values;
     }
@@ -1389,9 +1384,7 @@ function writeServeMirrorInner(
       meta.mode === "dense" && meta.snapshotId !== null
         ? servedStmts(store.db).snapshotDisplacedAnchors(meta.snapshotId, new Set(hashes))
         : undefined;
-    if (oldDenseDisplaced === null) {
-      // Ref: https://github.com/Rianico/pi-better-edit/issues/455 — corrupt/detached old lineage: never feed garbage into the retired set or throw mid-transaction; retire nothing and let the binding overwrite below replace the corrupt mirror. Leases are not dropped here — the caller's transaction owns retire/grant and may already have granted the healed leases.
-    }
+    // Ref: https://github.com/Rianico/pi-better-edit/issues/455 — `oldDenseDisplaced === null` means corrupt/detached old lineage: retire nothing (never feed garbage into the retired set) and let the binding overwrite below replace the corrupt mirror; leases are not dropped here.
     upsertMirrorDense(
       store,
       sessionKey,
@@ -1798,12 +1791,14 @@ export function recordServedMirrorInTransaction(
   },
 ): void {
   const store: HashStore = { db, engine: "node:sqlite" };
+  const count = write.rows !== undefined ? write.rows.length : write.denseHashes.length;
+  if (count > 0) {
+    writeServeMirrorInner(store, sessionKey, path, write, options?.shape, options?.provenBinding);
+  }
+  // Ref: https://github.com/Rianico/pi-better-edit/issues/455 — retired anchors apply AFTER the mirror write, so a fail-closed drop inside the write (which deletes the meta row) can never wipe them; `addRetiredAnchors` re-creates the meta row in this transaction.
   if (options?.retireAnchors && options.retireAnchors.length > 0) {
     addRetiredAnchors(store, sessionKey, path, options.retireAnchors);
   }
-  const count = write.rows !== undefined ? write.rows.length : write.denseHashes.length;
-  if (count === 0) return;
-  writeServeMirrorInner(store, sessionKey, path, write, options?.shape, options?.provenBinding);
 }
 
 function getReportedInner(store: HashStore, sessionKey: string, path: string): Set<string> {
@@ -2099,7 +2094,7 @@ export function createSessionHandle(
           if (!upgraded) {
             const now = Date.now();
             if (beforeRow.updatedAt < now - DENSE_MIRROR_REFRESH_MS) {
-              servedStmts(store.db).metaRefreshDenseUpdatedAt(
+              servedStmts(store.db).metaRefreshMirrorUpdatedAt(
                 sessionKey,
                 path,
                 now,
@@ -2107,8 +2102,22 @@ export function createSessionHandle(
               );
             }
           }
-        } else if (input.contentHash !== undefined) {
-          bindDenseMirrorIfMatches(store, sessionKey, path, updated, input.contentHash);
+        } else {
+          // Ref: https://github.com/Rianico/pi-better-edit/issues/455 — an unchanged spans/legacy mirror gets the same guarded TTL refresh as dense (one `updated_at`-only UPDATE, aged rows only; a fresh mirror stays a zero-write read), so the prune cannot clear an actively-served non-dense mirror. A successful dense upgrade already re-stamps via its upsert.
+          const upgraded =
+            input.contentHash !== undefined &&
+            bindDenseMirrorIfMatches(store, sessionKey, path, updated, input.contentHash);
+          if (!upgraded) {
+            const now = Date.now();
+            if (beforeRow.updatedAt < now - DENSE_MIRROR_REFRESH_MS) {
+              servedStmts(store.db).metaRefreshMirrorUpdatedAt(
+                sessionKey,
+                path,
+                now,
+                now - DENSE_MIRROR_REFRESH_MS,
+              );
+            }
+          }
         }
         if (isFullRead) {
           const stmts = servedStmts(store.db);

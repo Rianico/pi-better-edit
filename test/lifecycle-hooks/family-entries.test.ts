@@ -105,6 +105,77 @@ describe("lifecycle family entries", () => {
     expect(recordDiffServes).not.toHaveBeenCalled();
   });
 
+  it("edit entry forwards mirrorOnly and contentHash on both serve branches", async () => {
+    const recordDiffServes = vi.fn(async (_input: unknown) => {});
+    const finalizeToolResult = vi.fn((details: never) => {
+      const d = details as {
+        servedByPath?: Array<{ servedRows: Array<{ position: number; hash: string }> }>;
+      };
+      return {
+        content: [{ type: "text", text: "ok" }],
+        servedRows: d.servedByPath ? [] : [{ position: 0, hash: "AAAA" }],
+      };
+    });
+    const hooks = createEditHooks({
+      finalizeToolResult: finalizeToolResult as never,
+      recordDiffServes,
+      resolveTarget: async (path: string) => path,
+      toCwd: (path: string) => path,
+      sessionKeyFor: () => "sk",
+    });
+    // Ref: https://github.com/Rianico/pi-better-edit/issues/455 — servedByPath branch: mirror-only with the entry's content hash, so removing either forward (edit.ts branch or serve-commit forwarding) fails here.
+    await hooks.onEdit(
+      {
+        toolName: "edit",
+        isError: false,
+        input: { path: "/tmp/x.ts" },
+        details: {
+          diff: "1 AAA│a",
+          metrics: { classification: "modified" },
+          servedByPath: [
+            {
+              path: "/tmp/x.ts",
+              servedRows: [{ position: 0, hash: "AAAA" }],
+              contentHash: "hash-by-path",
+              resultLineCount: 1,
+              firstChangedLine: 1,
+              lastChangedLine: 1,
+            },
+          ],
+        },
+      } as never,
+      ctx(),
+    );
+    expect(recordDiffServes).toHaveBeenCalledTimes(1);
+    expect(recordDiffServes.mock.calls[0]![0]).toMatchObject({
+      mirrorOnly: true,
+      contentHash: "hash-by-path",
+    });
+    // Ref: https://github.com/Rianico/pi-better-edit/issues/455 — flat branch: mirror-only with the details' content hash.
+    recordDiffServes.mockClear();
+    await hooks.onEdit(
+      {
+        toolName: "edit",
+        isError: false,
+        input: { path: "/tmp/x.ts" },
+        details: {
+          diff: "1 AAA│a",
+          metrics: { classification: "modified" },
+          contentHash: "hash-flat",
+          resultLineCount: 1,
+          firstChangedLine: 1,
+          lastChangedLine: 1,
+        },
+      } as never,
+      ctx(),
+    );
+    expect(recordDiffServes).toHaveBeenCalledTimes(1);
+    expect(recordDiffServes.mock.calls[0]![0]).toMatchObject({
+      mirrorOnly: true,
+      contentHash: "hash-flat",
+    });
+  });
+
   it("bash entry passes a truncated result through without resolving a target", async () => {
     const resolveTarget = vi.fn(async (path: string) => path);
     const hooks = createBashHooks({ resolveTarget });

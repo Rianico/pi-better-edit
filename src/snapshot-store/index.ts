@@ -987,6 +987,8 @@ export async function adoptStatSnapshotFor(
       if (plan.retireLeases) {
         retireAbsentLeases(store.db, adoption.path, row.snapshot_id, now, validatedLineage);
       }
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/455 — mirror BEFORE grant: a corrupt/detached old binding dropped by the mirror write must not delete the just-granted leases (mirror-without-leases commit); the grant lands after any drop, in the same transaction.
+      recordMaterializedMirror(store.db, plan.servedMirror, adoption.path, adoption.snapshotHash);
       grantMaterializedLeases(
         store.db,
         plan.leases,
@@ -994,7 +996,6 @@ export async function adoptStatSnapshotFor(
         adoption.snapshotHash,
         validatedLineage,
       );
-      recordMaterializedMirror(store.db, plan.servedMirror, adoption.path, adoption.snapshotHash);
       store.db.exec("COMMIT");
       return true;
     } catch (error) {
@@ -1320,12 +1321,12 @@ function materializeSnapshotInTxn(
       if (retireLeases) {
         retireAbsentLeases(store.db, path, existing.snapshot_id, Date.now(), existingLineage);
       }
-      grantMaterializedLeases(store.db, leases, path, snapshotHash, existingLineage);
       recordMaterializedMirror(store.db, servedMirror, path, snapshotHash, {
         snapshotId: existing.snapshot_id,
         snapshotHash,
         lineCount: existing.line_count,
       });
+      grantMaterializedLeases(store.db, leases, path, snapshotHash, existingLineage);
       if (statKey !== undefined) stmts.setSnapshotStatKey(existing.snapshot_id, statKey);
       return { snapshotId: existing.snapshot_id, inserted: false };
     }
@@ -1484,12 +1485,12 @@ function materializeSnapshotInTxn(
   if (retireLeases) {
     retireAbsentLeases(store.db, path, committedId, Date.now(), insertedLineage);
   }
-  grantMaterializedLeases(store.db, leases, path, snapshotHash, insertedLineage);
   recordMaterializedMirror(store.db, servedMirror, path, snapshotHash, {
     snapshotId: committedId,
     snapshotHash,
     lineCount,
   });
+  grantMaterializedLeases(store.db, leases, path, snapshotHash, insertedLineage);
   return { snapshotId: committedId, inserted: true };
 }
 /**
