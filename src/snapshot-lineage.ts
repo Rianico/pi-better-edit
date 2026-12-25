@@ -389,6 +389,135 @@ export function prepareSnapshotLineage(
   return makeBoundLineage(internalBytes, lineCount, snapshotId, snapshotHash);
 }
 
+/**
+ * Immutable byte-backed view of one committed snapshot's packed lineage (#453): the raw
+ * 16-byte/line records stay behind this module, `bytes` slices on access (no external
+ * mutation can reach the internal buffer), and anchors/ids/digests decode lazily per
+ * record or in one cached pass — callers thread this single view instead of re-decoding
+ * the BLOB at every seam. `rawHashAt` is `null` on a legacy row with no raw evidence.
+ */
+export interface LoadedSnapshotView {
+  readonly snapshotId: number;
+  readonly snapshotHash: string;
+  readonly lineCount: number;
+  readonly bytes: Uint8Array;
+  anchorAt(index: number): string;
+  lineIdAt(index: number): number;
+  canonHashAt(index: number): number;
+  rawHashAt(index: number): number | null;
+  anchors(): string[];
+  lineIds(): Uint32Array;
+  /** One pass over the records; `rawHashes` is `undefined` when any row lacks raw evidence. */
+  digests(): { canonHashes: Uint32Array; rawHashes: Uint32Array | undefined };
+  entries(): DecodedSnapshotLineageLine[];
+}
+
+const loadedSnapshotViews = new WeakMap<object, BoundSnapshotLineage>();
+
+function makeLoadedSnapshotView(record: BoundSnapshotLineage): LoadedSnapshotView {
+  const { bytes, lineCount, snapshotId, snapshotHash } = record;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let idsCache: Uint32Array | undefined;
+  let digestsCache: { canonHashes: Uint32Array; rawHashes: Uint32Array | undefined } | undefined;
+  let anchorsCache: string[] | undefined;
+  const at = (index: number): number => {
+    if (!Number.isInteger(index) || index < 0 || index >= lineCount) {
+      throw new Error(`snapshot lineage index ${index} out of range for ${lineCount} lines`);
+    }
+    return index * SNAPSHOT_LINEAGE_BYTES_PER_LINE;
+  };
+  const loaded: LoadedSnapshotView = {
+    snapshotId,
+    snapshotHash,
+    lineCount,
+    get bytes(): Uint8Array {
+      return bytes.slice();
+    },
+    anchorAt: (index) => {
+      const offset = at(index) + ANCHOR_OFFSET;
+      return String.fromCharCode(
+        bytes[offset]! & ANCHOR_MASK,
+        bytes[offset + 1]!,
+        bytes[offset + 2]!,
+        bytes[offset + 3]!,
+      );
+    },
+    lineIdAt: (index) => view.getUint32(at(index), true),
+    canonHashAt: (index) => view.getUint32(at(index) + 4, true),
+    rawHashAt: (index) => {
+      const offset = at(index);
+      return (bytes[offset + ANCHOR_OFFSET]! & NO_RAW_HASH_BIT) !== 0
+        ? null
+        : view.getUint32(offset + 8, true);
+    },
+    anchors: () => {
+      anchorsCache ??= Array.from({ length: lineCount }, (_, index) =>
+        String.fromCharCode(
+          bytes[index * SNAPSHOT_LINEAGE_BYTES_PER_LINE + ANCHOR_OFFSET]! & ANCHOR_MASK,
+          bytes[index * SNAPSHOT_LINEAGE_BYTES_PER_LINE + ANCHOR_OFFSET + 1]!,
+          bytes[index * SNAPSHOT_LINEAGE_BYTES_PER_LINE + ANCHOR_OFFSET + 2]!,
+          bytes[index * SNAPSHOT_LINEAGE_BYTES_PER_LINE + ANCHOR_OFFSET + 3]!,
+        ),
+      );
+      return [...anchorsCache];
+    },
+    lineIds: () => {
+      idsCache ??= Uint32Array.from({ length: lineCount }, (_, index) =>
+        view.getUint32(index * SNAPSHOT_LINEAGE_BYTES_PER_LINE, true),
+      );
+      return Uint32Array.from(idsCache);
+    },
+    digests: () => {
+      if (digestsCache === undefined) {
+        const canonHashes = new Uint32Array(lineCount);
+        const rawHashes = new Uint32Array(lineCount);
+        let rawMissing = false;
+        for (let index = 0; index < lineCount; index++) {
+          const offset = index * SNAPSHOT_LINEAGE_BYTES_PER_LINE;
+          canonHashes[index] = view.getUint32(offset + 4, true);
+          if ((bytes[offset + ANCHOR_OFFSET]! & NO_RAW_HASH_BIT) !== 0) rawMissing = true;
+          else rawHashes[index] = view.getUint32(offset + 8, true);
+        }
+        digestsCache = { canonHashes, rawHashes: rawMissing ? undefined : rawHashes };
+      }
+      return {
+        canonHashes: Uint32Array.from(digestsCache.canonHashes),
+        rawHashes:
+          digestsCache.rawHashes === undefined
+            ? undefined
+            : Uint32Array.from(digestsCache.rawHashes),
+      };
+    },
+    entries: () => decodeAllLinesInBytes(bytes, lineCount),
+  };
+  Object.freeze(loaded);
+  loadedSnapshotViews.set(loaded, record);
+  return loaded;
+}
+
+/**
+ * Validates one persisted BLOB (exact length + anchor spellings) and wraps it without copying:
+ * the caller must not retain or mutate `blob` afterwards (a fresh SQLite row array satisfies this).
+ */
+export function loadedSnapshotViewFromBlob(
+  blob: Uint8Array | ArrayBuffer | null | undefined,
+  lineCount: number,
+  identity: { snapshotId: number; snapshotHash: string },
+): LoadedSnapshotView | null {
+  if (typeof identity !== "object" || identity === null) return null;
+  const { snapshotId, snapshotHash } = identity;
+  if (!Number.isSafeInteger(snapshotId) || snapshotId < 0) return null;
+  if (typeof snapshotHash !== "string" || snapshotHash.length === 0) return null;
+  const validated = validateSnapshotLineageBlob(blob, lineCount);
+  if (validated === null) return null;
+  return makeLoadedSnapshotView({ bytes: validated, lineCount, snapshotId, snapshotHash });
+}
+
+/** The private internal bytes behind a view, for trusted in-repo splices that copy out of them and never mutate them. */
+export function snapshotViewInternalBytes(view: LoadedSnapshotView): Uint8Array | undefined {
+  return loadedSnapshotViews.get(view)?.bytes;
+}
+
 /** True only for a prepared bound lineage whose identity equals the given snapshot row. */
 export function validatedSnapshotLineageMatches(
   lineage: ValidatedSnapshotLineage,

@@ -45,6 +45,16 @@ export interface HashOptions {
    * alignment entirely.
    */
   retiredHashes?: Set<string>;
+  /**
+   * Precomputed `file_snapshots.snapshot_hash` for `content` (#453): when it names the current
+   * epoch, every checksum the call would otherwise recompute (cache lookup + upsert key) is
+   * derived from it instead — at most one full-file checksum per content version.
+   */
+  snapshotHash?: string;
+  /** OUT-param: on a store cache hit reached through `HashSnapshotIO.getView`, the byte-backed view (#453). */
+  snapshotViewOut?: { view?: import("../snapshot-lineage.js").LoadedSnapshotView };
+  /** OUT-param: digests decoded from a cache-hit view, single pass (#453). */
+  digestsOut?: { canonHashes?: Uint32Array; rawHashes?: Uint32Array };
 }
 
 /**
@@ -123,16 +133,42 @@ export const HASH_SPACE_EXHAUSTED_PAYLOAD = {
  * per call, matching the bitset lifetime, and both start with the reserved all-digit band.
  */
 interface UsedBits {
-  readonly bits: Uint32Array;
+  bits: Uint32Array;
   count: number;
+  /** Sparse mode (#453): non-reserved used indices; gated off once promoted to the full bitset. */
+  sparse?: Set<number> | undefined;
+}
+
+/** Non-reserved entries a sparse used-anchor set holds before promotion to the full bitset (#453). */
+export const SPARSE_USED_THRESHOLD = 65_536;
+
+const DIGIT_INDEX: readonly boolean[] = (() => {
+  const flags = Array.from<boolean>({ length: ALPHA.length }).fill(false);
+  for (const ch of DIGIT_CHARS) flags[ALPHA.indexOf(ch)] = true;
+  return flags;
+})();
+
+/** The all-digit reservation as a predicate on an anchor index (#453 sparse mode): every base-`ALPHA` digit is a digit char. */
+function isReservedIndex(idx: number): boolean {
+  let rest = idx;
+  for (let j = 0; j < HASH_LEN; j++) {
+    if (!DIGIT_INDEX[rest % ALPHA.length]) return false;
+    rest = (rest / ALPHA.length) | 0;
+  }
+  return true;
 }
 
 function newUsedBits(): UsedBits {
-  const bits = new Uint32Array(BITSET_WORDS);
-  bits.set(RESERVED_BITS);
-  return { bits, count: RESERVED_HASH_SPELLINGS };
+  return { bits: new Uint32Array(0), count: RESERVED_HASH_SPELLINGS, sparse: new Set<number>() };
 }
 
+function promoteUsedBits(used: UsedBits): void {
+  const bits = new Uint32Array(BITSET_WORDS);
+  bits.set(RESERVED_BITS);
+  for (const idx of used.sparse!) bits[idx >>> 5] = bits[idx >>> 5]! | (1 << (idx & 31));
+  used.bits = bits;
+  used.sparse = undefined;
+}
 export const HASH_PROBE_STRIDE = ALPHA.length ** 2 + ALPHA.length + 1;
 
 /**
@@ -346,10 +382,18 @@ function anchorSpelling(idx: number): string {
 }
 
 function getUsedBit(used: UsedBits, idx: number): boolean {
+  if (used.sparse !== undefined) return isReservedIndex(idx) || used.sparse.has(idx);
   return ((used.bits[idx >>> 5] >>> (idx & 31)) & 1) !== 0;
 }
 
 function setUsedBit(used: UsedBits, idx: number): void {
+  if (used.sparse !== undefined) {
+    if (isReservedIndex(idx) || used.sparse.has(idx)) return;
+    used.sparse.add(idx);
+    used.count++;
+    if (used.sparse.size > SPARSE_USED_THRESHOLD) promoteUsedBits(used);
+    return;
+  }
   const word = idx >>> 5;
   const mask = 1 << (idx & 31);
   if ((used.bits[word] & mask) !== 0) return;
@@ -391,6 +435,9 @@ export function newAnchorUsedBits(): AnchorUsedBits {
 }
 
 export function cloneAnchorUsedBits(used: AnchorUsedBits): AnchorUsedBits {
+  if (used.sparse !== undefined) {
+    return { bits: new Uint32Array(0), count: used.count, sparse: new Set(used.sparse) };
+  }
   return { bits: used.bits.slice(), count: used.count };
 }
 
@@ -513,7 +560,12 @@ export class HashIdentity {
     blockedHashes?: ReadonlySet<string>,
     retiredHashes?: Set<string>,
     precomputedLines?: readonly string[],
-  ): { hashes: string[]; lineIds: (number | null)[] } {
+  ): {
+    hashes: string[];
+    lineIds: (number | null)[];
+    canonHashes: Uint32Array;
+    rawHashes: Uint32Array;
+  } {
     const lines = precomputedLines ?? splitLines(content);
     const contiguous = latest.every((row, index) => row.lineNumber === index + 1);
     const prev: readonly LineageLine[] = latest;
@@ -578,7 +630,7 @@ export class HashIdentity {
         if (!liveAnchors.has(anchor)) retiredHashes.add(anchor);
       }
     }
-    return { hashes: newHashes, lineIds };
+    return { hashes: newHashes, lineIds, canonHashes: currCanon, rawHashes: currRaw };
   }
   /** Best-effort lineage read: a failed or absent store loses alignment, never correctness. */
   private async readLatestLineage(
@@ -831,7 +883,25 @@ export class HashIdentity {
     let cached: string[] | undefined;
     if (snapshotIO) {
       try {
-        cached = await snapshotIO.get(path, content, persist);
+        const epochPrefix = `${CANON_VERSION}:${ANCHOR_GENERATION}:`;
+        const precomputed =
+          options?.snapshotHash !== undefined && options.snapshotHash.startsWith(epochPrefix)
+            ? options.snapshotHash
+            : undefined;
+        if (options?.snapshotViewOut !== undefined && snapshotIO.getView !== undefined) {
+          const view = await snapshotIO.getView(path, content, persist, precomputed);
+          if (view !== undefined) {
+            cached = view.anchors();
+            options.snapshotViewOut.view = view;
+            if (options.digestsOut !== undefined) {
+              const digests = view.digests();
+              options.digestsOut.canonHashes = digests.canonHashes;
+              if (digests.rawHashes !== undefined) options.digestsOut.rawHashes = digests.rawHashes;
+            }
+          }
+        } else {
+          cached = await snapshotIO.get(path, content, persist, precomputed);
+        }
       } catch (error) {
         reportDiagnostic("hashline", "Failed to read hash store snapshot:", error);
       }
@@ -848,6 +918,10 @@ export class HashIdentity {
         collected,
         options?.lines,
       );
+      if (options?.digestsOut !== undefined) {
+        options.digestsOut.canonHashes = aligned.canonHashes;
+        options.digestsOut.rawHashes = aligned.rawHashes;
+      }
       return this.walkPlan(aligned.hashes, collected, options?.retiredHashes, aligned.lineIds);
     }
     return {
@@ -881,6 +955,17 @@ export class HashIdentity {
     const prior = options?.prior;
     const persist = options?.persist ?? true;
     const snapshotIO = options?.snapshotIO;
+    const epochPrefix = `${CANON_VERSION}:${ANCHOR_GENERATION}:`;
+    const precomputedHash =
+      options?.snapshotHash !== undefined && options.snapshotHash.startsWith(epochPrefix)
+        ? options.snapshotHash
+        : undefined;
+    let checksumCache: string | undefined =
+      precomputedHash !== undefined ? precomputedHash.slice(epochPrefix.length) : undefined;
+    const checksumFor = (): string => {
+      checksumCache ??= contentChecksum(content);
+      return checksumCache;
+    };
     const lineCount = (): number =>
       options?.lines !== undefined ? options.lines.length : splitLines(content).length;
     const upsertOptions: HashSnapshotUpsertOptions = {
@@ -901,7 +986,7 @@ export class HashIdentity {
         try {
           await snapshotIO.upsert(
             path,
-            contentChecksum(content),
+            checksumFor(),
             lineCount(),
             newHashes,
             content,
@@ -917,7 +1002,20 @@ export class HashIdentity {
     let cached: string[] | undefined;
     if (snapshotIO) {
       try {
-        cached = await snapshotIO.get(path, content, persist);
+        if (options?.snapshotViewOut !== undefined && snapshotIO.getView !== undefined) {
+          const view = await snapshotIO.getView(path, content, persist, precomputedHash);
+          if (view !== undefined) {
+            cached = view.anchors();
+            options.snapshotViewOut.view = view;
+            if (options.digestsOut !== undefined) {
+              const digests = view.digests();
+              options.digestsOut.canonHashes = digests.canonHashes;
+              if (digests.rawHashes !== undefined) options.digestsOut.rawHashes = digests.rawHashes;
+            }
+          }
+        } else {
+          cached = await snapshotIO.get(path, content, persist, precomputedHash);
+        }
       } catch (error) {
         reportDiagnostic("hashline", "Failed to read hash store snapshot:", error);
       }
@@ -925,14 +1023,7 @@ export class HashIdentity {
     if (cached) {
       if (persist && snapshotIO) {
         try {
-          await snapshotIO.upsert(
-            path,
-            contentChecksum(content),
-            lineCount(),
-            cached,
-            content,
-            upsertOptions,
-          );
+          await snapshotIO.upsert(path, checksumFor(), lineCount(), cached, content, upsertOptions);
         } catch (error) {
           reportDiagnostic("hashline", "Failed to re-adopt hash snapshot:", error);
         }
@@ -952,6 +1043,10 @@ export class HashIdentity {
             options?.lines,
           )
         : undefined;
+    if (aligned !== undefined && options?.digestsOut !== undefined) {
+      options.digestsOut.canonHashes = aligned.canonHashes;
+      options.digestsOut.rawHashes = aligned.rawHashes;
+    }
     const newHashes =
       aligned?.hashes ??
       this.fileScopedHashes(content, pathSeed, options?.blockedHashes, options?.lines);
@@ -959,11 +1054,13 @@ export class HashIdentity {
       try {
         await snapshotIO.upsert(
           path,
-          contentChecksum(content),
+          checksumFor(),
           lineCount(),
           newHashes,
           content,
-          upsertOptions,
+          aligned !== undefined
+            ? { ...upsertOptions, canonHashes: aligned.canonHashes, rawHashes: aligned.rawHashes }
+            : upsertOptions,
           aligned?.lineIds,
         );
       } catch (error) {

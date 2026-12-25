@@ -18,6 +18,7 @@ import { identityPositions } from "./batch-span-gate.js";
 import { createLeaseSpanSource } from "./lease-span-source.js";
 import { reportDiagnostic } from "../diagnostics.js";
 
+import type { LoadedSnapshotView } from "../snapshot-lineage.js";
 export interface EditFileSource {
   path: string;
   cwd: string;
@@ -46,6 +47,10 @@ export interface LoadedEditFile {
    */
   retiredHashes: ReadonlySet<string>;
   canonDigests: (string | null)[];
+  snapshotHash?: string;
+  snapshotView?: LoadedSnapshotView;
+  canonHashes?: Uint32Array;
+  rawHashes?: Uint32Array;
 }
 
 export async function loadEditFile(source: EditFileSource): Promise<LoadedEditFile> {
@@ -59,6 +64,10 @@ export async function loadEditFile(source: EditFileSource): Promise<LoadedEditFi
     retiredHashes,
     absolutePath,
     endingCounts,
+    snapshotHash,
+    snapshotView,
+    canonHashes,
+    rawHashes,
   } = await readNormFile(source.path, source.cwd, {
     ...(source.signal !== undefined ? { signal: source.signal } : {}),
     ...(source.accessMode !== undefined ? { accessMode: source.accessMode } : {}),
@@ -99,6 +108,10 @@ export async function loadEditFile(source: EditFileSource): Promise<LoadedEditFi
     blockedHashes,
     canonDigests,
     retiredHashes: new Set(retiredHashes),
+    ...(snapshotHash !== undefined ? { snapshotHash } : {}),
+    ...(snapshotView !== undefined ? { snapshotView } : {}),
+    ...(canonHashes !== undefined ? { canonHashes } : {}),
+    ...(rawHashes !== undefined ? { rawHashes } : {}),
   };
 }
 
@@ -133,15 +146,12 @@ export async function loadForeignServedView(input: {
   sessionKey: string;
   store: HashStore;
 }): Promise<ForeignServedView> {
-  const { normalized, absolutePath, fileHashes, hadUtf8DecodeErrors } = await readNormFile(
-    input.path,
-    input.cwd,
-    {
+  const { normalized, absolutePath, fileHashes, hadUtf8DecodeErrors, snapshotHash, snapshotView } =
+    await readNormFile(input.path, input.cwd, {
       maxLines: SERVED_MAX_LINES,
       store: input.store,
       noPersist: true,
-    },
-  );
+    });
   if (hadUtf8DecodeErrors) {
     throw new DomainError("E_LOSSY_TEXT", { path: absolutePath });
   }
@@ -151,6 +161,8 @@ export async function loadForeignServedView(input: {
     sessionKey: input.sessionKey,
     absolutePath,
     content: normalized,
+    ...(snapshotHash !== undefined ? { snapshotHash } : {}),
+    ...(snapshotView !== undefined ? { snapshotView } : {}),
   });
   return {
     absolutePath,
@@ -179,11 +191,19 @@ export function leaseSpanSource(input: {
   absolutePath: string;
   content: string;
   currentIds?: (number | null)[];
+  snapshotHash?: string;
+  snapshotView?: LoadedSnapshotView;
 }): LeaseSpanSource {
   const positions = input.currentIds
     ? identityPositions(input.currentIds)
-    : positionsByIdentity(input.store, input.absolutePath, input.content);
-  const snapshotHash = snapshotHashFor(input.content);
+    : positionsByIdentity(
+        input.store,
+        input.absolutePath,
+        input.content,
+        input.snapshotHash,
+        input.snapshotView,
+      );
+  const snapshotHash = input.snapshotHash ?? snapshotHashFor(input.content);
   return createLeaseSpanSource({
     store: input.store,
     sessionKey: input.sessionKey,

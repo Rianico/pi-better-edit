@@ -10,7 +10,6 @@ import type { ServedRow } from "./served-session/serve-render.js";
 import { loadHashStore, type HashStore } from "./hash-store.js";
 import { scopedTool } from "./store-lifecycle.js";
 import { sessionFromContext, sessionKeyFor } from "./served-session/index.js";
-import { contentChecksum } from "./hashline/hasher.js";
 import { abortIf } from "./utils.js";
 import { loadP, loadGuide } from "./prompts.js";
 import {
@@ -212,6 +211,8 @@ interface PreparedTarget {
   truncation?: TruncationResult;
   nextOffset?: number;
   snapshotId?: string | undefined;
+  /** Precomputed snapshot cache key for this page's content (#453), computed at most once. */
+  snapshotHashCache?: string;
   /** The finished selection-range clause this page's header carries, absent when it has none. */
   noteClause?: string;
   /**
@@ -219,6 +220,20 @@ interface PreparedTarget {
    * write will apply. Chrome, never a served row, not counted in `N lines total`.
    */
   readWarning?: string;
+}
+
+/** The one snapshot hash for a prepared page's content (#453): stat adoption already names it, else compute once and reuse for fileSnap, enrollment, and anchor-line recording. */
+function preparedSnapshotHash(entry: PreparedTarget): string {
+  entry.snapshotHashCache ??=
+    entry.prepared.statAdoption?.snapshotHash ?? snapshotHashFor(entry.prepared.normalized);
+  return entry.snapshotHashCache;
+}
+
+/** The checksum component of `preparedSnapshotHash(entry)` — the epoch suffix `fileSnap` reports. */
+function preparedChecksum(entry: PreparedTarget): string {
+  const hash = preparedSnapshotHash(entry);
+  const second = hash.indexOf(":", hash.indexOf(":") + 1);
+  return second >= 0 ? hash.slice(second + 1) : hash;
 }
 
 /** The `E_UNSUPPORTED_FILE` a non-text file owes, shaped exactly like the single-file read's. */
@@ -705,7 +720,7 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
               entry.snapshotId = (
                 await fileSnap(
                   entry.prepared.absolutePath,
-                  contentChecksum(entry.prepared.normalized),
+                  preparedChecksum(entry),
                   entry.prepared.stats,
                 )
               ).snapshotId;
@@ -793,7 +808,7 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
                   return {
                     descriptor: {
                       path: prepared.absolutePath,
-                      snapshotHash: snapshotHashFor(prepared.normalized),
+                      snapshotHash: preparedSnapshotHash(entry),
                       lineCount: prepared.lineTotals.split,
                       hashes,
                       content: prepared.normalized,
@@ -832,7 +847,7 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
                 ? { blockedHashes: entry.prepared.retiredHashes }
                 : {}),
             });
-            const snapshot = snapshotHashFor(entry.prepared.normalized);
+            const snapshot = preparedSnapshotHash(entry);
             for (const row of servedRowsOf(entry)) {
               if (row.hash !== null) {
                 recordAnchorLine(

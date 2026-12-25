@@ -16,6 +16,8 @@ import {
   encodeAndBindCheckedSnapshotLineageColumns,
   prepareSnapshotLineage,
   validateSnapshotLineageBlob,
+  loadedSnapshotViewFromBlob,
+  type LoadedSnapshotView,
   type ValidatedSnapshotLineage,
 } from "../snapshot-lineage.js";
 import type { LineTable } from "../hashline/line-table.js";
@@ -47,6 +49,7 @@ export { vacuumSnapshots };
 export { snapshotIOFor } from "./snapshot-io.js";
 export type { HashSnapshotIO, HashSnapshotUpsertOptions } from "./snapshot-io.js";
 export type { SnapshotLineageLine } from "./snapshot-io.js";
+export type { LoadedSnapshotView } from "../snapshot-lineage.js";
 export type { VacuumResult };
 export {
   VACUUM_GLOBAL_BUDGET_BYTES,
@@ -84,6 +87,13 @@ interface StatSnapshotRef {
 
 interface SnapshotStmts {
   findSnapshot: (path: string, snapshotHash: string) => SnapshotRef | undefined;
+  /** Metadata-only twin of `findSnapshot` (#453): selects no lineage BLOB, so a clean cache hit can skip the copy. */
+  findSnapshotMeta: (
+    path: string,
+    snapshotHash: string,
+  ) =>
+    | { snapshot_id: number; snapshot_hash: string; line_count: number; anchor_generation: number }
+    | undefined;
   findSnapshotByStat: (path: string, statKey: string) => StatSnapshotRef | undefined;
   lineageRow: (snapshotId: number) => SnapshotLineageRow | undefined;
   lineageAnchors: (snapshotId: number) => { anchor: string }[];
@@ -140,6 +150,10 @@ function buildStmts(db: DatabaseSync): SnapshotStmts {
     "SELECT snapshot_id, snapshot_hash, line_count, anchor_generation, lineage FROM file_snapshots " +
       "WHERE path = ? AND snapshot_hash = ? AND committed = 1",
   );
+  const findMetaStmt = db.prepare(
+    "SELECT snapshot_id, snapshot_hash, line_count, anchor_generation FROM file_snapshots " +
+      "WHERE path = ? AND snapshot_hash = ? AND committed = 1",
+  );
   // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md
   const findStatStmt = db.prepare(
     "SELECT snapshot_id, snapshot_hash, line_count, anchor_generation FROM file_snapshots " +
@@ -190,6 +204,16 @@ function buildStmts(db: DatabaseSync): SnapshotStmts {
   );
   return {
     findSnapshot: (...params) => findStmt.get(...params) as SnapshotRef | undefined,
+    // SAFETY: `node:sqlite` returns untyped rows; the SELECT above lists exactly these columns.
+    findSnapshotMeta: (...params) =>
+      findMetaStmt.get(...params) as
+        | {
+            snapshot_id: number;
+            snapshot_hash: string;
+            line_count: number;
+            anchor_generation: number;
+          }
+        | undefined,
     lineageAnchors: (snapshotId) => {
       const lineage = lineageOf(snapshotId);
       return lineage === null
@@ -310,8 +334,12 @@ function committedLineIdRows(
   stmts: SnapshotStmts,
   path: string,
   content: string,
+  precomputedSnapshotHash?: string,
 ): { line_number: number; line_id: number }[] | undefined {
-  const row = stmts.findSnapshot(path, cacheKey(contentChecksum(content)));
+  const row = stmts.findSnapshot(
+    path,
+    precomputedSnapshotHash ?? cacheKey(contentChecksum(content)),
+  );
   if (!row || row.anchor_generation !== ANCHOR_GENERATION) return undefined;
   return stmts.lineageLineIds(row.snapshot_id);
 }
@@ -328,9 +356,21 @@ export function positionsByIdentity(
   store: HashStore,
   path: string,
   content: string,
+  precomputedSnapshotHash?: string,
+  snapshotView?: LoadedSnapshotView,
 ): Map<number, number> {
   const map = new Map<number, number>();
-  const committed = committedLineIdRows(snapshotStmts(store.db), path, content);
+  if (snapshotView !== undefined) {
+    const ids = snapshotView.lineIds();
+    for (let index = 0; index < ids.length; index++) map.set(ids[index]!, index + 1);
+    return map;
+  }
+  const committed = committedLineIdRows(
+    snapshotStmts(store.db),
+    path,
+    content,
+    precomputedSnapshotHash,
+  );
   if (committed !== undefined) {
     for (const entry of committed) map.set(entry.line_id, entry.line_number);
     return map;
@@ -352,10 +392,22 @@ export function lineIdsByLine(
   path: string,
   content: string,
   precomputedLines?: readonly string[],
+  precomputedSnapshotHash?: string,
+  snapshotView?: LoadedSnapshotView,
 ): (number | null)[] {
   const lines = precomputedLines ?? splitLines(content);
   const ids: (number | null)[] = Array.from<number | null>({ length: lines.length }).fill(null);
-  const committed = committedLineIdRows(snapshotStmts(store.db), path, content);
+  if (snapshotView !== undefined && snapshotView.lineCount === lines.length) {
+    const viewIds = snapshotView.lineIds();
+    for (let index = 0; index < viewIds.length; index++) ids[index] = viewIds[index]!;
+    return ids;
+  }
+  const committed = committedLineIdRows(
+    snapshotStmts(store.db),
+    path,
+    content,
+    precomputedSnapshotHash,
+  );
   if (committed !== undefined) {
     for (const entry of committed) {
       if (entry.line_number >= 1 && entry.line_number <= ids.length) {
@@ -451,6 +503,39 @@ export function getSnapshot(
 }
 
 /**
+ * The byte-backed view twin of `getSnapshot` (#453): same lookup, corrupt-row policy, and
+ * valid-hash-list gate, but callers thread the one decoded view instead of re-decoding ids,
+ * digests, and anchors at every seam. `undefined` exactly where `getSnapshot` would miss.
+ */
+export function getSnapshotView(
+  store: HashStore,
+  path: string,
+  content: string,
+  corruptPolicy: "delete" | "keep" = "delete",
+  precomputedSnapshotHash?: string,
+): LoadedSnapshotView | undefined {
+  const snapshotHash = precomputedSnapshotHash ?? cacheKey(contentChecksum(content));
+  const row = snapshotStmts(store.db).findSnapshot(path, snapshotHash);
+  if (!row) return undefined;
+  const refuse = (): undefined => {
+    if (corruptPolicy === "delete") {
+      withBusyRetry(() => {
+        snapshotStmts(store.db).deleteSnapshot(row.snapshot_id);
+      });
+    }
+    return undefined;
+  };
+  if (row.anchor_generation !== ANCHOR_GENERATION) return refuse();
+  const view = loadedSnapshotViewFromBlob(row.lineage, row.line_count, {
+    snapshotId: row.snapshot_id,
+    snapshotHash: row.snapshot_hash,
+  });
+  if (view === null) return refuse();
+  if (!isValidHashList(view.anchors())) return refuse();
+  return view;
+}
+
+/**
  * The committed `line_lineage` anchors of `(path, snapshotHash)`. `undo_last_edit` serves these
  * verbatim when it adopts the pinned snapshot (spec §3.1.4 step 4: anchors are never re-derived),
  * so the restored rows are exactly the rows the adopted `line_id`s were leased for. Generation-only:
@@ -501,6 +586,11 @@ export interface SnapshotDescriptor {
   lines?: readonly string[];
 
   lineTable?: LineTable;
+  /** Digests decoded single-pass from a lineage view/alignment (#453); used verbatim when lengths align. */
+  canonHashes?: Uint32Array;
+  rawHashes?: Uint32Array;
+  /** Byte-backed committed view this descriptor adopts (#453); its digests/ids seed materialization. */
+  snapshotView?: LoadedSnapshotView;
 }
 
 function planFor(options?: HashSnapshotUpsertOptions): MaterializePlan {
@@ -946,6 +1036,18 @@ function materializeSnapshotInTxn(
   const { path, snapshotHash, lineCount, hashes, content, lineTable, lineIds } = descriptor;
   const { retireLeases, leases, servedMirror, statKey, lines: planLines } = plan;
   const stmts = snapshotStmts(store.db);
+  const meta = stmts.findSnapshotMeta(path, snapshotHash);
+  if (
+    meta !== undefined &&
+    meta.anchor_generation === ANCHOR_GENERATION &&
+    meta.line_count === lineCount &&
+    leases === undefined &&
+    servedMirror === undefined &&
+    statKey === undefined &&
+    (!retireLeases || stmts.countLeases(path) === 0)
+  ) {
+    return { snapshotId: meta.snapshot_id, inserted: false };
+  }
   const existing = stmts.findSnapshot(path, snapshotHash);
   if (existing) {
     const existingLineage =
@@ -976,6 +1078,25 @@ function materializeSnapshotInTxn(
     const digests = lineTable.digests();
     canonHashes = digests.canonHashes;
     rawHashes = digests.rawHashes;
+  } else if (
+    descriptor.canonHashes !== undefined &&
+    descriptor.rawHashes !== undefined &&
+    descriptor.canonHashes.length === hashes.length &&
+    descriptor.rawHashes.length === hashes.length &&
+    (lines === undefined || lines.length === hashes.length)
+  ) {
+    assertMaterializeAlignment(path, lineCount, hashes.length, lines?.length ?? hashes.length);
+    canonHashes = descriptor.canonHashes;
+    rawHashes = descriptor.rawHashes;
+  } else if (
+    descriptor.snapshotView !== undefined &&
+    descriptor.snapshotView.lineCount === hashes.length &&
+    descriptor.snapshotView.digests().rawHashes !== undefined
+  ) {
+    assertMaterializeAlignment(path, lineCount, hashes.length, lines?.length ?? hashes.length);
+    const viewDigests = descriptor.snapshotView.digests();
+    canonHashes = viewDigests.canonHashes;
+    rawHashes = viewDigests.rawHashes!;
   } else if (lines !== undefined) {
     assertMaterializeAlignment(path, lineCount, hashes.length, lines.length);
     canonHashes = new Uint32Array(hashes.length);

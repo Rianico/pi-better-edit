@@ -11,7 +11,7 @@ import { visibleLineTotal } from "./line-walker.js";
 import { decodeTextPass, decodeTextPassCounts } from "./decode.js";
 import { loadHashStore, type HashStore } from "../hash-store.js";
 import type { AnchorWalk } from "../hashline/hash-identity.js";
-import { snapshotIOFor } from "../snapshot-store";
+import { snapshotHashFor, snapshotIOFor } from "../snapshot-store";
 import type { NormFile, NormText } from "./types.js";
 
 export type { NormFile, NormText } from "./types.js";
@@ -230,17 +230,27 @@ export async function readNormFile(
   const norm = await decodeNormText(path, cwd, options);
   const hashStore = options?.store ?? (await loadHashStore());
   const retired = new Set<string>();
+  const snapshotHash = snapshotHashFor(norm.normalized);
+  const viewOut: { view?: import("../snapshot-lineage.js").LoadedSnapshotView } = {};
+  const digestsOut: { canonHashes?: Uint32Array; rawHashes?: Uint32Array } = {};
   const fileHashes = await defaultHashIdentity.hashesFor(norm.normalized, {
     path: norm.absolutePath,
     persist: options?.noPersist !== true,
     snapshotIO: snapshotIOFor(hashStore),
     retireLeases: true,
     retiredHashes: retired,
+    snapshotHash,
+    snapshotViewOut: viewOut,
+    digestsOut,
     ...(norm.lines !== undefined ? { lines: norm.lines } : {}),
   });
   return {
     ...norm,
     fileHashes,
+    snapshotHash,
+    ...(viewOut.view !== undefined ? { snapshotView: viewOut.view } : {}),
+    ...(digestsOut.canonHashes !== undefined ? { canonHashes: digestsOut.canonHashes } : {}),
+    ...(digestsOut.rawHashes !== undefined ? { rawHashes: digestsOut.rawHashes } : {}),
     ...(retired.size > 0 ? { retiredHashes: [...retired] } : {}),
   };
 }
@@ -248,13 +258,21 @@ export async function readNormFile(
 export async function anchorWalkFor(
   normalized: string,
   absolutePath: string,
-  options?: ReadNormOptions & { lines?: readonly string[] },
+  options?: ReadNormOptions & {
+    lines?: readonly string[];
+    snapshotHash?: string;
+    snapshotViewOut?: { view?: import("../snapshot-lineage.js").LoadedSnapshotView };
+    digestsOut?: { canonHashes?: Uint32Array; rawHashes?: Uint32Array };
+  },
 ): Promise<AnchorWalk> {
   const hashStore = options?.store ?? (await loadHashStore());
   return defaultHashIdentity.anchorsForWalk(normalized, {
     path: absolutePath,
     persist: options?.noPersist !== true,
     snapshotIO: snapshotIOFor(hashStore),
+    ...(options?.snapshotHash !== undefined ? { snapshotHash: options.snapshotHash } : {}),
+    ...(options?.snapshotViewOut !== undefined ? { snapshotViewOut: options.snapshotViewOut } : {}),
+    ...(options?.digestsOut !== undefined ? { digestsOut: options.digestsOut } : {}),
     ...(options?.lines !== undefined ? { lines: options.lines } : {}),
   });
 }

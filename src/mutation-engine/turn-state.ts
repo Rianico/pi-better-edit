@@ -15,6 +15,7 @@ import {
   type ServedAnchorEvidence,
 } from "../served-session/serve-render.js";
 import { activeLeasesByAnchor, createLeaseSpanSource } from "./lease-span-source.js";
+import { snapshotViewInternalBytes, type LoadedSnapshotView } from "../snapshot-lineage.js";
 
 export interface TurnFileStateInput {
   store: HashStore;
@@ -30,6 +31,10 @@ export interface TurnFileStateInput {
   lineIds?: readonly (number | null)[];
   isPreview?: boolean;
   usePositionsByIdentity?: boolean;
+  snapshotHash?: string;
+  snapshotView?: LoadedSnapshotView;
+  canonHashes?: Uint32Array;
+  rawHashes?: Uint32Array;
 }
 
 export class TurnFileState {
@@ -65,13 +70,36 @@ export class TurnFileState {
     const lines = input.lines ?? splitLines(input.content);
     this.originalLineCount = lines.length;
     const lineIds =
-      input.lineIds ?? lineIdsByLine(this.store, this.absolutePath, input.content, lines);
+      input.lineIds ??
+      lineIdsByLine(
+        this.store,
+        this.absolutePath,
+        input.content,
+        lines,
+        input.snapshotHash,
+        input.snapshotView,
+      );
+    const viewDigests =
+      input.snapshotView !== undefined &&
+      input.snapshotView.lineCount === lines.length &&
+      input.canonHashes === undefined &&
+      input.rawHashes === undefined
+        ? input.snapshotView.digests()
+        : undefined;
+    const canonSeed = input.canonHashes ?? viewDigests?.canonHashes;
+    const rawSeed = input.rawHashes ?? viewDigests?.rawHashes;
+    const lineageSeed =
+      input.snapshotView !== undefined ? snapshotViewInternalBytes(input.snapshotView) : undefined;
     this.table = LineTable.fromLines({
       content: input.content,
       lines,
       anchors: input.anchors,
       lineIds,
       blockedHashes: this.blockedHashes,
+      ...(input.snapshotHash !== undefined ? { snapshotHash: input.snapshotHash } : {}),
+      ...(canonSeed !== undefined ? { canonHashes: canonSeed } : {}),
+      ...(rawSeed !== undefined ? { rawHashes: rawSeed } : {}),
+      ...(lineageSeed !== undefined ? { lineageBytes: lineageSeed } : {}),
     });
 
     const byAnchor = activeLeasesByAnchor(this.store, this.sessionKey, this.absolutePath);
@@ -82,6 +110,8 @@ export class TurnFileState {
         this.store,
         this.absolutePath,
         input.content,
+        input.snapshotHash,
+        input.snapshotView,
       )) {
         if (leasedIds.has(lineId)) this.leasedPositions.set(lineId, line);
       }

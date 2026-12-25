@@ -11,7 +11,14 @@
  * (or `persist: false` when they only derive anchors); nothing installs a process-wide IO.
  */
 import type { HashStore } from "../hash-store.js";
-import { cacheKey, getSnapshot, latestLineageFor, upsertSnapshot } from "./index.js";
+import {
+  cacheKey,
+  getSnapshot,
+  getSnapshotView,
+  latestLineageFor,
+  upsertSnapshot,
+} from "./index.js";
+import type { LoadedSnapshotView } from "../snapshot-lineage.js";
 
 /** One line of the newest committed packed lineage, as the checksum-miss alignment consumes it. */
 export interface SnapshotLineageLine {
@@ -92,6 +99,9 @@ export interface HashSnapshotUpsertOptions {
    * so materialization reuses them instead of splitting the whole file again.
    */
   lines?: readonly string[];
+  /** Digests already decoded single-pass upstream (#453); forwarded to the descriptor verbatim. */
+  canonHashes?: Uint32Array;
+  rawHashes?: Uint32Array;
 }
 /**
  * The three operations an identity needs from the snapshot store: look up the anchors this content
@@ -102,7 +112,19 @@ export interface HashSnapshotUpsertOptions {
  * alignment already computed instead of pairing the same content a second time.
  */
 export interface HashSnapshotIO {
-  get(path: string, content: string, deleteCorrupt: boolean): Promise<string[] | undefined>;
+  get(
+    path: string,
+    content: string,
+    deleteCorrupt: boolean,
+    precomputedSnapshotHash?: string,
+  ): Promise<string[] | undefined>;
+  /** Byte-backed cache-hit view (#453): same corrupt policy as `get`, decoded once and threaded by callers. */
+  getView?(
+    path: string,
+    content: string,
+    deleteCorrupt: boolean,
+    precomputedSnapshotHash?: string,
+  ): Promise<LoadedSnapshotView | undefined>;
   upsert(
     path: string,
     checksum: string,
@@ -122,8 +144,23 @@ export interface HashSnapshotIO {
 /** Binds the snapshot store's read/write entry points to one store, as an identity's persistence seam. */
 export function snapshotIOFor(store: HashStore): HashSnapshotIO {
   return {
-    async get(path, content, deleteCorrupt) {
-      return getSnapshot(store, path, content, deleteCorrupt ? "delete" : "keep");
+    async get(path, content, deleteCorrupt, precomputedSnapshotHash) {
+      return getSnapshot(
+        store,
+        path,
+        content,
+        deleteCorrupt ? "delete" : "keep",
+        precomputedSnapshotHash,
+      );
+    },
+    async getView(path, content, deleteCorrupt, precomputedSnapshotHash) {
+      return getSnapshotView(
+        store,
+        path,
+        content,
+        deleteCorrupt ? "delete" : "keep",
+        precomputedSnapshotHash,
+      );
     },
     async upsert(path, checksum, lineCount, hashes, content, options, lineIds) {
       upsertSnapshot(
@@ -136,6 +173,8 @@ export function snapshotIOFor(store: HashStore): HashSnapshotIO {
           content,
 
           ...(options?.lines !== undefined ? { lines: options.lines } : {}),
+          ...(options?.canonHashes !== undefined ? { canonHashes: options.canonHashes } : {}),
+          ...(options?.rawHashes !== undefined ? { rawHashes: options.rawHashes } : {}),
           ...(lineIds !== undefined ? { lineIds } : {}),
         },
         options,
