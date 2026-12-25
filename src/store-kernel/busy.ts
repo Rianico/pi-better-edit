@@ -88,10 +88,35 @@ export function resolveBusyBudget(overrides?: BusyBudget): Required<BusyBudget> 
  * cannot have it silently ignored in favour of `Math.random`, and a caller that does not gets
  * `Math.random` — never a positional argument that `withBusyRetry` would have had to agree about.
  */
-export function busyBackoffMs(attempt: number, overrides?: BusyBudget): number {
-  const budget = resolveBusyBudget(overrides);
+function busyBackoffFromBudget(attempt: number, budget: Required<BusyBudget>): number {
   const exponential = budget.backoffBaseMs * 2 ** Math.max(0, attempt);
   return Math.min(budget.backoffCapMs, exponential) + budget.random() * budget.backoffJitterMs;
+}
+
+function busyBudgetMsFromBudget(budget: Required<BusyBudget>): number {
+  let total = budget.timeoutMs * budget.maxAttempts;
+  for (let attempt = 0; attempt < budget.maxAttempts - 1; attempt++) {
+    const exponential = budget.backoffBaseMs * 2 ** Math.max(0, attempt);
+    total += Math.min(budget.backoffCapMs, exponential) + budget.backoffJitterMs;
+  }
+  return total;
+}
+
+/**
+ * SAFETY: The production budget and its modelled total, precomputed once at module load. The default paths
+ * (`overrides === undefined`) read these directly instead of resolving a fresh budget — and its
+ * modelled total — on every call, so the contention-free path allocates no budget/backoff objects.
+ * `resolveBusyBudget` still returns a fresh object per call; this pair is internal state, never handed
+ * out for a caller to mutate.
+ */
+const DEFAULT_BUSY_BUDGET: Required<BusyBudget> = resolveBusyBudget();
+const DEFAULT_BUSY_BUDGET_MS = busyBudgetMsFromBudget(DEFAULT_BUSY_BUDGET);
+
+export function busyBackoffMs(attempt: number, overrides?: BusyBudget): number {
+  return busyBackoffFromBudget(
+    attempt,
+    overrides === undefined ? DEFAULT_BUSY_BUDGET : resolveBusyBudget(overrides),
+  );
 }
 
 /**
@@ -100,14 +125,10 @@ export function busyBackoffMs(attempt: number, overrides?: BusyBudget): number {
  * the number the constants above were chosen against is also the number the loop enforces.
  */
 export function busyBudgetMs(overrides?: BusyBudget): number {
-  const budget = resolveBusyBudget(overrides);
-  let total = budget.timeoutMs * budget.maxAttempts;
-  for (let attempt = 0; attempt < budget.maxAttempts - 1; attempt++) {
-    total += busyBackoffMs(attempt, { ...budget, random: () => 1 });
-  }
-  return total;
+  return overrides === undefined
+    ? DEFAULT_BUSY_BUDGET_MS
+    : busyBudgetMsFromBudget(resolveBusyBudget(overrides));
 }
-
 /**
  * Run `fn` under the store's contention budget. EVERY store write funnels through here — the open
  * (via `openDbWithBusyRetry`), `withStore`, and the statement-level retries in snapshot-store,
@@ -121,8 +142,33 @@ export function busyBudgetMs(overrides?: BusyBudget): number {
  * contention; the INTERLEAVED case is BOUNDED BUT UNMEASURED.
  */
 export function withBusyRetry<T>(fn: () => T, overrides?: BusyBudget): T {
+  if (overrides === undefined) {
+    const deadline = Date.now() + DEFAULT_BUSY_BUDGET_MS;
+    try {
+      return fn();
+    } catch (error) {
+      if (!isBusyError(error) || DEFAULT_BUSY_BUDGET.maxAttempts <= 1 || Date.now() >= deadline) {
+        throw error;
+      }
+    }
+    sleepSync(busyBackoffFromBudget(0, DEFAULT_BUSY_BUDGET));
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return fn();
+      } catch (error) {
+        if (
+          !isBusyError(error) ||
+          attempt >= DEFAULT_BUSY_BUDGET.maxAttempts - 1 ||
+          Date.now() >= deadline
+        ) {
+          throw error;
+        }
+        sleepSync(busyBackoffFromBudget(attempt, DEFAULT_BUSY_BUDGET));
+      }
+    }
+  }
   const budget = resolveBusyBudget(overrides);
-  const deadline = budget.now() + busyBudgetMs(budget);
+  const deadline = budget.now() + busyBudgetMsFromBudget(budget);
   for (let attempt = 0; ; attempt++) {
     try {
       return fn();
@@ -130,7 +176,7 @@ export function withBusyRetry<T>(fn: () => T, overrides?: BusyBudget): T {
       if (!isBusyError(error) || attempt >= budget.maxAttempts - 1 || budget.now() >= deadline) {
         throw error;
       }
-      sleepSync(busyBackoffMs(attempt, budget));
+      sleepSync(busyBackoffFromBudget(attempt, budget));
     }
   }
 }

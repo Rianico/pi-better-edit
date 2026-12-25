@@ -15,7 +15,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -241,13 +241,17 @@ function main() {
   );
 }
 
-try {
-  main();
-} catch (error) {
-  if (error instanceof ScriptFailure) {
-    process.exitCode = 1;
-    console.error(`build-dist: ${error.message}`);
-  } else {
-    throw error;
+const invokedDirectly =
+  process.argv[1] !== undefined && pathToFileURL(process.argv[1]).href === import.meta.url;
+if (invokedDirectly) {
+  try {
+    main();
+  } catch (error) {
+    if (error instanceof ScriptFailure) {
+      process.exitCode = 1;
+      console.error(`build-dist: ${error.message}`);
+    } else {
+      throw error;
+    }
   }
 }
