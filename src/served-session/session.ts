@@ -30,6 +30,7 @@ import {
   decodeSnapshotLineageValidated,
   prepareSnapshotLineage,
   snapshotLineageLineIdsPresentIn,
+  snapshotLineageRangeLineIdsPresent,
   validatedSnapshotLineageMatches,
   snapshotLineageAnchorsMatch,
   type ValidatedSnapshotLineage,
@@ -156,6 +157,12 @@ interface ServedStmts {
     path: string,
     snapshotId: number,
     validatedLineage?: ValidatedSnapshotLineage | null,
+  ) => void;
+  leaseRetireAbsentInRange: (
+    now: number,
+    path: string,
+    snapshotHash: string,
+    rangeBytes: Uint8Array,
   ) => void;
   leaseDelete: (sessionKey: string, path: string) => void;
   leaseDeletePath: (path: string) => void;
@@ -429,6 +436,14 @@ function buildStmts(db: DatabaseSync): ServedStmts {
     "UPDATE served_leases SET retired_at = ? " +
       "WHERE file_path = ? AND retired_at IS NULL AND line_id IS NOT NULL AND line_id = ?",
   );
+  const activeLeaseIdentitiesStmt = db.prepare(
+    "SELECT line_id, served_snapshot_hash FROM served_leases " +
+      "WHERE file_path = ? AND retired_at IS NULL AND line_id IS NOT NULL",
+  );
+  const retireOtherSnapshotLeaseLineStmt = db.prepare(
+    "UPDATE served_leases SET retired_at = ? " +
+      "WHERE file_path = ? AND retired_at IS NULL AND line_id IS NOT NULL AND line_id = ? AND served_snapshot_hash != ?",
+  );
   // Ref: https://github.com/Rianico/pi-better-edit/issues/395
   const leaseRefreshSnapshotHashStmt = db.prepare(
     "UPDATE served_leases SET served_snapshot_hash = ?, updated_at = ? " +
@@ -692,6 +707,24 @@ function buildStmts(db: DatabaseSync): ServedStmts {
       for (const lineId of activeIds) {
         if (liveLineIds.has(lineId)) continue;
         retireLeaseLineStmt.run(now, path, lineId);
+      }
+    },
+    // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — range-scoped retire for stat adoption: leases bound to THIS snapshot survive (their line_ids are in it by construction); leases bound to other snapshots retire unless their line_id is present in the served range bytes.
+    leaseRetireAbsentInRange: (now, path, snapshotHash, rangeBytes) => {
+      const active = activeLeaseIdentitiesStmt.all(path) as {
+        line_id: number;
+        served_snapshot_hash: string;
+      }[];
+      if (active.length === 0) return;
+      const candidateIds = new Set<number>();
+      for (const row of active) {
+        if (row.served_snapshot_hash !== snapshotHash) candidateIds.add(row.line_id);
+      }
+      if (candidateIds.size === 0) return;
+      const liveLineIds = snapshotLineageRangeLineIdsPresent(rangeBytes, candidateIds);
+      for (const lineId of candidateIds) {
+        if (liveLineIds.has(lineId)) continue;
+        retireOtherSnapshotLeaseLineStmt.run(now, path, lineId, snapshotHash);
       }
     },
     leaseDelete: (sessionKey, path) => {
@@ -1711,6 +1744,16 @@ export function retireAbsentLeases(
   validatedLineage?: ValidatedSnapshotLineage | null,
 ): void {
   servedStmts(db).leaseRetireAbsent(now, filePath, snapshotId, validatedLineage);
+}
+
+export function retireAbsentLeasesInRange(
+  db: DatabaseSync,
+  filePath: string,
+  snapshotHash: string,
+  now: number,
+  rangeBytes: Uint8Array,
+): void {
+  servedStmts(db).leaseRetireAbsentInRange(now, filePath, snapshotHash, rangeBytes);
 }
 
 /** One validated outline fold range, or `undefined` when the stored row is not one. */

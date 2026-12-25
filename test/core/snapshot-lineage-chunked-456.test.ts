@@ -19,6 +19,8 @@ import {
   snapshotHashFor,
   upsertSnapshot,
   vacuumSnapshots,
+  findStatSnapshotFor,
+  adoptStatSnapshotFor,
 } from "../../src/snapshot-store";
 import {
   SNAPSHOT_LINEAGE_CHUNK_BYTES,
@@ -30,6 +32,7 @@ import {
   resolveSnapshotLineageBytes,
   lineageChunkHash,
   xxh32Bytes,
+  chunkHashKeysOfManifest,
 } from "../../src/snapshot-lineage.js";
 import {
   fixtureLineageBytes,
@@ -37,6 +40,11 @@ import {
   insertFileSnapshot,
 } from "../support/lineage-fixture";
 import { getWritableTempRoot } from "../support/fixtures";
+import { runJanitor } from "../../src/store-janitor";
+import {
+  STORE_JANITOR_DEFAULTS,
+  type StoreJanitorSettings,
+} from "../../src/store-kernel/settings.js";
 
 beforeAll(async () => {
   await initHasher();
@@ -503,6 +511,517 @@ describe("vacuum chunk pricing and reclaim (#456)", () => {
       const result = vacuumSnapshots(db);
       expect(result.evicted).toBe(0);
       expect(chunkCount(db)).toBe(2);
+    });
+  });
+});
+
+describe("review round-1: corrupt heal, predecessor fetch, cache generation (#456)", () => {
+  it("corrupt chunk row is replaced on re-materialization (heal completes, chunk valid again)", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      const content = contentFor(1200);
+      const descriptor = {
+        path: "/heal.ts",
+        snapshotHash: snapshotHashFor(content),
+        lineCount: 1200,
+        hashes: hashesFor(1200),
+        content,
+        lineIds: hashesFor(1200).map((_, i) => i + 1),
+      };
+      upsertSnapshot(store, descriptor);
+      const chunk = db.prepare("SELECT chunk_hash, data FROM lineage_chunks LIMIT 1").get() as {
+        chunk_hash: Uint8Array;
+        data: Uint8Array;
+      };
+      const corrupted = Uint8Array.from(chunk.data);
+      corrupted[100] ^= 0xff;
+      db.prepare("UPDATE lineage_chunks SET data = ? WHERE chunk_hash = ?").run(
+        corrupted,
+        chunk.chunk_hash,
+      );
+      expect(getSnapshot(store, "/heal.ts", content)).toBeUndefined();
+      upsertSnapshot(store, descriptor);
+      expect(getSnapshot(store, "/heal.ts", content)).toEqual(hashesFor(1200));
+      const restored = db
+        .prepare("SELECT data FROM lineage_chunks WHERE chunk_hash = ?")
+        .get(chunk.chunk_hash) as { data: Uint8Array };
+      expect(restored.data).toEqual(chunk.data);
+      expect(lineageChunkHash(restored.data)).toEqual(chunk.chunk_hash);
+    });
+  });
+
+  it("persist with predecessor keys never skips the stored-row check: corrupt row repaired, missing predecessor chunk re-inserted", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      const count = 3000;
+      const packed = fixtureLineageFromAnchors(hashesFor(count), {
+        lineIds: hashesFor(count).map((_, i) => i + 1),
+      });
+      const { manifest } = chunkPackedLineageBytes(packed);
+      persistLineageChunks(db, packed);
+      const keys = chunkHashKeysOfManifest(manifest, count)!;
+      const firstChunk = db
+        .prepare("SELECT chunk_hash, data FROM lineage_chunks ORDER BY rowid LIMIT 1")
+        .get() as { chunk_hash: Uint8Array; data: Uint8Array };
+      const corrupted = Uint8Array.from(firstChunk.data);
+      corrupted[12] ^= 0x01;
+      db.prepare("UPDATE lineage_chunks SET data = ? WHERE chunk_hash = ?").run(
+        corrupted,
+        firstChunk.chunk_hash,
+      );
+      expect(persistLineageChunks(db, packed, keys)).toEqual(manifest);
+      const repaired = db
+        .prepare("SELECT data FROM lineage_chunks WHERE chunk_hash = ?")
+        .get(firstChunk.chunk_hash) as { data: Uint8Array };
+      expect(lineageChunkHash(repaired.data)).toEqual(firstChunk.chunk_hash);
+      const last = parseChunkManifest(manifest, count)![2]!;
+      db.prepare("DELETE FROM lineage_chunks WHERE chunk_hash = ?").run(last);
+      expect(chunkCount(db)).toBe(2);
+      const changed = Uint8Array.from(packed);
+      changed[1500 * 16 + 4] ^= 0xff;
+      const changedManifest = persistLineageChunks(db, changed, keys, {
+        manifest,
+        lineCount: count,
+        packed,
+      });
+      expect(assembleChunkedLineageBytes(db, changedManifest, count)).toEqual(changed);
+      expect(chunkCount(db)).toBe(4);
+    });
+  });
+
+  it("DELETE of a chunk after a warm read invalidates the assembled cache (generation bump) and heals", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      const content = contentFor(1200);
+      const descriptor = {
+        path: "/gen.ts",
+        snapshotHash: snapshotHashFor(content),
+        lineCount: 1200,
+        hashes: hashesFor(1200),
+        content,
+        lineIds: hashesFor(1200).map((_, i) => i + 1),
+      };
+      upsertSnapshot(store, descriptor);
+      const counter = () =>
+        db.prepare("SELECT bytes, generation FROM snapshot_chunk_bytes WHERE id = 1").get() as {
+          bytes: number;
+          generation: number;
+        };
+      expect(getSnapshot(store, "/gen.ts", content)).toEqual(hashesFor(1200));
+      const warm = counter();
+      expect(warm.bytes).toBe(1200 * 16);
+      expect(counter().bytes).toBe(chunkBytes(db));
+      db.prepare(
+        "DELETE FROM lineage_chunks WHERE chunk_hash = (SELECT chunk_hash FROM lineage_chunks LIMIT 1)",
+      ).run();
+      const afterDelete = counter();
+      expect(afterDelete.generation).toBeGreaterThan(warm.generation);
+      expect(afterDelete.bytes).toBe(warm.bytes - SNAPSHOT_LINEAGE_CHUNK_BYTES);
+      expect(getSnapshot(store, "/gen.ts", content)).toBeUndefined();
+      upsertSnapshot(store, descriptor);
+      expect(getSnapshot(store, "/gen.ts", content)).toEqual(hashesFor(1200));
+      expect(counter().bytes).toBe(1200 * 16);
+      expect(counter().bytes).toBe(chunkBytes(db));
+      const row = db
+        .prepare("SELECT snapshot_id FROM file_snapshots WHERE path = ?")
+        .get("/gen.ts") as {
+        snapshot_id: number;
+      };
+      const fast = vacuumSnapshots(db, { protectSnapshotIds: [row.snapshot_id] });
+      const full = vacuumSnapshots(db);
+      expect(fast.totalBytes).toBe(full.totalBytes);
+      expect(full.totalBytes).toBe(16 + 1200 * 16);
+    });
+  });
+
+  it("crafted oversized manifest fails closed to null/undefined without throwing or allocating per-chunk slices", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      const hugeLines = 33_554_432;
+      const hugeManifest = new Uint8Array(Math.ceil(hugeLines / 1024) * 8);
+      expect(resolveSnapshotLineageBytes(db, "chunked", hugeManifest, hugeLines)).toBeNull();
+      expect(assembleChunkedLineageBytes(db, hugeManifest, hugeLines)).toBeNull();
+      expect(parseChunkManifest(new Uint8Array(300_000), 10)).toBeNull();
+      const content = contentFor(1200);
+      db.prepare(
+        "INSERT INTO file_snapshots (path, snapshot_hash, line_count, created_at, committed, anchor_generation, lineage, lineage_mode) VALUES (?, ?, ?, ?, 1, ?, ?, 'chunked')",
+      ).run("/huge.ts", snapshotHashFor(content), hugeLines, 1000, ANCHOR_GENERATION, hugeManifest);
+      expect(getSnapshot(store, "/huge.ts", content)).toBeUndefined();
+    });
+  });
+});
+
+describe("review round-1: vacuum/janitor reclaim (#456)", () => {
+  it("malformed manifest aborts chunk reclaim fail-closed (referenced chunks survive vacuum)", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      const packed = fixtureLineageFromAnchors(hashesFor(1200), {
+        lineIds: hashesFor(1200).map((_, i) => i + 1),
+      });
+      const { manifest, chunks } = chunkPackedLineageBytes(packed);
+      for (const chunk of chunks) {
+        db.prepare("INSERT OR IGNORE INTO lineage_chunks (chunk_hash, data) VALUES (?, ?)").run(
+          chunk.hash,
+          chunk.data,
+        );
+      }
+      db.prepare(
+        "INSERT INTO file_snapshots (path, snapshot_hash, line_count, created_at, committed, anchor_generation, lineage, lineage_mode) VALUES (?, ?, ?, ?, 1, ?, ?, 'chunked')",
+      ).run("/good.ts", "good-hash", 1200, 1000, ANCHOR_GENERATION, manifest);
+      db.prepare(
+        "INSERT INTO file_snapshots (path, snapshot_hash, line_count, created_at, committed, anchor_generation, lineage, lineage_mode) VALUES (?, ?, ?, ?, 1, ?, ?, 'chunked')",
+      ).run("/bad-manifest.ts", "bad-hash", 1200, 2000, ANCHOR_GENERATION, new Uint8Array(7));
+      const orphanHash = lineageChunkHash(new Uint8Array(SNAPSHOT_LINEAGE_CHUNK_BYTES).fill(3));
+      db.prepare("INSERT OR IGNORE INTO lineage_chunks (chunk_hash, data) VALUES (?, ?)").run(
+        orphanHash,
+        new Uint8Array(SNAPSHOT_LINEAGE_CHUNK_BYTES).fill(3),
+      );
+      expect(chunkCount(db)).toBe(3);
+      vacuumSnapshots(db);
+      expect(chunkCount(db)).toBe(3);
+      const bad = db
+        .prepare("SELECT snapshot_id FROM file_snapshots WHERE path = ?")
+        .get("/bad-manifest.ts");
+      expect(bad).toBeDefined();
+    });
+  });
+
+  it("janitor deletes a foreign snapshot and reclaims only its uniquely-referenced chunks, reporting bytes", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      const packedCurrent = fixtureLineageFromAnchors(hashesFor(1200), {
+        lineIds: hashesFor(1200).map((_, i) => i + 1),
+      });
+      const packedForeign = Uint8Array.from(packedCurrent);
+      packedForeign[10 * 16 + 4] ^= 0xff;
+      const current = chunkPackedLineageBytes(packedCurrent);
+      const foreign = chunkPackedLineageBytes(packedForeign);
+      for (const chunk of [...current.chunks, ...foreign.chunks]) {
+        db.prepare("INSERT OR IGNORE INTO lineage_chunks (chunk_hash, data) VALUES (?, ?)").run(
+          chunk.hash,
+          chunk.data,
+        );
+      }
+      expect(chunkCount(db)).toBe(3);
+      const insertSnapshot = db.prepare(
+        "INSERT INTO file_snapshots (path, snapshot_hash, line_count, created_at, committed, anchor_generation, lineage, lineage_mode) VALUES (?, ?, ?, ?, 1, ?, ?, 'chunked')",
+      );
+      insertSnapshot.run(
+        "/janitor.ts",
+        "current-hash",
+        1200,
+        1000,
+        ANCHOR_GENERATION,
+        current.manifest,
+      );
+      insertSnapshot.run(
+        "/janitor.ts",
+        "foreign-hash",
+        1200,
+        900,
+        ANCHOR_GENERATION + 99,
+        foreign.manifest,
+      );
+      const settings: StoreJanitorSettings = {
+        mode: STORE_JANITOR_DEFAULTS.mode,
+        intervalMs: 60_000,
+        batchSize: 64,
+      };
+      const outcome = runJanitor({ db, now: 1_700_000_000_000, settings });
+      expect(outcome.deleted.snapshots).toBe(1);
+      expect(outcome.deleted.lineage).toBe(SNAPSHOT_LINEAGE_CHUNK_BYTES);
+      expect(chunkCount(db)).toBe(2);
+    });
+  });
+
+  it("missing chunk row is priced at 0 actual bytes by vacuum (not the expected span)", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      const content = contentFor(1200);
+      upsertSnapshot(store, {
+        path: "/missing-price.ts",
+        snapshotHash: snapshotHashFor(content),
+        lineCount: 1200,
+        hashes: hashesFor(1200),
+        content,
+        lineIds: hashesFor(1200).map((_, i) => i + 1),
+      });
+      const hashes = db
+        .prepare("SELECT lineage FROM file_snapshots WHERE path = ?")
+        .get("/missing-price.ts") as {
+        lineage: Uint8Array;
+      };
+      const secondHash = parseChunkManifest(hashes.lineage, 1200)![1]!;
+      db.prepare("DELETE FROM lineage_chunks WHERE chunk_hash = ?").run(secondHash);
+      const result = vacuumSnapshots(db);
+      expect(result.totalBytes).toBe(16 + SNAPSHOT_LINEAGE_CHUNK_BYTES);
+    });
+  });
+
+  it("chunk with a valid recomputed hash over an out-of-alphabet anchor byte fails closed and heals", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      const content = contentFor(1200);
+      upsertSnapshot(store, {
+        path: "/anchor.ts",
+        snapshotHash: snapshotHashFor(content),
+        lineCount: 1200,
+        hashes: hashesFor(1200),
+        content,
+        lineIds: hashesFor(1200).map((_, i) => i + 1),
+      });
+      const row = db
+        .prepare("SELECT snapshot_id, lineage FROM file_snapshots WHERE path = ?")
+        .get("/anchor.ts") as {
+        snapshot_id: number;
+        lineage: Uint8Array;
+      };
+      const first = db.prepare("SELECT data FROM lineage_chunks LIMIT 1").get() as {
+        data: Uint8Array;
+      };
+      const badData = Uint8Array.from(first.data);
+      badData[12] = 0x01;
+      const badHash = lineageChunkHash(badData);
+      db.prepare("INSERT OR IGNORE INTO lineage_chunks (chunk_hash, data) VALUES (?, ?)").run(
+        badHash,
+        badData,
+      );
+      const forged = Uint8Array.from(row.lineage);
+      forged.set(badHash, 0);
+      db.prepare("UPDATE file_snapshots SET lineage = ? WHERE snapshot_id = ?").run(
+        forged,
+        row.snapshot_id,
+      );
+      expect(assembleChunkedLineageBytes(db, forged, 1200)).toBeNull();
+      expect(getSnapshot(store, "/anchor.ts", content)).toBeUndefined();
+      upsertSnapshot(store, {
+        path: "/anchor.ts",
+        snapshotHash: snapshotHashFor(content),
+        lineCount: 1200,
+        hashes: hashesFor(1200),
+        content,
+        lineIds: hashesFor(1200).map((_, i) => i + 1),
+      });
+      expect(getSnapshot(store, "/anchor.ts", content)).toEqual(hashesFor(1200));
+    });
+  });
+});
+
+describe("review round-1: over-budget pinned retention + 100k delta + stat window probe (#456)", () => {
+  async function runRetentionPinTest(kind: "undo" | "lease" | "dense"): Promise<void> {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      const path = "/retention.ts";
+      const hashes = hashesFor(1200);
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — direct inserts (upsertSnapshot would auto-vacuum retention mid-build): version k differs from base only in chunk 0, so chunk 1 is shared by all twelve.
+      const basePacked = fixtureLineageFromAnchors(hashes, {
+        lineIds: hashes.map((_, i) => i + 1),
+      });
+      const insertSnapshot = db.prepare(
+        "INSERT INTO file_snapshots (path, snapshot_hash, line_count, created_at, committed, anchor_generation, lineage, lineage_mode) VALUES (?, ?, ?, ?, 1, ?, ?, 'chunked')",
+      );
+      for (let version = 0; version < 12; version++) {
+        const packed = Uint8Array.from(basePacked);
+        packed[4] = (packed[4]! ^ (version + 1)) & 0xff;
+        const { manifest: versionManifest, chunks } = chunkPackedLineageBytes(packed);
+        for (const chunk of chunks) {
+          db.prepare("INSERT OR IGNORE INTO lineage_chunks (chunk_hash, data) VALUES (?, ?)").run(
+            chunk.hash,
+            chunk.data,
+          );
+        }
+        insertSnapshot.run(
+          path,
+          `retention-hash-${version}`,
+          1200,
+          1000 + version,
+          ANCHOR_GENERATION,
+          versionManifest,
+        );
+      }
+      const rows = db
+        .prepare(
+          "SELECT snapshot_id, snapshot_hash FROM file_snapshots WHERE path = ? ORDER BY created_at ASC, snapshot_id ASC",
+        )
+        .all(path) as {
+        snapshot_id: number;
+        snapshot_hash: string;
+      }[];
+      expect(rows).toHaveLength(12);
+      const pinned = rows[0]!;
+      if (kind === "undo") {
+        db.prepare(
+          "INSERT INTO file_undo (path, content, bom, ending, hashes, result_content, snapshot_hash, updated_at) VALUES (?, 'x', '', '\n', '[]', 'x', ?, ?)",
+        ).run(path, pinned.snapshot_hash, Date.now());
+      } else if (kind === "lease") {
+        db.prepare(
+          "INSERT INTO served_leases (session_id, file_path, anchor, line_id, canon_hash, served_snapshot_hash, served_line_number, updated_at, retired_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+        ).run("sess-pin", path, hashes[0], 1, "0", pinned.snapshot_hash, 1, Date.now());
+      } else {
+        db.prepare(
+          "INSERT INTO served_session_meta (session_id, file_path, mirror_mode, mirror_snapshot_id, mirror_snapshot_hash, updated_at) VALUES (?, ?, 'dense', ?, ?, ?)",
+        ).run("sess-dense", path, pinned.snapshot_id, pinned.snapshot_hash, Date.now());
+      }
+      const chunksBefore = chunkCount(db);
+      const result = vacuumSnapshots(db);
+      expect(result.evicted).toBe(2);
+      const surviving = db
+        .prepare("SELECT snapshot_id FROM file_snapshots WHERE snapshot_id = ?")
+        .get(pinned.snapshot_id);
+      expect(surviving).toBeDefined();
+      expect(chunkCount(db)).toBe(chunksBefore - 2);
+      expect(result.pinnedBytes).toBe(16 + SNAPSHOT_LINEAGE_CHUNK_BYTES + 176 * 16);
+    });
+  }
+
+  it("over-retention vacuum keeps an undo-pinned oldest snapshot and its shared chunk, counting pinned bytes post-eviction", async () => {
+    await runRetentionPinTest("undo");
+  });
+
+  it("over-retention vacuum keeps an active-lease-pinned oldest snapshot", async () => {
+    await runRetentionPinTest("lease");
+  });
+
+  it("over-retention vacuum keeps a dense-mirror-pinned oldest snapshot", async () => {
+    await runRetentionPinTest("dense");
+  });
+
+  it("1-line edit at 100k lines writes exactly one dirty chunk (16384 bytes) and a 784-byte manifest", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      const count = 100_000;
+      const content = contentFor(count);
+      upsertSnapshot(store, {
+        path: "/huge100k.ts",
+        snapshotHash: snapshotHashFor(content),
+        lineCount: count,
+        hashes: hashesFor(count),
+        content,
+        lineIds: hashesFor(count).map((_, i) => i + 1),
+      });
+      const manifestLen = () =>
+        (
+          db
+            .prepare(
+              "SELECT length(lineage) AS n FROM file_snapshots WHERE path = ? ORDER BY snapshot_id DESC LIMIT 1",
+            )
+            .get("/huge100k.ts") as { n: number }
+        ).n;
+      expect(manifestLen()).toBe(Math.ceil(count / 1024) * 8);
+      const chunksBefore = chunkCount(db);
+      const bytesBefore = chunkBytes(db);
+      const changed = contentFor(count, 50_000);
+      upsertSnapshot(store, {
+        path: "/huge100k.ts",
+        snapshotHash: snapshotHashFor(changed),
+        lineCount: count,
+        hashes: hashesFor(count),
+        content: changed,
+        lineIds: hashesFor(count).map((_, i) => i + 1),
+      });
+      expect(chunkCount(db) - chunksBefore).toBe(1);
+      expect(chunkBytes(db) - bytesBefore).toBe(SNAPSHOT_LINEAGE_CHUNK_BYTES);
+      expect(manifestLen()).toBe(Math.ceil(count / 1024) * 8);
+    });
+  });
+
+  it("stat-hit windowed read + adoption at 30k lines fetch only overlapping chunks (production entry probe)", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      const path = "/probe30k.ts";
+      const count = 30_000;
+      const statKey = "stat-30k";
+      const content = contentFor(count);
+      const snapshotHash = snapshotHashFor(content);
+      upsertSnapshot(
+        store,
+        {
+          path,
+          snapshotHash,
+          lineCount: count,
+          hashes: hashesFor(count),
+          content,
+          lineIds: hashesFor(count).map((_, i) => i + 1),
+        },
+        { statKey },
+      );
+      const fetched: number[] = [];
+      const statementSql = new WeakMap<object, string>();
+      const dbProto = DatabaseSync.prototype as unknown as { prepare: (sql: string) => unknown };
+      const originalPrepare = dbProto.prepare;
+      dbProto.prepare = function patchedPrepare(this: unknown, sql: string) {
+        const statement = originalPrepare.call(this, sql);
+        statementSql.set(statement as object, sql);
+        return statement;
+      };
+      const stmtProto = StatementSync.prototype as unknown as Record<
+        string,
+        (...args: never[]) => unknown
+      >;
+      const originalGet = stmtProto.get!;
+      stmtProto.get = function patchedGet(this: object, ...args: never[]) {
+        const row = originalGet.apply(this, args as never[]) as { data?: Uint8Array } | undefined;
+        const sql = statementSql.get(this);
+        if (sql?.includes("FROM lineage_chunks") && row?.data !== undefined)
+          fetched.push(row.data.byteLength);
+        return row;
+      } as typeof originalGet;
+      const originalAll = stmtProto.all!;
+      stmtProto.all = function patchedAll(this: object, ...args: never[]) {
+        const rows = originalAll.apply(this, args as never[]) as { data?: Uint8Array }[];
+        const sql = statementSql.get(this);
+        if (sql?.includes("FROM lineage_chunks")) {
+          for (const row of rows) if (row?.data !== undefined) fetched.push(row.data.byteLength);
+        }
+        return rows;
+      } as typeof originalAll;
+      try {
+        const matched = await findStatSnapshotFor(path, statKey);
+        expect(matched).toBeDefined();
+        fetched.length = 0;
+        const rows = matched!.anchorsInRange(15_000, 15_010);
+        expect(rows).toHaveLength(10);
+        expect(rows[0]).toMatchObject({ lineNumber: 15_001, anchor: hashesFor(count)[15_000] });
+        expect(fetched.length).toBeGreaterThan(0);
+        expect(fetched.length).toBeLessThanOrEqual(2);
+        expect(fetched.every((n) => n === SNAPSHOT_LINEAGE_CHUNK_BYTES)).toBe(true);
+        fetched.length = 0;
+        const committed = await adoptStatSnapshotFor(
+          { path, statKey, snapshotHash },
+          {
+            retireLeases: true,
+            leases: {
+              sessionKey: "probe-session",
+              rows: [{ position: 15_000, hash: hashesFor(count)[15_000]! }],
+            },
+          },
+        );
+        expect(committed).toBe(true);
+        expect(fetched.length).toBeGreaterThan(0);
+        expect(fetched.length).toBeLessThanOrEqual(4);
+        expect(fetched.every((n) => n === SNAPSHOT_LINEAGE_CHUNK_BYTES)).toBe(true);
+        const lease = db
+          .prepare(
+            "SELECT anchor FROM served_leases WHERE file_path = ? AND served_snapshot_hash = ?",
+          )
+          .get(path, snapshotHash) as { anchor: string } | undefined;
+        expect(lease?.anchor).toBe(hashesFor(count)[15_000]);
+      } finally {
+        dbProto.prepare = originalPrepare;
+        stmtProto.get = originalGet;
+        stmtProto.all = originalAll;
+      }
     });
   });
 });

@@ -77,14 +77,14 @@ function cleanupSentence(outcome: JanitorOutcome): string | undefined {
   return deferred === undefined ? `${removed} — ${WHY}.` : `${removed}. ${deferred}`;
 }
 
-/** "Removed 2 snapshots and 1 lineage row" — zero families are absent, never rendered as 0. */
+/** "Removed 2 snapshots and 1 lineage byte" — zero families are absent, never rendered as 0. */
 function removedClause(deleted: JanitorOutcome["deleted"]): string | undefined {
   const phrases = [
     countPhrase(deleted.expiredLeases, "expired session lease"),
     countPhrase(deleted.expiredUndo, "expired undo entry", "expired undo entries"),
     countPhrase(deleted.leases, "stale lease"),
     countPhrase(deleted.snapshots, "snapshot"),
-    countPhrase(deleted.lineage, "lineage row"),
+    countPhrase(deleted.lineage, "lineage byte"),
   ].filter((phrase) => phrase !== undefined);
   if (phrases.length === 0) return undefined;
   const last = phrases[phrases.length - 1];

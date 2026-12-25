@@ -96,7 +96,7 @@ describe("stat-identity snapshot adoption (ADR-0043)", () => {
       expect(prepared.statAdoption!.snapshotId).toBe(
         (await fileSnap(path, contentChecksum(CONTENT_A))).snapshotId,
       );
-      expect(prepared.statAdoption?.view).toBeUndefined();
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — stat adoption is range-only now: no full-lineage view is minted or threaded (the exact keys assertion above pins this).
     });
   });
   it("rejects adoption when the row line_count no longer matches its lineage (#454 round-1)", async () => {

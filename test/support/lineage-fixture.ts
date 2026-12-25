@@ -102,15 +102,14 @@ export function snapshotLineageBlob(db: DatabaseSync, snapshotId: number): Uint8
     | undefined;
   if (row === undefined) return null;
   // Ref: https://github.com/Rianico/pi-better-edit/issues/456
+  // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — chunked resolution failure returns null here, never the raw manifest bytes (decoders must not read a manifest as packed lineage).
   return (
     resolveSnapshotLineageBytes(
       db,
       row.lineage_mode ?? null,
       row.lineage ?? null,
       row.line_count ?? 0,
-    ) ??
-    row.lineage ??
-    null
+    ) ?? null
   );
 }
 

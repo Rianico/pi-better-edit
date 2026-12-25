@@ -55,6 +55,7 @@ import {
   rowBoundLoadedViewMeta,
   makeLoadedSnapshotViewFromRow,
   snapshotLineageAnchorsMatch,
+  parseChunkManifest,
 } from "../../src/snapshot-lineage.js";
 import { loadHashStore, shutdownHashStore } from "../../src/hash-store.js";
 import {
@@ -583,21 +584,90 @@ describe("clean-hit upsert skip provenance (#453 round-1 M3)", () => {
     content,
   };
 
-  function blobOf(store: Awaited<ReturnType<typeof loadHashStore>>): Uint8Array {
+  function snapshotIdOf(store: Awaited<ReturnType<typeof loadHashStore>>): number {
     const row = store.db
       .prepare("SELECT snapshot_id FROM file_snapshots WHERE path = ? AND snapshot_hash = ?")
-      .get(path, descriptor.snapshotHash) as { snapshot_id: number };
-    const blob = snapshotLineageBlob(store.db, row.snapshot_id);
+      .get(path, descriptor.snapshotHash) as { snapshot_id: number } | undefined;
+    if (row === undefined) throw new Error(`missing seeded snapshot row for ${path}`);
+    return row.snapshot_id;
+  }
+
+  function blobOf(store: Awaited<ReturnType<typeof loadHashStore>>): Uint8Array {
+    // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — fail-closed resolver: a corrupt row resolves to null here, so
+    // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — corrupt-state assertions must read rawLineageState, not this helper.
+    const blob = snapshotLineageBlob(store.db, snapshotIdOf(store));
     if (blob === null) throw new Error("missing seeded lineage");
     return Uint8Array.from(blob);
+  }
+
+  type RawLineageState = {
+    lineageMode: string | null;
+    lineage: Uint8Array | null;
+    chunks: { hash: Uint8Array; data: Uint8Array | null }[];
+  };
+
+  // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — physical storage of the seeded row (manifest plus referenced chunk bytes, in manifest order, copied out of SQLite)
+  // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — the resolver returns null for a corrupt chunk, so skip-vs-repair compares this raw state byte-for-byte instead of resolved packed bytes
+  function rawLineageState(store: Awaited<ReturnType<typeof loadHashStore>>): RawLineageState {
+    const row = store.db
+      .prepare(
+        "SELECT lineage, lineage_mode, line_count FROM file_snapshots WHERE path = ? AND snapshot_hash = ?",
+      )
+      .get(path, descriptor.snapshotHash) as
+      | { lineage: Uint8Array | null; lineage_mode: string | null; line_count: number }
+      | undefined;
+    if (row === undefined) throw new Error(`missing seeded snapshot row for ${path}`);
+    const lineage = row.lineage === null ? null : Uint8Array.from(row.lineage);
+    const chunks: RawLineageState["chunks"] = [];
+    if (row.lineage_mode === "chunked" && lineage !== null) {
+      const hashes = parseChunkManifest(lineage, row.line_count);
+      if (hashes === null) throw new Error("seeded chunked row has an invalid manifest");
+      for (const hash of hashes) {
+        const chunk = store.db
+          .prepare("SELECT data FROM lineage_chunks WHERE chunk_hash = ?")
+          .get(hash) as { data: Uint8Array } | undefined;
+        chunks.push({
+          hash: Uint8Array.from(hash),
+          data: chunk === undefined ? null : Uint8Array.from(chunk.data),
+        });
+      }
+    }
+    return { lineageMode: row.lineage_mode ?? null, lineage, chunks };
   }
 
   function corruptBlob(store: Awaited<ReturnType<typeof loadHashStore>>): Uint8Array {
     const corrupted = blobOf(store);
     corrupted[12] = 0x01;
-    store.db
-      .prepare("UPDATE file_snapshots SET lineage = ?, lineage_mode = NULL WHERE path = ?")
-      .run(corrupted, path);
+    const row = store.db
+      .prepare(
+        "SELECT lineage, lineage_mode, line_count FROM file_snapshots WHERE path = ? AND snapshot_hash = ?",
+      )
+      .get(path, descriptor.snapshotHash) as
+      | { lineage: Uint8Array | null; lineage_mode: string | null; line_count: number }
+      | undefined;
+    if (row === undefined) throw new Error(`missing seeded snapshot row for ${path}`);
+    if (row.lineage_mode === "chunked") {
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — tamper the chunk row itself (manifest + mode stay chunked): chunk-hash
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — recomputation fails closed on the validating path, and the UPDATE
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — trigger bumps the chunk generation so assembled caches revalidate; byte 12 is line 1's first anchor byte in the first chunk, matching the packed-offset corruption above.
+      const hashes = row.lineage === null ? null : parseChunkManifest(row.lineage, row.line_count);
+      if (hashes === null || hashes.length === 0) {
+        throw new Error("seeded chunked row has no chunks to corrupt");
+      }
+      const hash = hashes[0]!;
+      const chunk = store.db
+        .prepare("SELECT data FROM lineage_chunks WHERE chunk_hash = ?")
+        .get(hash) as { data: Uint8Array } | undefined;
+      if (chunk === undefined) throw new Error("seeded chunked row is missing its first chunk");
+      const data = Uint8Array.from(chunk.data);
+      if (data.length <= 12) throw new Error("seeded chunk is too short to corrupt at byte 12");
+      data[12] = 0x01;
+      store.db.prepare("UPDATE lineage_chunks SET data = ? WHERE chunk_hash = ?").run(data, hash);
+    } else {
+      store.db
+        .prepare("UPDATE file_snapshots SET lineage = ?, lineage_mode = NULL WHERE path = ?")
+        .run(corrupted, path);
+    }
     return corrupted;
   }
 
@@ -662,12 +732,20 @@ describe("clean-hit upsert skip provenance (#453 round-1 M3)", () => {
       const view = getSnapshotView(store, path, content)!;
       insertLease(store, { lineId: 9996, retired: true });
       // Ref: docs/spec/content-addressed-line-identity-mvcc.md — corrupt after minting the row-bound view: skip leaves blob untouched (fails if skip deleted); no-view control proves repair.
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — corrupt = tampered chunk bytes under a chunked manifest; the fail-closed resolver alone cannot read it back, so the untouched/repaired proof is the raw manifest+chunk state (rawLineageState).
       const corrupted = corruptBlob(store);
+      const corruptState = rawLineageState(store);
+      const snapshotId = snapshotIdOf(store);
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — detectable only on the validating path: resolving the corrupt chunk fails closed
+      expect(snapshotLineageBlob(store.db, snapshotId)).toBeNull();
       upsertSnapshot(store, { ...descriptor, snapshotView: view }, { retireLeases: true });
-      expect(blobOf(store)).toEqual(corrupted);
+      expect(rawLineageState(store)).toEqual(corruptState);
+      expect(snapshotLineageBlob(store.db, snapshotId)).toBeNull();
       upsertSnapshot(store, descriptor, { retireLeases: true });
+      expect(rawLineageState(store)).not.toEqual(corruptState);
       expect(blobOf(store)).not.toEqual(corrupted);
       expect(getSnapshot(store, path, content)).toEqual(["AAAA", "BBBB"]);
+      expect(getSnapshotView(store, path, content)?.anchors()).toEqual(["AAAA", "BBBB"]);
     });
   });
 

@@ -29,7 +29,6 @@ import {
   snapshotLineageAnchorWords,
   makeLoadedSnapshotViewFromRow,
   rowBoundLoadedViewMeta,
-  validatedLineageForLoadedView,
   type LoadedSnapshotView,
   type ValidatedSnapshotLineage,
 } from "../snapshot-lineage.js";
@@ -53,6 +52,7 @@ import {
   grantDenseLeasesInTransaction,
   recordServedMirrorInTransaction,
   retireAbsentLeases,
+  retireAbsentLeasesInRange,
 } from "../served-session/session.js";
 import { pairLineage, type LineageLine } from "../hashline/patience-pairing.js";
 import { vacuumSnapshots } from "./vacuum.js";
@@ -881,10 +881,12 @@ interface StatLineageRow {
 }
 
 /**
- * A committed snapshot selected by file version (docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md). `anchorsInRange` reads the
- * snapshot's single packed lineage BLOB and decodes only the requested line range in JS — never a
- * materialization of the whole file's identity. Throws when the blob is invalid or the range is not
- * fully present — provenance it cannot prove is provenance it will not serve.
+/**
+ * A committed snapshot selected by file version (docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md). `anchorsInRange` fetches ONLY the
+ * overlapping lineage chunks for chunked rows (legacy rows slice their packed BLOB) and decodes
+ * only the requested line range — never a materialization of the whole file's identity, and no
+ * full-lineage view is minted on this path (#456). Throws when the range is invalid or not fully
+ * present — provenance it cannot prove is provenance it will not serve.
  */
 export interface StatMatchedSnapshot {
   snapshotHash: string;
@@ -892,8 +894,6 @@ export interface StatMatchedSnapshot {
   checksum: string;
   lineCount: number;
   snapshotId: number;
-  /** Row-bound lineage view when minted (#454); `null` on the stat path since #456 (windowed chunk reads; adoption assembles via its fallback). */
-  view: LoadedSnapshotView | null;
   anchorsInRange: (start: number, end: number) => StatLineageRow[];
 }
 
@@ -933,14 +933,11 @@ export async function findStatSnapshotFor(
     if (lineageRow === undefined) {
       return undefined;
     }
-    // Ref: https://github.com/Rianico/pi-better-edit/issues/456
-    const view: LoadedSnapshotView | null = null;
     return {
       snapshotHash: row.snapshot_hash,
       checksum,
       lineCount: row.line_count,
       snapshotId: row.snapshot_id,
-      view,
       anchorsInRange: (start, end) => {
         const rangeBytes = resolveSnapshotLineageRangeBytes(
           store.db,
@@ -985,12 +982,6 @@ export interface StatSnapshotAdoption {
   path: string;
   statKey: string;
   snapshotHash: string;
-  /**
-   * The row-bound view `findStatSnapshotFor` minted for this snapshot (#454).
-   * Adoption brand-checks it against the re-read row (never trusts it
-   * structurally); absent, adoption validates the BLOB itself as before.
-   */
-  view?: LoadedSnapshotView | undefined;
 }
 
 /**
@@ -1023,55 +1014,75 @@ export async function adoptStatSnapshotFor(
         store.db.exec("ROLLBACK");
         return false;
       }
-      const validatedLineage = ((): ValidatedSnapshotLineage | null => {
-        if (adoption.view !== undefined) {
-          const meta = rowBoundLoadedViewMeta(adoption.view);
-          if (
-            meta === null ||
-            meta.path !== adoption.path ||
-            meta.snapshotId !== row.snapshot_id ||
-            meta.snapshotHash !== row.snapshot_hash ||
-            adoption.view.lineCount !== row.line_count
-          ) {
-            return null;
-          }
-          return validatedLineageForLoadedView(adoption.view);
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — range-only validation: fetch+validate ONLY the served span's chunks (leases rows/dense hashes); no full assembly, no minted view. An empty span still fail-closes on an unparseable chunked manifest or invalid legacy blob.
+      const lineageRow = snapshotStmts(store.db).lineageRow(row.snapshot_id);
+      const servedPositions: number[] = [];
+      for (const servedRow of plan.leases?.rows ?? []) {
+        if (servedRow.hash !== null) servedPositions.push(servedRow.position);
+      }
+      if (plan.leases?.denseHashes !== undefined) {
+        for (let index = 0; index < plan.leases.denseHashes.length; index++)
+          servedPositions.push(index);
+      }
+      if (plan.servedMirror?.denseHashes !== undefined) {
+        for (let index = 0; index < plan.servedMirror.denseHashes.length; index++)
+          servedPositions.push(index);
+      }
+      let rangeBytes: Uint8Array | null;
+      if (lineageRow === undefined) {
+        rangeBytes = null;
+      } else if (servedPositions.length === 0) {
+        // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — empty-span adoption still fail-closes: chunked rows validate their first chunk fully (length+hash+anchors, catches line_count/manifest drift) without assembling the rest; legacy rows validate the blob already in hand.
+        if (lineageRow.lineage_mode === "chunked") {
+          rangeBytes =
+            lineageRow.line_count === 0
+              ? chunkHashKeysOfManifest(lineageRow.lineage, 0) === null
+                ? null
+                : new Uint8Array(0)
+              : resolveSnapshotLineageRangeBytes(
+                  store.db,
+                  lineageRow.lineage_mode,
+                  lineageRow.lineage,
+                  lineageRow.line_count,
+                  0,
+                  Math.min(lineageRow.line_count, 1024),
+                );
+        } else {
+          const prepared = prepareSnapshotLineage(lineageRow.lineage, lineageRow.line_count, {
+            snapshotId: row.snapshot_id,
+            snapshotHash: row.snapshot_hash,
+          });
+          rangeBytes = prepared === null ? null : prepared.bytes;
         }
-        const lineageRow = snapshotStmts(store.db).lineageRow(row.snapshot_id);
-        return lineageRow === undefined
-          ? null
-          : prepareSnapshotLineage(
-              resolveSnapshotLineageBytes(
-                store.db,
-                lineageRow.lineage_mode,
-                lineageRow.lineage,
-                lineageRow.line_count,
-              ),
-              lineageRow.line_count,
-              {
-                snapshotId: row.snapshot_id,
-                snapshotHash: row.snapshot_hash,
-              },
-            );
-      })();
-      if (validatedLineage === null) {
+      } else if (
+        servedPositions.some(
+          (position) =>
+            !Number.isInteger(position) || position < 0 || position >= lineageRow.line_count,
+        )
+      ) {
+        rangeBytes = null;
+      } else {
+        rangeBytes = resolveSnapshotLineageRangeBytes(
+          store.db,
+          lineageRow.lineage_mode,
+          lineageRow.lineage,
+          lineageRow.line_count,
+          Math.min(...servedPositions),
+          Math.max(...servedPositions) + 1,
+        );
+      }
+      if (rangeBytes === null) {
         store.db.exec("ROLLBACK");
         return false;
       }
       const now = Date.now();
       // Ref: docs/.archive_adrs/0042-retention-runs-only-on-fresh-snapshot-commits.md
       if (plan.retireLeases) {
-        retireAbsentLeases(store.db, adoption.path, row.snapshot_id, now, validatedLineage);
+        retireAbsentLeasesInRange(store.db, adoption.path, row.snapshot_hash, now, rangeBytes);
       }
       // Ref: https://github.com/Rianico/pi-better-edit/issues/455 — mirror BEFORE grant: a corrupt/detached old binding dropped by the mirror write must not delete the just-granted leases (mirror-without-leases commit); the grant lands after any drop, in the same transaction.
       recordMaterializedMirror(store.db, plan.servedMirror, adoption.path, adoption.snapshotHash);
-      grantMaterializedLeases(
-        store.db,
-        plan.leases,
-        adoption.path,
-        adoption.snapshotHash,
-        validatedLineage,
-      );
+      grantMaterializedLeases(store.db, plan.leases, adoption.path, adoption.snapshotHash);
       store.db.exec("COMMIT");
       return true;
     } catch (error) {
@@ -1561,10 +1572,6 @@ function materializeSnapshotInTxn(
     (bytes) => {
       // Ref: https://github.com/Rianico/pi-better-edit/issues/456
       const predecessor = stmts.latestLineageMeta(path);
-      const predecessorKeys =
-        predecessor !== undefined && predecessor.lineage_mode === "chunked"
-          ? chunkHashKeysOfManifest(predecessor.lineage, predecessor.line_count)
-          : null;
       const predecessorPacked =
         predecessor !== undefined && predecessor.lineage_mode === "chunked"
           ? resolveSnapshotLineageBytes(
@@ -1573,6 +1580,11 @@ function materializeSnapshotInTxn(
               predecessor.lineage,
               predecessor.line_count,
             )
+          : null;
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — predecessor keys derive ONLY from the validated predecessorPacked manifest; when predecessor resolution failed (packed null) no keys are passed at all.
+      const predecessorKeys =
+        predecessor !== undefined && predecessorPacked !== null
+          ? chunkHashKeysOfManifest(predecessor.lineage, predecessor.line_count)
           : null;
       const manifest = persistLineageChunks(
         store.db,
@@ -1585,6 +1597,7 @@ function materializeSnapshotInTxn(
               packed: predecessorPacked,
             }
           : undefined,
+        { anchorsValidated: true },
       );
       insertedId = stmts.insertSnapshot(
         path,

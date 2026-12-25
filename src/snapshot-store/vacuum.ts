@@ -101,7 +101,8 @@ interface VacuumStmts {
   readCommittedBytes: () => number | undefined;
   readChunkBytes: () => number | undefined;
   /** Stored byte length per chunk hash (hex key), for dedup-aware pricing. */
-  listChunkLengths: () => Map<string, number>;
+  /** Stored byte length per chunk hash (hex key), for dedup-aware pricing; `undefined` = listing FAILED (distinct from an absent key in a successful listing). */
+  listChunkLengths: () => Map<string, number> | undefined;
   snapshotPath: (snapshotId: number) => { path: string } | undefined;
   pathSnapshotCount: (path: string) => { n: number } | undefined;
   pathNewestLineageBytes: (path: string) => { bytes: number } | undefined;
@@ -208,6 +209,8 @@ function buildVacuumStmts(db: DatabaseSync): VacuumStmts {
         }
       } catch (error) {
         reportDiagnostic("snapshot-store", "[snapshot-store] chunk length listing skipped:", error);
+        chunkLengthsStmt = undefined;
+        return undefined;
       }
       return lengths;
     },
@@ -390,7 +393,11 @@ export function vacuumSnapshots(db: DatabaseSync, options: VacuumOptions = {}): 
       const seen = new Set<string>();
       hashes.forEach((hash, index) => {
         const key = chunkHashHexKey(hash);
-        const length = storedChunkLengths.get(key) ?? expectedChunkBytes(row.line_count, index);
+        // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — a chunk absent from a SUCCESSFUL listing stores 0 actual bytes (price 0, never the expected span); expected-span pricing is only the listing-failure fallback.
+        const length =
+          storedChunkLengths === undefined
+            ? expectedChunkBytes(row.line_count, index)
+            : (storedChunkLengths.get(key) ?? 0);
         if (!chunkLengthByKey.has(key)) chunkLengthByKey.set(key, length);
         if (!seen.has(key)) {
           seen.add(key);
@@ -411,11 +418,14 @@ export function vacuumSnapshots(db: DatabaseSync, options: VacuumOptions = {}): 
   }
   const manifestTotal = [...baseBySnapshot.values()].reduce((sum, base) => sum + base, 0);
   for (const row of rows) {
+    // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — align the slow-sweep retention denominator with the fast path (logical line_count*16 for chunked rows) instead of dedup marginal bytes, so both paths retain the same window.
     const marginal =
-      (baseBySnapshot.get(row.snapshot_id) ?? 0) +
-      (chunkKeysBySnapshot.get(row.snapshot_id) ?? [])
-        .filter((key) => refcounts.get(key) === 1)
-        .reduce((sum, key) => sum + (chunkLengthByKey.get(key) ?? 0), 0);
+      row.lineage_mode === SNAPSHOT_LINEAGE_CHUNKED_MODE
+        ? Math.max(0, Number(row.line_count)) * SNAPSHOT_LINEAGE_BYTES_PER_LINE
+        : (baseBySnapshot.get(row.snapshot_id) ?? 0) +
+          (chunkKeysBySnapshot.get(row.snapshot_id) ?? [])
+            .filter((key) => refcounts.get(key) === 1)
+            .reduce((sum, key) => sum + (chunkLengthByKey.get(key) ?? 0), 0);
     newestLineageBytes.set(row.path, marginal);
   }
   stmts.reconcileCommittedBytes(manifestTotal);
@@ -461,17 +471,6 @@ export function vacuumSnapshots(db: DatabaseSync, options: VacuumOptions = {}): 
       pinnedRefcounts.set(key, (pinnedRefcounts.get(key) ?? 0) + 1);
     }
   }
-  let pinnedBytes = 0;
-  for (const row of rows) {
-    if (pinned.has(row.snapshot_id)) {
-      pinnedBytes += baseBySnapshot.get(row.snapshot_id) ?? 0;
-    }
-  }
-  for (const [key, length] of chunkLengthByKey) {
-    if (pinnedRefcounts.get(key) === refcounts.get(key) && refcounts.has(key)) {
-      pinnedBytes += length;
-    }
-  }
   const evict: number[] = [];
   for (const row of rows) {
     const cost = baseBySnapshot.get(row.snapshot_id) ?? 0;
@@ -500,6 +499,14 @@ export function vacuumSnapshots(db: DatabaseSync, options: VacuumOptions = {}): 
   }
 
   deleteVacuumSnapshots(db, evict);
+  // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — pinnedBytes is computed AFTER eviction over retained bytes: a chunk shared by a pinned and an evicted snapshot counts once (its post-eviction refcount is still >0 via the pinned referencer), instead of the pre-eviction all-referencers-pinned test that dropped it.
+  let pinnedBytes = 0;
+  for (const row of rows) {
+    if (pinned.has(row.snapshot_id)) pinnedBytes += baseBySnapshot.get(row.snapshot_id) ?? 0;
+  }
+  for (const [key, length] of chunkLengthByKey) {
+    if (pinnedRefcounts.has(key) && (refcounts.get(key) ?? 0) > 0) pinnedBytes += length;
+  }
   const deferredBytes = Math.max(0, total - VACUUM_GLOBAL_BUDGET_BYTES);
   return {
     evicted: evict.length,

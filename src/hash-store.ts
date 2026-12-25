@@ -460,7 +460,8 @@ const SNAPSHOT_CHUNK_BYTES_TRIGGERS: readonly SnapshotChunkBytesTrigger[] = [
     sql:
       "CREATE TRIGGER trg_snapshot_chunk_bytes_insert " +
       "AFTER INSERT ON lineage_chunks BEGIN " +
-      "UPDATE snapshot_chunk_bytes SET bytes = bytes + length(NEW.data) " +
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — INSERT and DELETE also bump the generation (not only UPDATE): the assembled-lineage cache key must miss on a deleted/replaced chunk row too, or it would serve stale bytes for a chunk that no longer exists.
+      "UPDATE snapshot_chunk_bytes SET bytes = bytes + length(NEW.data), generation = generation + 1 " +
       "WHERE id = 1; END",
   },
   {
@@ -468,7 +469,7 @@ const SNAPSHOT_CHUNK_BYTES_TRIGGERS: readonly SnapshotChunkBytesTrigger[] = [
     sql:
       "CREATE TRIGGER trg_snapshot_chunk_bytes_delete " +
       "AFTER DELETE ON lineage_chunks BEGIN " +
-      "UPDATE snapshot_chunk_bytes SET bytes = bytes - length(OLD.data) " +
+      "UPDATE snapshot_chunk_bytes SET bytes = bytes - length(OLD.data), generation = generation + 1 " +
       "WHERE id = 1; END",
   },
   {
