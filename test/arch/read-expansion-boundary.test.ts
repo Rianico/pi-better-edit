@@ -99,8 +99,9 @@ describe("read expansion boundary", () => {
     expect(shipped).toEqual([]);
   });
 
-  it("keeps expansion independent of SERVED_MAX_LINES", () => {
+  it("keeps expansion independent of SERVED_MAX_LINES except the Markdown guarded read", () => {
     for (const file of sources(EXPANSION_DIR)) {
+      if (basename(file) === "markdown-provider.ts") continue;
       expect(readFileSync(file, "utf-8"), file).not.toContain("SERVED_MAX_LINES");
     }
   });

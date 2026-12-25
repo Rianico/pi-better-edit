@@ -1,10 +1,11 @@
 import { readFile, symlink, truncate } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { MAX_BYTES } from "../../src/constants";
+import { MAX_BYTES, SERVED_MAX_LINES } from "../../src/constants";
 import { regEdit } from "../../src/edit";
 import { regRead } from "../../src/read";
-import { HEADER_CHAIN_MAX_LEVELS } from "../../src/read-expansion/header-name";
+import { HEADER_CHAIN_MAX_LEVELS, sanitizeHeaderName } from "../../src/read-expansion/header-name";
+import { formatOutlineRowHeader } from "../../src/read-expansion/outline-row-header";
 import {
   createMarkdownSpanProvider,
   markdownOutlineSymbols,
@@ -220,6 +221,58 @@ describe("markdown outline default-read guard", () => {
         "Next",
       ]);
     });
+  });
+
+  it("declines a many-small-lines file past the served line budget on disk", async () => {
+    await withTempFile("many.md", "# a\n".repeat(SERVED_MAX_LINES + 1), async ({ path }) => {
+      const started = performance.now();
+      expect(await createMarkdownSpanProvider().outline(path)).toEqual([]);
+      expect(performance.now() - started).toBeLessThan(1_000);
+    });
+  });
+
+  it("serves files at and below the served line budget on disk", async () => {
+    await withTempFile(
+      "at.md",
+      `${"body\n".repeat(SERVED_MAX_LINES)}# Heading`,
+      async ({ path }) => {
+        expect((await createMarkdownSpanProvider().outline(path)).map((s) => s.name)).toEqual([
+          "Heading",
+        ]);
+      },
+    );
+    await withTempFile(
+      "below.md",
+      `${"body\n".repeat(SERVED_MAX_LINES - 1)}# Heading`,
+      async ({ path }) => {
+        expect((await createMarkdownSpanProvider().outline(path)).map((s) => s.name)).toEqual([
+          "Heading",
+        ]);
+      },
+    );
+  });
+});
+
+describe("sanitizeHeaderName", () => {
+  it("strips brackets and controls, collapses whitespace, and caps at 60 code points", () => {
+    expect(sanitizeHeaderName("  evil]\n[L1 \u0001\u200Bfunction   x  ")).toBe(
+      "evil L1 function x",
+    );
+    expect(sanitizeHeaderName("😀".repeat(70))).toBe("😀".repeat(60));
+    expect(sanitizeHeaderName(`${"\u200B".repeat(100)}${"a".repeat(70)}`)).toBe("a".repeat(60));
+    expect(sanitizeHeaderName("   \t  ")).toBe("");
+  });
+
+  it("formats many rows under a huge ancestor title in bounded time", () => {
+    const hugeTitle = "a".repeat(1_000_000);
+    const text = `# ${hugeTitle}\n${"## Sub\n".repeat(500)}`;
+    const symbols = markdownOutlineSymbols(text);
+    const started = performance.now();
+    const headers = symbols.map(formatOutlineRowHeader);
+    expect(performance.now() - started).toBeLessThan(1_000);
+    expect(headers[0]).toBe(`[L1 · section ${"a".repeat(60)} (1-501)]`);
+    expect(headers[1]).toBe(`[L2 · section ${"a".repeat(60)} > section Sub]`);
+    expect(headers.at(-1)).toContain("section Sub");
   });
 });
 

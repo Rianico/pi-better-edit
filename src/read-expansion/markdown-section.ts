@@ -2,7 +2,8 @@
  * Fence-aware ATX heading sections for Markdown reads.
  *
  * This is deliberately hand-written: a Markdown dependency would add a parser for one boundary
- * shape. The scan is conservative — an unclosed fence or any Setext heading refuses the whole file,
+ * shape. The scan is conservative — an unclosed fence, an unclosed leading frontmatter block, or
+ * any Setext heading refuses the whole file,
  * so the read stays exact instead of guessing a section boundary. Setext detection is intentionally
  * file-wide and may also refuse a list item or blockquote followed by `---`; that is safer than
  * guessing a paragraph boundary. A leading YAML `---` frontmatter block is skipped so its
@@ -42,7 +43,7 @@ const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 /**
  * Parse one ATX heading line with index scanning (CommonMark: 0-3 leading spaces, 1-6 `#`,
  * then end-of-line or space/tab before the title). Hand-scanned instead of a regex: the obvious
- * lazy-title regex backtracks quadratically on a line like `#` + 50k spaces + `x`, and outline
+ * lazy-title regex backtracks quadratically on a line like `# Title` + 50k spaces + `##`, and outline
  * mode scans whole files, so one crafted line must stay linear in the line length. The
  * closing-hash cleanup mirrors the old trailing-hash replace on the extracted title exactly:
  * a trailing `#` run preceded by space/tab (and not starting the title) is stripped with the
@@ -112,9 +113,9 @@ function hasSetextHeading(lines: readonly string[], index: number): boolean {
 
 /**
  * Every ATX heading outside fences and leading YAML frontmatter, in line order, or null when the
- * scan refuses the file (a Setext heading anywhere or an unclosed fence). A file with no ATX
- * heading scans to an empty list. Each heading carries its section end: the last line before the
- * next equal-or-higher heading, or EOF.
+ * scan refuses the file (a Setext heading anywhere, an unclosed fence, or unclosed leading
+ * frontmatter). A file with no ATX heading scans to an empty list. Each heading carries its
+ * section end: the last line before the next equal-or-higher heading, or EOF.
  */
 export function listMarkdownHeadings(text: string): readonly MarkdownHeading[] | null {
   const lines = splitVisibleLines(text);
@@ -162,8 +163,8 @@ function scanMarkdownHeadings(lines: readonly string[]): readonly MarkdownHeadin
 
 /**
  * The deepest ATX section containing the requested 1-indexed window, or null when the file has no
- * usable section (no heading, Setext heading, unclosed fence, pre-heading probe, or a request that
- * spans sections).
+ * usable section (no heading, Setext heading, unclosed fence, unclosed leading frontmatter,
+ * pre-heading probe, or a request that spans sections).
  */
 export function findMarkdownSection(
   text: string,

@@ -1,6 +1,6 @@
 /** Markdown section provider: fence-aware ATX headings through the read-expansion seam. */
 import { open, stat as fsStat } from "node:fs/promises";
-import { MAX_BYTES } from "../constants.js";
+import { MAX_BYTES, SERVED_MAX_LINES } from "../constants.js";
 import type { OutlineChainLevel, OutlineSymbol } from "./ast-provider.js";
 import { HEADER_CHAIN_MAX_LEVELS } from "./header-name.js";
 import { findMarkdownSection, listMarkdownHeadings } from "./markdown-section.js";
@@ -31,6 +31,14 @@ export function isMarkdownPath(path: string): boolean {
   return MARKDOWN_EXTENSIONS.some((extension) => lower.endsWith(extension));
 }
 
+/**
+ * Guarded default read: regular files up to MAX_BYTES and SERVED_MAX_LINES newlines. The opened
+ * handle is re-stat'ed so a path swapped after the first stat must still be a regular file. The
+ * newline count matches the served read's decoded-newline tracking (refuse strictly above the
+ * limit); counting 0x0A bytes is exact because that byte never occurs inside a multi-byte UTF-8
+ * sequence. MAX_BYTES alone bounds bytes, not lines, so without this a many-small-lines file
+ * would allocate one heading object per line downstream.
+ */
 async function defaultReadText(
   path: string,
   statFile: (path: string) => Promise<MarkdownFileStat | undefined> = fsStat,
@@ -40,15 +48,23 @@ async function defaultReadText(
     if (stats === undefined || !stats.isFile() || stats.size > MAX_BYTES) return undefined;
     const handle = await open(path, "r");
     try {
+      const openedStats = await handle.stat();
+      if (!openedStats.isFile()) return undefined;
       const chunks: Buffer[] = [];
       let total = 0;
+      let newlineCount = 0;
       const buffer = Buffer.alloc(64 * 1024);
       for (;;) {
         const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
         if (bytesRead === 0) break;
         total += bytesRead;
         if (total > MAX_BYTES) return undefined;
-        chunks.push(Buffer.from(buffer.subarray(0, bytesRead)));
+        const chunk = buffer.subarray(0, bytesRead);
+        for (let at = chunk.indexOf(10); at !== -1; at = chunk.indexOf(10, at + 1)) {
+          newlineCount++;
+          if (newlineCount > SERVED_MAX_LINES) return undefined;
+        }
+        chunks.push(Buffer.from(chunk));
       }
       return Buffer.concat(chunks).toString("utf-8");
     } finally {
@@ -65,7 +81,8 @@ async function defaultReadText(
  * so outline rows and section notes share one vocabulary. Each row's decorated span is the heading
  * section (heading line through the line before the next equal-or-higher heading, or EOF), and its
  * chain is the enclosing headings outermost first, capped at `HEADER_CHAIN_MAX_LEVELS`. A refused
- * scan (Setext heading or unclosed fence) and a file with no headings both yield no symbols.
+ * scan (Setext heading, unclosed fence, or unclosed leading frontmatter) and a file with no
+ * headings both yield no symbols.
  */
 export function markdownOutlineSymbols(text: string): readonly OutlineSymbol[] {
   const headings = listMarkdownHeadings(text);
