@@ -30,10 +30,83 @@ export function initHasher(): Promise<Hasher> {
   return hasherP;
 }
 
-export function xxh32(input: string, seed = 0): number {
-  return getH().h32(input, seed) >>> 0;
+const XXH32_P1 = 2654435761;
+const XXH32_P2 = 2246822519;
+const XXH32_P3 = 3266489917;
+const XXH32_P4 = 668265263;
+const XXH32_P5 = 374761393;
+
+function rotl32(x: number, r: number): number {
+  return (x << r) | (x >>> (32 - r)) | 0;
 }
 
+/**
+ * SAFETY: pure-JS XXH32 over ASCII only, bit-exact with the xxhash-wasm `h32`
+ * this project persists (unsigned, matching `xxh32`'s `>>> 0`). Returns -1
+ * when any UTF-16 code unit exceeds 0x7f — for pure ASCII code units are the
+ * UTF-8 bytes, so skipping the wasm TextEncoder step is exact; anything else
+ * falls back to wasm. This is standard XXH32 (including the canonical
+ * >=16-byte accumulator merge), and xxhash-wasm implements the same standard
+ * algorithm, so the two are bit-exact — test/hashline/xxh32-parity.test.ts
+ * pins the equivalence against xxhash-wasm itself as the oracle.
+ */
+export function xxh32Ascii(input: string, seed = 0): number {
+  const len = input.length;
+  for (let i = 0; i < len; i++) {
+    if (input.charCodeAt(i) > 0x7f) return -1;
+  }
+  const lane = (offset: number): number =>
+    input.charCodeAt(offset) |
+    (input.charCodeAt(offset + 1) << 8) |
+    (input.charCodeAt(offset + 2) << 16) |
+    (input.charCodeAt(offset + 3) << 24) |
+    0;
+  const s = seed >>> 0;
+  let p = 0;
+  let h: number;
+  if (len >= 16) {
+    let v1 = (s + XXH32_P1 + XXH32_P2) | 0;
+    let v2 = (s + XXH32_P2) | 0;
+    let v3 = s | 0;
+    let v4 = (s - XXH32_P1) | 0;
+    const limit = len - 16;
+    do {
+      v1 = Math.imul(rotl32((v1 + Math.imul(lane(p), XXH32_P2)) | 0, 13), XXH32_P1);
+      p += 4;
+      v2 = Math.imul(rotl32((v2 + Math.imul(lane(p), XXH32_P2)) | 0, 13), XXH32_P1);
+      p += 4;
+      v3 = Math.imul(rotl32((v3 + Math.imul(lane(p), XXH32_P2)) | 0, 13), XXH32_P1);
+      p += 4;
+      v4 = Math.imul(rotl32((v4 + Math.imul(lane(p), XXH32_P2)) | 0, 13), XXH32_P1);
+      p += 4;
+    } while (p <= limit);
+    h = (rotl32(v1, 1) + rotl32(v2, 7) + rotl32(v3, 12) + rotl32(v4, 18)) | 0;
+  } else {
+    h = (s + XXH32_P5) | 0;
+  }
+  h = (h + len) | 0;
+  while (p + 4 <= len) {
+    h = Math.imul(rotl32((h + Math.imul(lane(p), XXH32_P3)) | 0, 17), XXH32_P4);
+    p += 4;
+  }
+  while (p < len) {
+    h = Math.imul(rotl32((h + Math.imul(input.charCodeAt(p), XXH32_P5)) | 0, 11), XXH32_P1);
+    p++;
+  }
+  h ^= h >>> 15;
+  h = Math.imul(h, XXH32_P2);
+  h ^= h >>> 13;
+  h = Math.imul(h, XXH32_P3);
+  h ^= h >>> 16;
+  return h >>> 0;
+}
+
+export function xxh32(input: string, seed = 0): number {
+  const hasher = getH();
+  const ascii = xxh32Ascii(input, seed);
+  if (ascii >= 0) return ascii;
+  return hasher.h32(input, seed) >>> 0;
+}
 export function contentChecksum(content: string): string {
   return getH().h64ToString(content);
 }

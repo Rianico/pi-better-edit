@@ -16,6 +16,13 @@ const ANCHOR_OFFSET = 12;
 const NO_RAW_HASH_BIT = 0x80;
 const ANCHOR_MASK = 0x7f;
 
+/**
+ * SAFETY: the persisted format and every decoder are little-endian (DataView
+ * `getUint32(..., true)`); the Uint32Array fast path writes host-order words,
+ * so it is only correct on a little-endian host. Big-endian hosts fall back
+ * to the DataView LE branch in `encodeLineageColumns`.
+ */
+const HOST_LITTLE_ENDIAN: boolean = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
 interface SnapshotLineageLine {
   lineId: number;
   canonHash: number;
@@ -82,25 +89,27 @@ function requireUint32(value: number, name: string): number {
   return value >>> 0;
 }
 
-function writeAnchorBytes(anchor: string, bytes: Uint8Array, offset: number): void {
-  if (anchor.length !== 4) {
-    throw new Error(`anchor must be 4 ASCII characters, got ${JSON.stringify(anchor)}`);
-  }
-  for (let index = 0; index < 4; index++) {
-    const code = anchor.charCodeAt(index);
-    if (code > 0x7f) {
-      throw new Error(`anchor must be ASCII, got ${JSON.stringify(anchor)}`);
-    }
-    bytes[offset + index] = code;
-  }
-}
-
 /**
  * Validate one persisted packed lineage BLOB against the snapshot row's `line_count`: exact
  * `line_count * 16` bytes, and every record's four anchor bytes are production anchor spellings
  * (byte 0 after clearing the NO_RAW flag, bytes 1-3 unmasked). Returns the bytes view only when
  * valid; `null` means fail closed before any decoder allocation.
  */
+/**
+ * SAFETY: true when `bytes` views a detached buffer. A detached view reports
+ * `byteLength` 0, so a zero-line check alone would pass it and every later
+ * DataView construction would throw; probing DataView construction (which
+ * throws TypeError on a detached buffer) fails closed instead.
+ */
+function isDetachedBytes(bytes: Uint8Array): boolean {
+  try {
+    new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 function validatedLineageBytes(
   blob: Uint8Array | ArrayBuffer | null | undefined,
   lineCount: number,
@@ -110,7 +119,7 @@ function validatedLineageBytes(
   const expectedBytes = lineCount * SNAPSHOT_LINEAGE_BYTES_PER_LINE;
   if (!Number.isSafeInteger(expectedBytes)) return null;
   const bytes = blob instanceof Uint8Array ? blob : new Uint8Array(blob);
-  return bytes.byteLength === expectedBytes ? bytes : null;
+  return bytes.byteLength === expectedBytes && !isDetachedBytes(bytes) ? bytes : null;
 }
 
 export function validateSnapshotLineageBlob(
@@ -137,11 +146,14 @@ export function validateSnapshotLineageBlob(
   return bytes;
 }
 
-export function encodeSnapshotLineageColumns(
+const checkedSnapshotLineageBytes = new WeakSet<Uint8Array>();
+
+function encodeLineageColumns(
   anchors: readonly string[],
   lineIds: ArrayLike<number>,
   canonHashes: ArrayLike<number>,
   rawHashes: ArrayLike<number | null> | null,
+  checked: boolean,
 ): Uint8Array {
   const lineCount = anchors.length;
   if (lineIds.length !== lineCount || canonHashes.length !== lineCount) {
@@ -151,18 +163,209 @@ export function encodeSnapshotLineageColumns(
     throw new Error("snapshot lineage raw hashes must carry one entry per anchor");
   }
   const bytes = new Uint8Array(lineCount * SNAPSHOT_LINEAGE_BYTES_PER_LINE);
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const words =
+    HOST_LITTLE_ENDIAN && bytes.byteOffset % 4 === 0 && bytes.byteLength % 4 === 0
+      ? new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4)
+      : null;
+  const view =
+    words === null ? new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength) : null;
   for (let index = 0; index < lineCount; index++) {
     const offset = index * SNAPSHOT_LINEAGE_BYTES_PER_LINE;
-    view.setUint32(offset, requireUint32(lineIds[index]!, "lineId"), true);
-    view.setUint32(offset + 4, requireUint32(canonHashes[index]!, "canonHash"), true);
+    const lineId = requireUint32(lineIds[index]!, "lineId");
+    const canonHash = requireUint32(canonHashes[index]!, "canonHash");
     const rawValue = rawHashes === null ? null : rawHashes[index]!;
     const rawHash = rawValue === null ? null : requireUint32(rawValue, "rawHash");
-    view.setUint32(offset + 8, rawHash ?? 0, true);
-    writeAnchorBytes(anchors[index]!, bytes, offset + ANCHOR_OFFSET);
-    if (rawHash === null) bytes[offset + ANCHOR_OFFSET]! |= NO_RAW_HASH_BIT;
+    const anchor = anchors[index]!;
+    if (anchor.length !== 4) {
+      throw new Error(`anchor must be 4 ASCII characters, got ${JSON.stringify(anchor)}`);
+    }
+    const c0 = anchor.charCodeAt(0);
+    const c1 = anchor.charCodeAt(1);
+    const c2 = anchor.charCodeAt(2);
+    const c3 = anchor.charCodeAt(3);
+    if (checked) {
+      if (!isAnchorCode(c0) || !isAnchorCode(c1) || !isAnchorCode(c2) || !isAnchorCode(c3)) {
+        throw new Error(
+          `anchor must be a production anchor spelling, got ${JSON.stringify(anchor)}`,
+        );
+      }
+    } else if (c0 > 0x7f || c1 > 0x7f || c2 > 0x7f || c3 > 0x7f) {
+      throw new Error(`anchor must be ASCII, got ${JSON.stringify(anchor)}`);
+    }
+    let anchorWord = (c0 | (c1 << 8) | (c2 << 16) | (c3 << 24)) >>> 0;
+    if (rawHash === null) anchorWord |= NO_RAW_HASH_BIT;
+    if (words !== null) {
+      const base = index * 4;
+      words[base] = lineId;
+      words[base + 1] = canonHash;
+      words[base + 2] = rawHash ?? 0;
+      words[base + 3] = anchorWord;
+    } else {
+      view!.setUint32(offset, lineId, true);
+      view!.setUint32(offset + 4, canonHash, true);
+      view!.setUint32(offset + 8, rawHash ?? 0, true);
+      view!.setUint32(offset + ANCHOR_OFFSET, anchorWord, true);
+    }
   }
   return bytes;
+}
+
+export function encodeSnapshotLineageColumns(
+  anchors: readonly string[],
+  lineIds: ArrayLike<number>,
+  canonHashes: ArrayLike<number>,
+  rawHashes: ArrayLike<number | null> | null,
+): Uint8Array {
+  return encodeLineageColumns(anchors, lineIds, canonHashes, rawHashes, false);
+}
+
+/**
+ * SAFETY: like `encodeSnapshotLineageColumns`, but every anchor is checked
+ * against `isAnchorCode` during encode and the returned bytes are stamped
+ * in a module-private registry, so `bindCheckedSnapshotLineage` can bind
+ * them with zero re-validation and zero copy. Unchecked encodes are never
+ * stamped and can never be bound through the checked path. The stamp is
+ * removed by a successful bind (one-shot): checked bytes bind at most
+ * once. Prefer `encodeAndBindCheckedSnapshotLineageColumns`, where the
+ * encoded bytes never escape to the caller at all.
+ */
+export function encodeCheckedSnapshotLineageColumns(
+  anchors: readonly string[],
+  lineIds: ArrayLike<number>,
+  canonHashes: ArrayLike<number>,
+  rawHashes: ArrayLike<number | null> | null,
+): Uint8Array {
+  const bytes = encodeLineageColumns(anchors, lineIds, canonHashes, rawHashes, true);
+  checkedSnapshotLineageBytes.add(bytes);
+  return bytes;
+}
+
+function makeBoundLineage(
+  internalBytes: Uint8Array,
+  lineCount: number,
+  snapshotId: number,
+  snapshotHash: string,
+): ValidatedSnapshotLineage {
+  const view = {
+    lineCount,
+    snapshotId,
+    snapshotHash,
+    [VALIDATED_SNAPSHOT_LINEAGE_BRAND]: true as const,
+    get bytes(): Uint8Array {
+      return internalBytes.slice();
+    },
+  };
+  Object.freeze(view);
+  const lineage = view as ValidatedSnapshotLineage;
+  boundSnapshotLineages.set(lineage, { bytes: internalBytes, lineCount, snapshotId, snapshotHash });
+  return lineage;
+}
+/**
+ * SAFETY: validates a snapshot identity for a checked bind, throwing (fail
+ * closed) on any non-object or invalid field.
+ */
+function requireSnapshotIdentity(identity: { snapshotId: number; snapshotHash: string }): {
+  snapshotId: number;
+  snapshotHash: string;
+} {
+  if (typeof identity !== "object" || identity === null) {
+    throw new Error("bindCheckedSnapshotLineage requires a snapshot identity");
+  }
+  const { snapshotId, snapshotHash } = identity;
+  if (!Number.isSafeInteger(snapshotId) || snapshotId < 0) {
+    throw new Error(`snapshotId must be a non-negative safe integer, got ${String(snapshotId)}`);
+  }
+  if (typeof snapshotHash !== "string" || snapshotHash.length === 0) {
+    throw new Error("bindCheckedSnapshotLineage requires a non-empty snapshotHash");
+  }
+  return { snapshotId, snapshotHash };
+}
+
+/**
+ * SAFETY: shared checked-bind core. Callers have already proven the bytes
+ * were minted by `encodeCheckedSnapshotLineageColumns` (module-private
+ * registry), so anchor membership is not re-scanned — zero re-validation,
+ * zero copy. Identity, line-count, and detached-buffer checks still fail
+ * closed. A successful bind consumes the registry stamp (one-shot).
+ */
+function bindCheckedBytes(
+  bytes: Uint8Array,
+  lineCount: number,
+  identity: { snapshotId: number; snapshotHash: string },
+): ValidatedSnapshotLineage {
+  const { snapshotId, snapshotHash } = requireSnapshotIdentity(identity);
+  if (
+    !Number.isSafeInteger(lineCount) ||
+    lineCount < 0 ||
+    bytes.byteLength !== lineCount * SNAPSHOT_LINEAGE_BYTES_PER_LINE
+  ) {
+    throw new Error(
+      `bindCheckedSnapshotLineage lineCount ${String(lineCount)} does not match ${bytes.byteLength} checked bytes`,
+    );
+  }
+  if (isDetachedBytes(bytes)) {
+    throw new Error("bindCheckedSnapshotLineage requires non-detached checked bytes");
+  }
+  checkedSnapshotLineageBytes.delete(bytes);
+  return makeBoundLineage(bytes, lineCount, snapshotId, snapshotHash);
+}
+
+/**
+ * SAFETY: binds bytes minted by `encodeCheckedSnapshotLineageColumns` to a
+ * snapshot identity with zero re-validation and zero buffer copy — the
+ * anchor membership the bind normally re-scans was enforced at encode time
+ * and object identity is proven by the module-private registry. A foreign
+ * or unchecked buffer, a mismatched `lineCount`, a detached buffer, or an
+ * invalid identity throws (fail closed). The bind is one-shot: the
+ * registry stamp is consumed on success, so the same bytes can never be
+ * re-bound to another identity. Callers must not mutate the bytes after
+ * binding; prefer `encodeAndBindCheckedSnapshotLineageColumns`, where no
+ * mutable reference escapes.
+ */
+export function bindCheckedSnapshotLineage(
+  bytes: Uint8Array,
+  lineCount: number,
+  identity: { snapshotId: number; snapshotHash: string },
+): ValidatedSnapshotLineage {
+  if (!(bytes instanceof Uint8Array) || !checkedSnapshotLineageBytes.has(bytes)) {
+    throw new Error(
+      "bindCheckedSnapshotLineage requires bytes produced by encodeCheckedSnapshotLineageColumns",
+    );
+  }
+  return bindCheckedBytes(bytes, lineCount, identity);
+}
+
+/**
+ * SAFETY: the primary checked encode+bind path. Encodes with full anchor
+ * validation, hands the bytes synchronously to `persist` (which must use
+ * them immediately — e.g. pass them to SQLite — and must not retain or
+ * mutate them), then binds them to the identity `persist` returns with
+ * zero re-validation and zero copy: the bound view shares the internal
+ * buffer and no mutable reference escapes to the caller. `persist`
+ * returning `null` (e.g. an insert conflict) yields `null` and nothing is
+ * bound. The registry stamp is always consumed, so the encoded bytes can
+ * never be bound again through `bindCheckedSnapshotLineage`.
+ */
+export function encodeAndBindCheckedSnapshotLineageColumns(
+  anchors: readonly string[],
+  lineIds: ArrayLike<number>,
+  canonHashes: ArrayLike<number>,
+  rawHashes: ArrayLike<number | null> | null,
+  persist: (bytes: Uint8Array) => { snapshotId: number; snapshotHash: string } | null,
+): ValidatedSnapshotLineage | null {
+  const bytes = encodeCheckedSnapshotLineageColumns(anchors, lineIds, canonHashes, rawHashes);
+  let identity: { snapshotId: number; snapshotHash: string } | null;
+  try {
+    identity = persist(bytes);
+  } finally {
+    checkedSnapshotLineageBytes.delete(bytes);
+  }
+  if (identity === null) return null;
+  const { snapshotId, snapshotHash } = requireSnapshotIdentity(identity);
+  if (isDetachedBytes(bytes)) {
+    throw new Error("encodeAndBindCheckedSnapshotLineageColumns requires non-detached bytes");
+  }
+  return makeBoundLineage(bytes, anchors.length, snapshotId, snapshotHash);
 }
 
 /**
@@ -183,19 +386,7 @@ export function prepareSnapshotLineage(
   if (validated === null) return null;
   const internalBytes = new Uint8Array(validated.byteLength);
   internalBytes.set(validated);
-  const view = {
-    lineCount,
-    snapshotId,
-    snapshotHash,
-    [VALIDATED_SNAPSHOT_LINEAGE_BRAND]: true as const,
-    get bytes(): Uint8Array {
-      return internalBytes.slice();
-    },
-  };
-  Object.freeze(view);
-  const lineage = view as ValidatedSnapshotLineage;
-  boundSnapshotLineages.set(lineage, { bytes: internalBytes, lineCount, snapshotId, snapshotHash });
-  return lineage;
+  return makeBoundLineage(internalBytes, lineCount, snapshotId, snapshotHash);
 }
 
 /** True only for a prepared bound lineage whose identity equals the given snapshot row. */

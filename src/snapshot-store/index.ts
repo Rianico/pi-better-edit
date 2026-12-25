@@ -5,15 +5,15 @@ import { isValidHashList } from "../hashline/alphabet.js";
 import {
   CANON_VERSION,
   ANCHOR_GENERATION,
-  canonDigestU32,
-  rawDigestU32,
+  fillLineDigests,
+  lineDigestsU32,
 } from "../hashline/hash-identity.js";
 import {
   decodeSnapshotLineage,
   decodeSnapshotLineageAnchors,
   decodeSnapshotLineageIds,
   decodeSnapshotLineageRange,
-  encodeSnapshotLineageColumns,
+  encodeAndBindCheckedSnapshotLineageColumns,
   prepareSnapshotLineage,
   validateSnapshotLineageBlob,
   type ValidatedSnapshotLineage,
@@ -799,10 +799,13 @@ function pairAgainstLatest(
   path: string,
   lines: readonly string[],
 ): InheritedIdentities {
-  const curr: LineageLine[] = lines.map((line, index) => ({
+  const currCanon = new Uint32Array(lines.length);
+  const currRaw = new Uint32Array(lines.length);
+  fillLineDigests(lines, currCanon, currRaw);
+  const curr: LineageLine[] = lines.map((_, index) => ({
     lineNumber: index + 1,
-    canonHash: canonDigestU32(line),
-    rawHash: rawDigestU32(line),
+    canonHash: currCanon[index]!,
+    rawHash: currRaw[index]!,
   }));
   return inheritedFromLatest(store, path, curr);
 }
@@ -970,17 +973,14 @@ function materializeSnapshotInTxn(
   let walkedRows: LineageLine[] | undefined;
   if (lineTable !== undefined) {
     assertMaterializeAlignment(path, lineCount, hashes.length, lines!.length);
-    canonHashes = lineTable.canonHashes();
-    rawHashes = lineTable.rawHashes();
+    const digests = lineTable.digests();
+    canonHashes = digests.canonHashes;
+    rawHashes = digests.rawHashes;
   } else if (lines !== undefined) {
     assertMaterializeAlignment(path, lineCount, hashes.length, lines.length);
     canonHashes = new Uint32Array(hashes.length);
     rawHashes = new Uint32Array(hashes.length);
-    for (let index = 0; index < hashes.length; index++) {
-      const line = lines[index]!;
-      canonHashes[index] = canonDigestU32(line);
-      rawHashes[index] = rawDigestU32(line);
-    }
+    fillLineDigests(lines, canonHashes, rawHashes);
   } else if (content === "" && hashes.length === 0) {
     assertMaterializeAlignment(path, lineCount, hashes.length, 0);
     canonHashes = new Uint32Array(0);
@@ -993,8 +993,7 @@ function materializeSnapshotInTxn(
     const pairing: LineageLine[] | undefined = lineIds === undefined ? [] : undefined;
     let count = 0;
     walkLines(content, [], (line, index) => {
-      const canonHash = canonDigestU32(line);
-      const rawHash = rawDigestU32(line);
+      const { canonHash, rawHash } = lineDigestsU32(line);
       if (index < expected) {
         canon[index] = canonHash;
         raw[index] = rawHash;
@@ -1028,28 +1027,27 @@ function materializeSnapshotInTxn(
       workingBufferIdentityAt(lineIds, inherited, lineNumber) ?? nextFreshId++,
     );
   }
-  const lineage = encodeSnapshotLineageColumns(hashes, ids, canonHashes, rawHashes);
-  const insertedId = stmts.insertSnapshot(
-    path,
-    snapshotHash,
-    lineCount,
-    Date.now(),
-    statKey,
-    lineage,
+  let insertedId: number | undefined;
+  const insertedLineage = encodeAndBindCheckedSnapshotLineageColumns(
+    hashes,
+    ids,
+    canonHashes,
+    rawHashes,
+    (bytes) => {
+      insertedId = stmts.insertSnapshot(path, snapshotHash, lineCount, Date.now(), statKey, bytes);
+      return insertedId === undefined ? null : { snapshotId: insertedId, snapshotHash };
+    },
   );
-  if (insertedId === undefined) {
+  if (insertedLineage === null) {
     return undefined;
   }
-  const insertedLineage = prepareSnapshotLineage(lineage, lineCount, {
-    snapshotId: insertedId,
-    snapshotHash,
-  });
+  const committedId = insertedId!;
   if (retireLeases) {
-    retireAbsentLeases(store.db, path, insertedId, Date.now(), insertedLineage);
+    retireAbsentLeases(store.db, path, committedId, Date.now(), insertedLineage);
   }
   grantMaterializedLeases(store.db, leases, path, snapshotHash, insertedLineage);
   recordMaterializedMirror(store.db, servedMirror, path);
-  return { snapshotId: insertedId, inserted: true };
+  return { snapshotId: committedId, inserted: true };
 }
 /**
  * Commits (or adopts) the canonical snapshot for `(path, snapshotHash)` in its own
