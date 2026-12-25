@@ -22,6 +22,8 @@ import { reportInfo } from "./diagnostics.js";
 import { migrateLegacyState } from "./state-migration.js";
 import {
   migrateLineageToPackedColumns,
+  migrateLineageToChunked,
+  resolveSnapshotLineageBytes,
   snapshotLineageDedupedMirrorEquals,
 } from "./snapshot-lineage.js";
 import { encodeSpansPayload, parseLegacyServedList } from "./served-session/mirror-codec.js";
@@ -160,7 +162,7 @@ function openDb(storePath: string, budget?: BusyBudget): OpenedDb {
 
 const MIGRATION_COLUMNS = {
   cut_intent: { direction: "TEXT" },
-  file_snapshots: { stat_key: "TEXT" },
+  file_snapshots: { stat_key: "TEXT", lineage_mode: "TEXT" },
   file_undo: {
     snapshot_hash: "TEXT",
     transaction_id: "TEXT",
@@ -433,6 +435,115 @@ const SNAPSHOT_COMMITTED_BYTES_TRIGGER_DROPS: readonly string[] = [
   "DROP TRIGGER IF EXISTS trg_snapshot_committed_bytes_update",
 ];
 
+/**
+ * The trigger-maintained byte counter for deduplicated lineage chunks (#456): the same
+ * pattern as the committed-snapshot counter above, pricing `SUM(length(data))` over
+ * `lineage_chunks`. Vacuum's dedup-aware total is this counter plus the committed-snapshot
+ * counter (manifests + legacy packed rows), so each shared chunk is accounted once.
+ */
+export const SNAPSHOT_CHUNK_BYTES_TABLE = "snapshot_chunk_bytes";
+
+const SNAPSHOT_CHUNK_BYTES_DDL =
+  "CREATE TABLE IF NOT EXISTS snapshot_chunk_bytes (" +
+  "id INTEGER PRIMARY KEY CHECK (id = 1), " +
+  "bytes INTEGER NOT NULL" +
+  ")";
+
+interface SnapshotChunkBytesTrigger {
+  readonly name: string;
+  readonly sql: string;
+}
+const SNAPSHOT_CHUNK_BYTES_TRIGGERS: readonly SnapshotChunkBytesTrigger[] = [
+  {
+    name: "trg_snapshot_chunk_bytes_insert",
+    sql:
+      "CREATE TRIGGER trg_snapshot_chunk_bytes_insert " +
+      "AFTER INSERT ON lineage_chunks BEGIN " +
+      "UPDATE snapshot_chunk_bytes SET bytes = bytes + length(NEW.data) " +
+      "WHERE id = 1; END",
+  },
+  {
+    name: "trg_snapshot_chunk_bytes_delete",
+    sql:
+      "CREATE TRIGGER trg_snapshot_chunk_bytes_delete " +
+      "AFTER DELETE ON lineage_chunks BEGIN " +
+      "UPDATE snapshot_chunk_bytes SET bytes = bytes - length(OLD.data) " +
+      "WHERE id = 1; END",
+  },
+];
+const SNAPSHOT_CHUNK_BYTES_TRIGGER_DROPS: readonly string[] = [
+  "DROP TRIGGER IF EXISTS trg_snapshot_chunk_bytes_insert",
+  "DROP TRIGGER IF EXISTS trg_snapshot_chunk_bytes_delete",
+];
+
+function snapshotChunkBytesCounterReady(db: DatabaseSync): boolean {
+  try {
+    const row = db.prepare("SELECT bytes FROM snapshot_chunk_bytes WHERE id = 1").get() as
+      | { bytes?: unknown }
+      | undefined;
+    if (
+      row === undefined ||
+      typeof row.bytes !== "number" ||
+      !Number.isSafeInteger(row.bytes) ||
+      row.bytes < 0
+    ) {
+      return false;
+    }
+    const names = SNAPSHOT_CHUNK_BYTES_TRIGGERS.map((trigger) => trigger.name);
+    const stored = db
+      .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name IN (?, ?)")
+      .all(...names) as { name?: unknown; sql?: unknown }[];
+    if (stored.length !== SNAPSHOT_CHUNK_BYTES_TRIGGERS.length) return false;
+    const byName = new Map<string, string>();
+    for (const entry of stored) {
+      if (typeof entry.name !== "string" || typeof entry.sql !== "string") return false;
+      byName.set(entry.name, entry.sql);
+    }
+    for (const trigger of SNAPSHOT_CHUNK_BYTES_TRIGGERS) {
+      const actual = byName.get(trigger.name);
+      if (
+        actual === undefined ||
+        normalizeTriggerSql(actual) !== normalizeTriggerSql(trigger.sql)
+      ) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function ensureSnapshotChunkBytesCounter(db: DatabaseSync): void {
+  if (snapshotChunkBytesCounterReady(db)) return;
+  // SAFETY: node:sqlite exposes `isTransaction` at runtime although DatabaseSync's public type omits it.
+  const inTransaction = (db as unknown as { isTransaction?: boolean }).isTransaction === true;
+  if (!inTransaction) db.exec("BEGIN IMMEDIATE");
+  try {
+    db.exec(SNAPSHOT_CHUNK_BYTES_DDL);
+    for (const drop of SNAPSHOT_CHUNK_BYTES_TRIGGER_DROPS) db.exec(drop);
+    for (const trigger of SNAPSHOT_CHUNK_BYTES_TRIGGERS) db.exec(trigger.sql);
+    db.prepare(
+      "INSERT OR REPLACE INTO snapshot_chunk_bytes (id, bytes) " +
+        "SELECT 1, COALESCE(SUM(length(data)), 0) FROM lineage_chunks",
+    ).run();
+    if (!inTransaction) db.exec("COMMIT");
+  } catch (error) {
+    if (!inTransaction) {
+      try {
+        db.exec("ROLLBACK");
+      } catch (rollbackError: unknown) {
+        reportDiagnostic(
+          "hash-store",
+          "[hash-store] failed to rollback chunk byte counter init:",
+          rollbackError,
+        );
+      }
+    }
+    throw error;
+  }
+}
+
 function normalizeTriggerSql(sql: string): string {
   return sql.replace(/\s+/g, " ").trim();
 }
@@ -550,6 +661,14 @@ export function ensureSnapshotTables(db: DatabaseSync): void {
   renameGenerationColumn(db, "file_snapshots");
   // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md
   addColumnIfMissing(db, "file_snapshots", "stat_key");
+  // Ref: https://github.com/Rianico/pi-better-edit/issues/456
+  addColumnIfMissing(db, "file_snapshots", "lineage_mode");
+  db.exec(
+    "CREATE TABLE IF NOT EXISTS lineage_chunks (" +
+      "chunk_hash BLOB PRIMARY KEY, " +
+      "data BLOB NOT NULL" +
+      ")",
+  );
   db.exec("CREATE INDEX IF NOT EXISTS idx_snapshots_path_stat ON file_snapshots (path, stat_key)");
   if (!sweepSettledByOpen(db) && !storeStampMatches(db)) {
     const hasTable = (table: DdlTable): boolean => {
@@ -588,11 +707,13 @@ export function ensureSnapshotTables(db: DatabaseSync): void {
     if (inSweepTransaction) {
       sweepGenerations();
       ensureSnapshotCommittedBytesCounter(db);
+      ensureSnapshotChunkBytesCounter(db);
     } else {
       db.exec("BEGIN IMMEDIATE");
       try {
         sweepGenerations();
         ensureSnapshotCommittedBytesCounter(db);
+        ensureSnapshotChunkBytesCounter(db);
         db.exec("COMMIT");
       } catch (error) {
         try {
@@ -609,6 +730,7 @@ export function ensureSnapshotTables(db: DatabaseSync): void {
     }
   } else {
     ensureSnapshotCommittedBytesCounter(db);
+    ensureSnapshotChunkBytesCounter(db);
   }
 }
 
@@ -764,7 +886,7 @@ function migrateLegacyServedMirrors(db: DatabaseSync): void {
   );
   const snapshotsForPath = tableColumns(db, "file_snapshots").has("lineage")
     ? db.prepare(
-        "SELECT snapshot_id, snapshot_hash, lineage, line_count FROM file_snapshots " +
+        "SELECT snapshot_id, snapshot_hash, lineage, lineage_mode, line_count FROM file_snapshots " +
           "WHERE path = ? AND committed = 1 AND anchor_generation = ? ORDER BY created_at DESC",
       )
     : undefined;
@@ -782,12 +904,22 @@ function migrateLegacyServedMirrors(db: DatabaseSync): void {
           snapshot_id: number;
           snapshot_hash: string;
           lineage: Uint8Array | null;
+          lineage_mode: string | null;
           line_count: number;
         }[];
         for (const candidate of candidates) {
+          const candidateBytes =
+            candidate.line_count === parsed.length
+              ? resolveSnapshotLineageBytes(
+                  db,
+                  candidate.lineage_mode,
+                  candidate.lineage,
+                  candidate.line_count,
+                )
+              : null;
           if (
-            candidate.line_count === parsed.length &&
-            snapshotLineageDedupedMirrorEquals(candidate.lineage, parsed)
+            candidateBytes !== null &&
+            snapshotLineageDedupedMirrorEquals(candidateBytes, parsed)
           ) {
             denseUpdate.run(
               candidate.snapshot_id,
@@ -893,6 +1025,7 @@ function buildStore(db: DatabaseSync): boolean {
 
   if (!stampDue) return false;
   migrateLegacyServedMirrors(db);
+  migrateLineageToChunked(db);
   db.prepare(
     "INSERT INTO meta (key, value) VALUES ('version', ?) " +
       "ON CONFLICT(key) DO UPDATE SET value = excluded.value",

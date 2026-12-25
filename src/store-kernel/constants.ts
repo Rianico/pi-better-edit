@@ -16,7 +16,8 @@ export const HASH_STORE_BUSY_TIMEOUT = 250;
 // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md
 // Ref: docs/adr/0021-undo-is-session-scoped-and-content-versioned.md
 // Ref: https://github.com/Rianico/pi-better-edit/issues/455
-export const HASH_STORE_VERSION = 17;
+// Ref: https://github.com/Rianico/pi-better-edit/issues/456
+export const HASH_STORE_VERSION = 18;
 
 const BUSY_MAX_ATTEMPTS = 8;
 const BUSY_BACKOFF_BASE_MS = 50;

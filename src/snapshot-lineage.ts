@@ -974,6 +974,420 @@ export function decodeSnapshotLineageIds(
   return ids;
 }
 
+/**
+ * Content-addressed chunked lineage (#456): packed records cut into fixed 1024-line
+ * (16 KiB) chunks in `lineage_chunks`, keyed by xxh64 of the chunk bytes (8-byte LE);
+ * a `chunked` snapshot row holds only the manifest (~8 B/chunk) in `lineage`, with
+ * `lineage_mode` (the #455 `mirror_mode` idiom) saying which. Chunk hash: pure-JS
+ * XXH64, 64-bit over exact chunk bytes — identical chunks dedupe, a 1-line edit on
+ * 100k lines writes one dirty chunk + manifest; collision-safe at store scale, and
+ * the write path byte-compares on a hash hit while reads recompute the hash, so
+ * corruption fails closed to the content-hash heal instead of serving garbage.
+ */
+export const SNAPSHOT_LINEAGE_CHUNK_LINES = 1024;
+export const SNAPSHOT_LINEAGE_CHUNK_BYTES =
+  SNAPSHOT_LINEAGE_CHUNK_LINES * SNAPSHOT_LINEAGE_BYTES_PER_LINE;
+const SNAPSHOT_LINEAGE_CHUNK_HASH_BYTES = 8;
+export const SNAPSHOT_LINEAGE_CHUNKED_MODE = "chunked";
+
+const XXH64_MASK = (1n << 64n) - 1n;
+const XXH64_P1 = 11400714785074694791n;
+const XXH64_P2 = 14029467366897019727n;
+const XXH64_P3 = 1609587929392839161n;
+const XXH64_P4 = 9650029242287828579n;
+const XXH64_P5 = 2870177450012600261n;
+
+function rotl64(value: bigint, shift: number): bigint {
+  const s = BigInt(shift);
+  return ((value << s) | (value >> (64n - s))) & XXH64_MASK;
+}
+
+/** Pure-JS XXH64 over raw bytes (seed 0) — bit-exact with xxhash-wasm `h64` (pinned in tests). */
+export function xxh64Bytes(input: Uint8Array): bigint {
+  const len = input.byteLength;
+  const view = new DataView(input.buffer, input.byteOffset, len);
+  const lane = (offset: number): bigint => view.getBigUint64(offset, true);
+  let hash: bigint;
+  let offset = 0;
+  if (len >= 32) {
+    let v1 = (XXH64_P1 + XXH64_P2) & XXH64_MASK;
+    let v2 = XXH64_P2;
+    let v3 = 0n;
+    let v4 = -XXH64_P1 & XXH64_MASK;
+    const limit = len - 32;
+    do {
+      v1 = (rotl64((v1 + lane(offset) * XXH64_P2) & XXH64_MASK, 31) * XXH64_P1) & XXH64_MASK;
+      offset += 8;
+      v2 = (rotl64((v2 + lane(offset) * XXH64_P2) & XXH64_MASK, 31) * XXH64_P1) & XXH64_MASK;
+      offset += 8;
+      v3 = (rotl64((v3 + lane(offset) * XXH64_P2) & XXH64_MASK, 31) * XXH64_P1) & XXH64_MASK;
+      offset += 8;
+      v4 = (rotl64((v4 + lane(offset) * XXH64_P2) & XXH64_MASK, 31) * XXH64_P1) & XXH64_MASK;
+      offset += 8;
+    } while (offset <= limit);
+    hash = (rotl64(v1, 1) + rotl64(v2, 7) + rotl64(v3, 12) + rotl64(v4, 18)) & XXH64_MASK;
+    for (const v of [v1, v2, v3, v4]) {
+      const merged = (rotl64((v * XXH64_P2) & XXH64_MASK, 31) * XXH64_P1) & XXH64_MASK;
+      hash ^= merged;
+      hash = (hash * XXH64_P1 + XXH64_P4) & XXH64_MASK;
+    }
+  } else {
+    hash = XXH64_P5;
+  }
+  hash = (hash + BigInt(len)) & XXH64_MASK;
+  while (offset + 8 <= len) {
+    const k = (rotl64((lane(offset) * XXH64_P2) & XXH64_MASK, 31) * XXH64_P1) & XXH64_MASK;
+    hash ^= k;
+    hash = (rotl64(hash, 27) * XXH64_P1 + XXH64_P4) & XXH64_MASK;
+    offset += 8;
+  }
+  if (offset + 4 <= len) {
+    hash ^= (BigInt(view.getUint32(offset, true)) * XXH64_P1) & XXH64_MASK;
+    hash = (rotl64(hash, 23) * XXH64_P2 + XXH64_P3) & XXH64_MASK;
+    offset += 4;
+  }
+  while (offset < len) {
+    hash ^= (BigInt(input[offset]!) * XXH64_P5) & XXH64_MASK;
+    hash = (rotl64(hash, 11) * XXH64_P1) & XXH64_MASK;
+    offset += 1;
+  }
+  hash ^= hash >> 33n;
+  hash = (hash * XXH64_P2) & XXH64_MASK;
+  hash ^= hash >> 29n;
+  hash = (hash * XXH64_P3) & XXH64_MASK;
+  hash ^= hash >> 32n;
+  return hash & XXH64_MASK;
+}
+
+/** The 8-byte little-endian xxh64 chunk key for one chunk's exact bytes. */
+function lineageChunkHash(data: Uint8Array): Uint8Array {
+  const hash = new Uint8Array(SNAPSHOT_LINEAGE_CHUNK_HASH_BYTES);
+  new DataView(hash.buffer).setBigUint64(0, xxh64Bytes(data), true);
+  return hash;
+}
+
+function chunkHashHex(hash: Uint8Array): string {
+  let hex = "";
+  for (const byte of hash) hex += byte.toString(16).padStart(2, "0");
+  return hex;
+}
+
+function lineageBytesEqual(left: Uint8Array, right: Uint8Array): boolean {
+  if (left.byteLength !== right.byteLength) return false;
+  for (let index = 0; index < left.byteLength; index++) {
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
+}
+
+/** Chunk count covering `lineCount` lines: zero lines cover zero chunks (empty manifest). */
+function snapshotLineageChunkCount(lineCount: number): number {
+  return lineCount <= 0 ? 0 : Math.ceil(lineCount / SNAPSHOT_LINEAGE_CHUNK_LINES);
+}
+
+function chunkLinesAt(lineCount: number, chunkIndex: number): number {
+  return Math.min(
+    SNAPSHOT_LINEAGE_CHUNK_LINES,
+    lineCount - chunkIndex * SNAPSHOT_LINEAGE_CHUNK_LINES,
+  );
+}
+
+/**
+ * The manifest's chunk hashes in order, or `null` unless the manifest covers `lineCount`
+ * exactly (`ceil(lineCount/1024)` 8-byte hashes — a truncated or padded manifest fails
+ * closed here before any chunk is fetched).
+ */
+export function parseChunkManifest(
+  manifest: Uint8Array | ArrayBuffer | null | undefined,
+  lineCount: number,
+): Uint8Array[] | null {
+  if (manifest === null || manifest === undefined) return null;
+  if (!Number.isSafeInteger(lineCount) || lineCount < 0) return null;
+  const bytes = asBytes(manifest);
+  if (
+    bytes.byteLength !==
+    snapshotLineageChunkCount(lineCount) * SNAPSHOT_LINEAGE_CHUNK_HASH_BYTES
+  ) {
+    return null;
+  }
+  const hashes: Uint8Array[] = [];
+  for (let offset = 0; offset < bytes.byteLength; offset += SNAPSHOT_LINEAGE_CHUNK_HASH_BYTES) {
+    hashes.push(bytes.slice(offset, offset + SNAPSHOT_LINEAGE_CHUNK_HASH_BYTES));
+  }
+  return hashes;
+}
+
+/** Hex keys of every chunk a manifest references, or `null` when the manifest is invalid. */
+export function chunkHashKeysOfManifest(
+  manifest: Uint8Array | ArrayBuffer | null | undefined,
+  lineCount: number,
+): Set<string> | null {
+  const hashes = parseChunkManifest(manifest, lineCount);
+  if (hashes === null) return null;
+  return new Set(hashes.map(chunkHashHex));
+}
+
+interface LineageChunkStmts {
+  getChunk: (hash: Uint8Array) => { data: Uint8Array } | undefined;
+  insertChunk: (hash: Uint8Array, data: Uint8Array) => void;
+}
+
+const lineageChunkStmtsCache = new WeakMap<DatabaseSync, LineageChunkStmts>();
+
+function lineageChunkStmts(db: DatabaseSync): LineageChunkStmts {
+  let cached = lineageChunkStmtsCache.get(db);
+  if (cached === undefined) {
+    const getStmt = db.prepare(`SELECT data FROM lineage_chunks WHERE chunk_hash = ?`);
+    const insertStmt = db.prepare(
+      `INSERT OR IGNORE INTO lineage_chunks (chunk_hash, data) VALUES (?, ?)`,
+    );
+    cached = {
+      // SAFETY: the SELECT names exactly `data`; node:sqlite rows are untyped.
+      getChunk: (hash) => getStmt.get(hash) as { data: Uint8Array } | undefined,
+      insertChunk: (hash, data) => {
+        insertStmt.run(hash, data);
+      },
+    };
+    lineageChunkStmtsCache.set(db, cached);
+  }
+  return cached;
+}
+
+/**
+ * One fetched chunk, fail closed: exact byte length for its line span, xxh64 recomputation
+ * equal to the manifest hash, and every record's anchor spelling valid — else `null`, so a
+ * corrupt/missing/wrong-hash chunk reads as invalid lineage and the caller heals by
+ * content-hash re-materialization, never serving garbage.
+ */
+function validatedLineageChunk(
+  data: Uint8Array,
+  expectedHash: Uint8Array,
+  linesInChunk: number,
+): Uint8Array | null {
+  if (data.byteLength !== linesInChunk * SNAPSHOT_LINEAGE_BYTES_PER_LINE) return null;
+  if (!lineageBytesEqual(lineageChunkHash(data), expectedHash)) return null;
+  return validateSnapshotLineageBlob(data, linesInChunk) === null ? null : data;
+}
+
+/**
+ * Assemble a chunked snapshot's full packed lineage bytes from its manifest, fetching each
+ * chunk by hash and validating it (length + hash + anchors). `null` on any missing,
+ * truncated, mis-hashed, or malformed chunk. Concatenation streams chunk buffers into one
+ * preallocated output — no per-line objects beyond the caller's own decode.
+ */
+export function assembleChunkedLineageBytes(
+  db: DatabaseSync,
+  manifest: Uint8Array | ArrayBuffer | null | undefined,
+  lineCount: number,
+): Uint8Array | null {
+  const hashes = parseChunkManifest(manifest, lineCount);
+  if (hashes === null) return null;
+  const { getChunk } = lineageChunkStmts(db);
+  const out = new Uint8Array(lineCount * SNAPSHOT_LINEAGE_BYTES_PER_LINE);
+  for (let index = 0; index < hashes.length; index++) {
+    const row = getChunk(hashes[index]!);
+    if (row === undefined) return null;
+    const chunk = validatedLineageChunk(
+      asBytes(row.data),
+      hashes[index]!,
+      chunkLinesAt(lineCount, index),
+    );
+    if (chunk === null) return null;
+    out.set(chunk, index * SNAPSHOT_LINEAGE_CHUNK_BYTES);
+  }
+  return out;
+}
+
+/**
+ * The packed bytes of only the half-open line range `[startIndex, endIndexExclusive)` of a
+ * chunked snapshot: fetches and validates only the overlapping 1024-line chunks (one or
+ * two rows for a line window), never the whole lineage. Range bounds clamp to the
+ * snapshot; `null` when the manifest or any overlapping chunk is invalid.
+ */
+export function assembleChunkedLineageRangeBytes(
+  db: DatabaseSync,
+  manifest: Uint8Array | ArrayBuffer | null | undefined,
+  lineCount: number,
+  startIndex: number,
+  endIndexExclusive: number,
+): Uint8Array | null {
+  const hashes = parseChunkManifest(manifest, lineCount);
+  if (hashes === null) return null;
+  if (!Number.isInteger(startIndex) || !Number.isInteger(endIndexExclusive)) return null;
+  const start = Math.max(0, startIndex);
+  const end = Math.min(lineCount, endIndexExclusive);
+  if (start > end) return null;
+  if (start === end) return new Uint8Array(0);
+  const firstChunk = Math.floor(start / SNAPSHOT_LINEAGE_CHUNK_LINES);
+  const lastChunk = Math.floor((end - 1) / SNAPSHOT_LINEAGE_CHUNK_LINES);
+  const { getChunk } = lineageChunkStmts(db);
+  const out = new Uint8Array((end - start) * SNAPSHOT_LINEAGE_BYTES_PER_LINE);
+  for (let index = firstChunk; index <= lastChunk; index++) {
+    const row = getChunk(hashes[index]!);
+    if (row === undefined) return null;
+    const chunk = validatedLineageChunk(
+      asBytes(row.data),
+      hashes[index]!,
+      chunkLinesAt(lineCount, index),
+    );
+    if (chunk === null) return null;
+    const chunkStartLine = index * SNAPSHOT_LINEAGE_CHUNK_LINES;
+    const copyStart = Math.max(start, chunkStartLine);
+    const copyEnd = Math.min(end, chunkStartLine + chunkLinesAt(lineCount, index));
+    out.set(
+      chunk.subarray(
+        (copyStart - chunkStartLine) * SNAPSHOT_LINEAGE_BYTES_PER_LINE,
+        (copyEnd - chunkStartLine) * SNAPSHOT_LINEAGE_BYTES_PER_LINE,
+      ),
+      (copyStart - start) * SNAPSHOT_LINEAGE_BYTES_PER_LINE,
+    );
+  }
+  return out;
+}
+
+/**
+ * The validated packed lineage bytes of one snapshot row, mode-sniffed (#456): `chunked`
+ * rows assemble from `lineage_chunks`; every other row is a legacy packed BLOB validated
+ * as before. `null` fails closed — callers heal by content hash, never serve the bytes.
+ */
+export function resolveSnapshotLineageBytes(
+  db: DatabaseSync,
+  lineageMode: string | null | undefined,
+  blob: Uint8Array | ArrayBuffer | null | undefined,
+  lineCount: number,
+): Uint8Array | null {
+  if (lineageMode === SNAPSHOT_LINEAGE_CHUNKED_MODE) {
+    return assembleChunkedLineageBytes(db, blob, lineCount);
+  }
+  return validateSnapshotLineageBlob(blob, lineCount);
+}
+
+/**
+ * The validated packed bytes of one row's half-open line range: chunked rows fetch only
+ * the overlapping chunks; legacy packed rows slice their (already selected) BLOB.
+ */
+export function resolveSnapshotLineageRangeBytes(
+  db: DatabaseSync,
+  lineageMode: string | null | undefined,
+  blob: Uint8Array | ArrayBuffer | null | undefined,
+  lineCount: number,
+  startIndex: number,
+  endIndexExclusive: number,
+): Uint8Array | null {
+  if (lineageMode === SNAPSHOT_LINEAGE_CHUNKED_MODE) {
+    return assembleChunkedLineageRangeBytes(db, blob, lineCount, startIndex, endIndexExclusive);
+  }
+  const validated = validateSnapshotLineageBlob(blob, lineCount);
+  if (validated === null) return null;
+  if (!Number.isInteger(startIndex) || !Number.isInteger(endIndexExclusive)) return null;
+  const start = Math.max(0, startIndex);
+  const end = Math.min(lineCount, endIndexExclusive);
+  if (start > end) return null;
+  return validated.slice(
+    start * SNAPSHOT_LINEAGE_BYTES_PER_LINE,
+    end * SNAPSHOT_LINEAGE_BYTES_PER_LINE,
+  );
+}
+
+/** Cut packed lineage bytes into 1024-line chunks with their content hashes and manifest. */
+export function chunkPackedLineageBytes(packed: Uint8Array): {
+  manifest: Uint8Array;
+  chunks: readonly { hash: Uint8Array; data: Uint8Array }[];
+} {
+  if (packed.byteLength % SNAPSHOT_LINEAGE_BYTES_PER_LINE !== 0) {
+    throw new Error(
+      `packed lineage length ${packed.byteLength} is not a multiple of ${SNAPSHOT_LINEAGE_BYTES_PER_LINE}`,
+    );
+  }
+  const chunks: { hash: Uint8Array; data: Uint8Array }[] = [];
+  const manifest = new Uint8Array(
+    snapshotLineageChunkCount(packed.byteLength / SNAPSHOT_LINEAGE_BYTES_PER_LINE) *
+      SNAPSHOT_LINEAGE_CHUNK_HASH_BYTES,
+  );
+  for (
+    let offset = 0, index = 0;
+    offset < packed.byteLength;
+    offset += SNAPSHOT_LINEAGE_CHUNK_BYTES, index++
+  ) {
+    const data = packed.slice(offset, offset + SNAPSHOT_LINEAGE_CHUNK_BYTES);
+    const hash = lineageChunkHash(data);
+    chunks.push({ hash, data });
+    manifest.set(hash, index * SNAPSHOT_LINEAGE_CHUNK_HASH_BYTES);
+  }
+  return { manifest, chunks };
+}
+
+/**
+ * Persist one packed lineage as content-addressed chunks and return its manifest. Chunks
+ * the predecessor snapshot already referenced (by manifest hash — byte-identical by
+ * construction) are not rewritten; every other chunk is insert-or-ignored by hash, then
+ * byte-compared against the stored row so a 64-bit collision fails the transaction closed
+ * instead of silently deduping two different chunks. Runs on the caller's transaction.
+ */
+export function persistLineageChunks(
+  db: DatabaseSync,
+  packed: Uint8Array,
+  predecessorHashKeys?: ReadonlySet<string>,
+): Uint8Array {
+  const { manifest, chunks } = chunkPackedLineageBytes(packed);
+  const { getChunk, insertChunk } = lineageChunkStmts(db);
+  for (const chunk of chunks) {
+    if (predecessorHashKeys !== undefined && predecessorHashKeys.has(chunkHashHex(chunk.hash))) {
+      continue;
+    }
+    const stored = getChunk(chunk.hash);
+    if (stored !== undefined) {
+      if (!lineageBytesEqual(asBytes(stored.data), chunk.data)) {
+        throw new Error("lineage chunk hash collision: stored bytes differ for one chunk hash");
+      }
+      continue;
+    }
+    insertChunk(chunk.hash, chunk.data);
+  }
+  return manifest;
+}
+
+/**
+ * The `lineage_chunks` rows no surviving snapshot manifest references. The caller
+ * owns the transaction (vacuum's eviction pass); a chunk any committed OR uncommitted
+ * chunked row still names survives, so lease/undo pins keep their chunks alive.
+ */
+export function findUnreferencedLineageChunkHashes(db: DatabaseSync): Uint8Array[] {
+  const referenced = new Set<string>();
+  const manifests = db
+    .prepare("SELECT lineage FROM file_snapshots WHERE lineage_mode = ? AND lineage IS NOT NULL")
+    .all(SNAPSHOT_LINEAGE_CHUNKED_MODE) as { lineage?: unknown }[];
+  for (const row of manifests) {
+    const manifest = asBytes(row.lineage as Uint8Array | null);
+    if (manifest.byteLength % SNAPSHOT_LINEAGE_CHUNK_HASH_BYTES !== 0) continue;
+    for (
+      let offset = 0;
+      offset < manifest.byteLength;
+      offset += SNAPSHOT_LINEAGE_CHUNK_HASH_BYTES
+    ) {
+      referenced.add(
+        chunkHashHex(manifest.subarray(offset, offset + SNAPSHOT_LINEAGE_CHUNK_HASH_BYTES)),
+      );
+    }
+  }
+  const stored = db.prepare(`SELECT chunk_hash FROM lineage_chunks`).all() as {
+    chunk_hash?: unknown;
+  }[];
+  const orphans: Uint8Array[] = [];
+  for (const row of stored) {
+    const hash = asBytes(row.chunk_hash as Uint8Array | null);
+    if (!referenced.has(chunkHashHex(hash))) orphans.push(hash.slice());
+  }
+  return orphans;
+}
+
+export function deleteUnreferencedLineageChunks(db: DatabaseSync): number {
+  const deleteChunk = db.prepare(`DELETE FROM lineage_chunks WHERE chunk_hash = ?`);
+  const orphans = findUnreferencedLineageChunkHashes(db);
+  for (const hash of orphans) deleteChunk.run(hash);
+  return orphans.length;
+}
+
 function parseLegacyDigest(value: unknown): number | null {
   if (typeof value !== "string" || !/^\d+$/.test(value)) return null;
   const parsed = Number(value);
@@ -1264,6 +1678,73 @@ export function migrateLineageToPackedColumns(db: DatabaseSync): void {
         reportDiagnostic(
           "snapshot-lineage",
           "[snapshot-lineage] failed to rollback lineage migration:",
+          rollbackError,
+        );
+      }
+    }
+    throw error;
+  }
+}
+
+/**
+ * Transactional, idempotent migration from legacy packed lineage rows to chunked
+ * manifests (#456), run on the stamp-due slow path only (a reopened v18 store does
+ * zero writes). Each packed row is validated, cut into 1024-line chunks, deduped into
+ * `lineage_chunks`, and swapped for its manifest under an optimistic
+ * `lineage_mode IS NULL` guard — all in one transaction, so a failure leaves every
+ * packed row readable exactly as before. Rows whose packed bytes do not validate are
+ * left packed (their reads already fail closed and heal by content hash).
+ */
+export function migrateLineageToChunked(db: DatabaseSync): void {
+  if (!tableExists(db, "file_snapshots")) return;
+  if (!columnExists(db, "file_snapshots", "lineage")) return;
+  // Ref: https://github.com/Rianico/pi-better-edit/issues/456
+  if (columnExists(db, "file_snapshots", "lineage_mode") && tableExists(db, "lineage_chunks")) {
+    const pending = db
+      .prepare(
+        "SELECT 1 FROM file_snapshots WHERE lineage IS NOT NULL AND lineage_mode IS NULL LIMIT 1",
+      )
+      .get();
+    if (pending === undefined) return;
+  }
+  const ownedTransaction = !isTransaction(db);
+  if (ownedTransaction) db.exec("BEGIN IMMEDIATE");
+  try {
+    db.exec(
+      "CREATE TABLE IF NOT EXISTS lineage_chunks (" +
+        "chunk_hash BLOB PRIMARY KEY, " +
+        "data BLOB NOT NULL" +
+        ")",
+    );
+    if (!columnExists(db, "file_snapshots", "lineage_mode")) {
+      // pi-lens-ignore: sql-injection -- fixed identifier; no external input
+      db.exec("ALTER TABLE file_snapshots ADD COLUMN lineage_mode TEXT");
+    }
+    const rows = db
+      .prepare(
+        "SELECT snapshot_id, lineage, line_count FROM file_snapshots " +
+          "WHERE lineage IS NOT NULL AND lineage_mode IS NULL",
+      )
+      .all() as { snapshot_id: number; lineage: Uint8Array | null; line_count: number }[];
+    const update = db.prepare(
+      "UPDATE file_snapshots SET lineage = ?, lineage_mode = ? " +
+        "WHERE snapshot_id = ? AND lineage_mode IS NULL",
+    );
+    for (const row of rows) {
+      const packed = validateSnapshotLineageBlob(row.lineage, row.line_count);
+      if (packed === null) continue;
+      const manifest = persistLineageChunks(db, packed);
+      update.run(manifest, SNAPSHOT_LINEAGE_CHUNKED_MODE, row.snapshot_id);
+    }
+    if (ownedTransaction) db.exec("COMMIT");
+  } catch (error) {
+    if (ownedTransaction) {
+      try {
+        db.exec("ROLLBACK");
+      } catch (rollbackError: unknown) {
+        reportDiagnostic(
+          "snapshot-lineage",
+          "[snapshot-lineage] failed to rollback chunked lineage migration:",
           rollbackError,
         );
       }

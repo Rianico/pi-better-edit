@@ -69,6 +69,7 @@ import { snapshotIOFor } from "../../src/snapshot-store";
 import { TurnFileState } from "../../src/mutation-engine/turn-state.js";
 import { readNormFile } from "../../src/file-content/loader.js";
 import { getWritableTempRoot } from "../support/fixtures.js";
+import { snapshotLineageBlob } from "../support/lineage-fixture";
 
 const checksumCalls = (hasher as unknown as { __checksumCalls: string[] }).__checksumCalls;
 const xxh32Calls = (hasher as unknown as { __xxh32Calls: string[] }).__xxh32Calls;
@@ -584,15 +585,19 @@ describe("clean-hit upsert skip provenance (#453 round-1 M3)", () => {
 
   function blobOf(store: Awaited<ReturnType<typeof loadHashStore>>): Uint8Array {
     const row = store.db
-      .prepare("SELECT lineage FROM file_snapshots WHERE path = ? AND snapshot_hash = ?")
-      .get(path, descriptor.snapshotHash) as { lineage: Uint8Array };
-    return Uint8Array.from(row.lineage);
+      .prepare("SELECT snapshot_id FROM file_snapshots WHERE path = ? AND snapshot_hash = ?")
+      .get(path, descriptor.snapshotHash) as { snapshot_id: number };
+    const blob = snapshotLineageBlob(store.db, row.snapshot_id);
+    if (blob === null) throw new Error("missing seeded lineage");
+    return Uint8Array.from(blob);
   }
 
   function corruptBlob(store: Awaited<ReturnType<typeof loadHashStore>>): Uint8Array {
     const corrupted = blobOf(store);
     corrupted[12] = 0x01;
-    store.db.prepare("UPDATE file_snapshots SET lineage = ? WHERE path = ?").run(corrupted, path);
+    store.db
+      .prepare("UPDATE file_snapshots SET lineage = ?, lineage_mode = NULL WHERE path = ?")
+      .run(corrupted, path);
     return corrupted;
   }
 
@@ -896,7 +901,7 @@ describe("clean-hit upsert skip provenance (#453 round-1 M3)", () => {
         Uint32Array.from(["alpha", "bravo"], (line) => rawDigestU32(line)),
       );
       store.db
-        .prepare("UPDATE file_snapshots SET lineage = ? WHERE path = ?")
+        .prepare("UPDATE file_snapshots SET lineage = ?, lineage_mode = NULL WHERE path = ?")
         .run(mismatched, adoptPath);
       upsertSnapshot(store, {
         path: adoptPath,
@@ -961,7 +966,7 @@ describe("clean-hit upsert skip provenance (#453 round-1 M3)", () => {
         Uint32Array.from(["alpha", "bravo"], (line) => rawDigestU32(line)),
       );
       store.db
-        .prepare("UPDATE file_snapshots SET lineage = ? WHERE path = ?")
+        .prepare("UPDATE file_snapshots SET lineage = ?, lineage_mode = NULL WHERE path = ?")
         .run(rewritten, fastPath);
       expect(positionsByIdentity(store, fastPath, fastContent, fastHash, view).get(11)).toBe(1);
       expect(

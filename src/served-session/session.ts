@@ -35,8 +35,10 @@ import {
   type ValidatedSnapshotLineage,
   snapshotLineageDedupedMirrorEquals,
   snapshotLineageDisplacedAnchors,
-  validateSnapshotLineageBlob,
   visitValidatedSnapshotLineage,
+  resolveSnapshotLineageBytes,
+  resolveSnapshotLineageRangeBytes,
+  decodeSnapshotLineageLines,
 } from "../snapshot-lineage.js";
 import {
   decodeMirrorPayload,
@@ -326,7 +328,7 @@ function buildStmts(db: DatabaseSync): ServedStmts {
     "UPDATE served_session_meta SET updated_at = ? WHERE session_id = ? AND file_path = ? AND (hashes IS NOT NULL OR mirror_mode IS NOT NULL) AND updated_at < ?",
   );
   const lineageBySnapshotStmt = db.prepare(
-    "SELECT snapshot_id, snapshot_hash, lineage, line_count FROM file_snapshots WHERE snapshot_id = ?",
+    "SELECT snapshot_id, snapshot_hash, lineage, lineage_mode, line_count FROM file_snapshots WHERE snapshot_id = ?",
   );
   const lineageRowOf = (snapshotId: number) =>
     lineageBySnapshotStmt.get(snapshotId) as
@@ -334,14 +336,21 @@ function buildStmts(db: DatabaseSync): ServedStmts {
           snapshot_id: number;
           snapshot_hash: string;
           lineage: Uint8Array | null;
+          lineage_mode: string | null;
           line_count: number;
         }
       | undefined;
+  const resolvedLineageOf = (snapshotId: number): Uint8Array | null => {
+    const row = lineageRowOf(snapshotId);
+    return row === undefined
+      ? null
+      : resolveSnapshotLineageBytes(db, row.lineage_mode, row.lineage, row.line_count);
+  };
   const validatedLineageOf = (snapshotId: number): ValidatedSnapshotLineage | null => {
     const row = lineageRowOf(snapshotId);
     return row === undefined
       ? null
-      : prepareSnapshotLineage(row.lineage, row.line_count, {
+      : prepareSnapshotLineage(resolvedLineageOf(snapshotId), row.line_count, {
           snapshotId: row.snapshot_id,
           snapshotHash: row.snapshot_hash,
         });
@@ -360,12 +369,31 @@ function buildStmts(db: DatabaseSync): ServedStmts {
     lineNumbers: readonly number[],
   ): LeaseLineageRow[] => {
     if (lineNumbers.length === 0) return [];
-    const lineage = validatedLineageOf(snapshotId);
-    if (lineage === null) return [];
-    return decodeSnapshotLineageLinesIn(lineage, lineNumbers).map((row) => ({
-      anchor: row.anchor,
-      line_id: row.lineId,
-      canon_hash: String(row.canonHash),
+    const row = lineageRowOf(snapshotId);
+    if (row === undefined) return [];
+    const valid = [...new Set(lineNumbers)].filter(
+      (lineNumber) =>
+        Number.isInteger(lineNumber) && lineNumber >= 1 && lineNumber <= row.line_count,
+    );
+    if (valid.length === 0) return [];
+    const startIndex = Math.min(...valid) - 1;
+    const endIndexExclusive = Math.max(...valid);
+    const rangeBytes = resolveSnapshotLineageRangeBytes(
+      db,
+      row.lineage_mode,
+      row.lineage,
+      row.line_count,
+      startIndex,
+      endIndexExclusive,
+    );
+    if (rangeBytes === null) return [];
+    return decodeSnapshotLineageLines(
+      rangeBytes,
+      valid.map((lineNumber) => lineNumber - startIndex),
+    ).map((line) => ({
+      anchor: line.anchor,
+      line_id: line.lineId,
+      canon_hash: String(line.canonHash),
     }));
   };
   const leaseListCanonStmt = db.prepare(
@@ -560,23 +588,18 @@ function buildStmts(db: DatabaseSync): ServedStmts {
     lineageForLines,
     lineageAnchorsOf,
     snapshotAnchorsMatch: (snapshotId, anchors) => {
-      const row = lineageRowOf(snapshotId);
-      return row !== undefined && snapshotLineageAnchorsMatch(row.lineage, anchors);
+      const bytes = resolvedLineageOf(snapshotId);
+      return bytes !== null && snapshotLineageAnchorsMatch(bytes, anchors);
     },
     snapshotDedupedMirrorMatch: (snapshotId, values) => {
-      const row = lineageRowOf(snapshotId);
-      return row !== undefined && snapshotLineageDedupedMirrorEquals(row.lineage, values);
+      const bytes = resolvedLineageOf(snapshotId);
+      return bytes !== null && snapshotLineageDedupedMirrorEquals(bytes, values);
     },
     snapshotDisplacedAnchors: (snapshotId, keep) => {
-      const row = lineageRowOf(snapshotId);
-      if (row === undefined) return null;
-      const bytes = validateSnapshotLineageBlob(row.lineage, row.line_count);
+      const bytes = resolvedLineageOf(snapshotId);
       return bytes === null ? null : snapshotLineageDisplacedAnchors(bytes, keep);
     },
-    snapshotLineageValid: (snapshotId) => {
-      const row = lineageRowOf(snapshotId);
-      return row !== undefined && validateSnapshotLineageBlob(row.lineage, row.line_count) !== null;
-    },
+    snapshotLineageValid: (snapshotId) => resolvedLineageOf(snapshotId) !== null,
     snapshotAnchorStrings: (snapshotId) => {
       const lineage = validatedLineageOf(snapshotId);
       if (lineage === null) return undefined;

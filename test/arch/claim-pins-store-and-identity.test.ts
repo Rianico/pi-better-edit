@@ -34,7 +34,6 @@ import {
   vacuumSnapshots,
 } from "../../src/snapshot-store";
 import { grantLeasesInTransaction, retireAbsentLeases } from "../../src/served-session/session";
-import { SNAPSHOT_LINEAGE_BYTES_PER_LINE } from "../../src/snapshot-lineage";
 import { lineSpanForOffsets } from "../../src/read-expansion/line-arithmetic";
 import { findMarkdownSection } from "../../src/read-expansion/markdown-section";
 import { splitLines } from "../../src/utils";
@@ -153,9 +152,9 @@ describe("M2 claim pins — snapshot store", () => {
     expect(
       countRows(
         store,
-        "SELECT COUNT(*) AS n FROM file_snapshots WHERE path = ? AND length(lineage) = ?",
+        "SELECT COUNT(*) AS n FROM file_snapshots WHERE path = ? AND lineage_mode = 'chunked' AND length(lineage) = ?",
         missing,
-        3 * SNAPSHOT_LINEAGE_BYTES_PER_LINE,
+        8,
       ),
     ).toBe(1);
     expect(
