@@ -35,16 +35,53 @@ interface Fence {
   readonly length: number;
 }
 
-const ATX = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$/;
 const SETEXT_UNDERLINE = /^ {0,3}(?:=+|-+)[ \t]*$/;
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 
+/**
+ * Parse one ATX heading line with index scanning (CommonMark: 0-3 leading spaces, 1-6 `#`,
+ * then end-of-line or space/tab before the title). Hand-scanned instead of a regex: the obvious
+ * lazy-title regex backtracks quadratically on a line like `#` + 50k spaces + `x`, and outline
+ * mode scans whole files, so one crafted line must stay linear in the line length. The
+ * closing-hash cleanup mirrors the old trailing-hash replace on the extracted title exactly:
+ * a trailing `#` run preceded by space/tab (and not starting the title) is stripped with the
+ * whitespace before it.
+ */
 function atxHeading(line: string): { level: number; title: string } | null {
-  const match = ATX.exec(line);
-  if (match === null) return null;
-  const title = (match[2] ?? "").replace(/[ \t]+#+[ \t]*$/, "").trim();
-  return { level: match[1]!.length, title: title === "" ? "(untitled)" : title };
+  let index = 0;
+  while (line[index] === " ") index++;
+  if (index > 3) return null;
+  const levelStart = index;
+  while (line[index] === "#") index++;
+  const level = index - levelStart;
+  if (level < 1 || level > 6) return null;
+  if (index === line.length) return { level, title: "(untitled)" };
+  if (line[index] !== " " && line[index] !== "\t") return null;
+  while (line[index] === " " || line[index] === "\t") index++;
+  const titleStart = index;
+  let titleEnd = line.length;
+  while (titleEnd > titleStart && (line[titleEnd - 1] === " " || line[titleEnd - 1] === "\t")) {
+    titleEnd--;
+  }
+  let hashStart = titleEnd;
+  while (hashStart > titleStart && line[hashStart - 1] === "#") hashStart--;
+  if (
+    hashStart < titleEnd &&
+    hashStart > titleStart &&
+    (line[hashStart - 1] === " " || line[hashStart - 1] === "\t")
+  ) {
+    let closingStart = hashStart;
+    while (
+      closingStart > titleStart &&
+      (line[closingStart - 1] === " " || line[closingStart - 1] === "\t")
+    ) {
+      closingStart--;
+    }
+    titleEnd = closingStart;
+  }
+  const title = line.slice(titleStart, titleEnd).trim();
+  return { level, title: title === "" ? "(untitled)" : title };
 }
 
 function fenceOpen(line: string): Fence | null {
@@ -88,7 +125,8 @@ function scanMarkdownHeadings(lines: readonly string[]): readonly MarkdownHeadin
   let scanStart = 0;
   if (lines[0]?.trim() === "---") {
     const close = lines.findIndex((line, index) => index > 0 && line.trim() === "---");
-    if (close > 0) scanStart = close + 1;
+    if (close <= 0) return null;
+    scanStart = close + 1;
   }
 
   const found: Array<{ line: number; level: number; title: string }> = [];

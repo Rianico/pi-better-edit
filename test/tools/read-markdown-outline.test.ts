@@ -1,5 +1,7 @@
-import { readFile } from "node:fs/promises";
+import { readFile, symlink, truncate } from "node:fs/promises";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { MAX_BYTES } from "../../src/constants";
 import { regEdit } from "../../src/edit";
 import { regRead } from "../../src/read";
 import { HEADER_CHAIN_MAX_LEVELS } from "../../src/read-expansion/header-name";
@@ -17,6 +19,7 @@ import {
   testSessionManager,
   useTestHome,
   withTempFile,
+  withTempSubdir,
 } from "../support/fixtures";
 
 useTestHome();
@@ -54,6 +57,37 @@ describe("listMarkdownHeadings", () => {
   it("refuses the file for an unclosed fence", () => {
     expect(listMarkdownHeadings("# A\n```\n# B\n")).toBeNull();
     expect(listMarkdownHeadings("# A\n~~~\n# B\n")).toBeNull();
+  });
+
+  it("refuses the file for unclosed leading frontmatter", () => {
+    expect(listMarkdownHeadings("---\n# yaml comment\n# Real\n")).toBeNull();
+  });
+
+  it("preserves ATX recognition and closing-hash cleanup", () => {
+    const titles = (text: string) => listMarkdownHeadings(text)?.map((h) => [h.level, h.title]);
+    expect(titles("# Title ##\n")).toEqual([[1, "Title"]]);
+    expect(titles("# Title#\n")).toEqual([[1, "Title#"]]);
+    expect(titles("# ##\n")).toEqual([[1, "##"]]);
+    expect(titles("# A ## B ##\n")).toEqual([[1, "A ## B"]]);
+    expect(titles("# \n")).toEqual([[1, "(untitled)"]]);
+    expect(titles("   ###  Indented\t##  \n")).toEqual([[3, "Indented"]]);
+    expect(titles("##\tTabbed\n")).toEqual([[2, "Tabbed"]]);
+    expect(listMarkdownHeadings("####### Too deep\n")).toEqual([]);
+    expect(listMarkdownHeadings("    # Code block\n")).toEqual([]);
+    expect(listMarkdownHeadings("#NoSpace\n")).toEqual([]);
+  });
+
+  it("parses a heading line with a huge whitespace run in bounded time", () => {
+    const spaced = `#${" ".repeat(50_000)}x\nbody\n`;
+    const started = performance.now();
+    expect(listMarkdownHeadings(spaced)).toEqual([{ line: 1, level: 1, title: "x", endLine: 2 }]);
+    expect(listMarkdownHeadings(`#${" ".repeat(50_000)}\n`)).toEqual([
+      { line: 1, level: 1, title: "(untitled)", endLine: 1 },
+    ]);
+    expect(listMarkdownHeadings(`# Title${" ".repeat(50_000)}##  \n`)).toEqual([
+      { line: 1, level: 1, title: "Title", endLine: 1 },
+    ]);
+    expect(performance.now() - started).toBeLessThan(1_000);
   });
 });
 
@@ -149,6 +183,46 @@ describe("markdown outline through the providers", () => {
   });
 });
 
+describe("markdown outline default-read guard", () => {
+  it("declines oversized files via the stat seam and on disk", async () => {
+    await withTempFile("guide.md", GUIDE, async ({ path }) => {
+      const oversized = createMarkdownSpanProvider({
+        statFile: async () => ({ isFile: () => true, size: MAX_BYTES + 1 }),
+      });
+      expect(await oversized.outline(path)).toEqual([]);
+      await truncate(path, MAX_BYTES + 1);
+      expect(await createMarkdownSpanProvider().outline(path)).toEqual([]);
+    });
+  });
+
+  it("declines non-regular files via the stat seam and a real directory", async () => {
+    await withTempFile("guide.md", GUIDE, async ({ path }) => {
+      const notFile = createMarkdownSpanProvider({
+        statFile: async () => ({ isFile: () => false, size: 0 }),
+      });
+      expect(await notFile.outline(path)).toEqual([]);
+    });
+    await withTempSubdir("dir.md", async ({ path }) => {
+      expect(await createMarkdownSpanProvider().outline(path)).toEqual([]);
+    });
+  });
+
+  it("declines a symlink to a character device but serves a symlink to a regular file", async () => {
+    await withTempFile("guide.md", GUIDE, async ({ cwd, path }) => {
+      const deviceLink = join(cwd, "zero.md");
+      await symlink("/dev/zero", deviceLink);
+      expect(await createMarkdownSpanProvider().outline(deviceLink)).toEqual([]);
+      const fileLink = join(cwd, "link.md");
+      await symlink(path, fileLink);
+      expect((await createMarkdownSpanProvider().outline(fileLink)).map((s) => s.name)).toEqual([
+        "Guide",
+        "Language",
+        "Next",
+      ]);
+    });
+  });
+});
+
 type Tool = {
   execute(
     callId: string,
@@ -194,6 +268,10 @@ describe("read mode outline on Markdown", () => {
         "## Next",
       ]);
       expect(text).not.toContain("Alpha.");
+      expect(text.split("\n").filter((line) => line.startsWith("[\u2026"))).toEqual([
+        "[\u2026 3 lines folded]",
+        "[\u2026 4 lines folded]",
+      ]);
 
       const [first] = anchorRows(text);
       const edited = await editTool.execute(
@@ -214,7 +292,7 @@ describe("read mode outline on Markdown", () => {
         ctx,
       );
       expect(getText(edited)).toContain("Successfully edited");
-      expect(await readFile(path, "utf-8")).toContain("# Handbook\n");
+      expect(await readFile(path, "utf-8")).toBe(GUIDE.replace("# Guide", "# Handbook"));
     });
   });
 

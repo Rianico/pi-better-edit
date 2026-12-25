@@ -79,7 +79,7 @@ export interface OutlineSymbol {
 
 /**
  * The AST provider with the outline seam. `outline` stays off the shared `SpanProvider`
- * contract: only the grammar provider can answer it, and the text/markdown/bash providers
+ * contract: only the grammar and Markdown providers can answer it, and the other providers
  * must keep compiling unchanged.
  */
 export interface AstSpanProvider extends SpanProvider {

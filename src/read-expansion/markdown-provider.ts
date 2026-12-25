@@ -1,12 +1,22 @@
 /** Markdown section provider: fence-aware ATX headings through the read-expansion seam. */
-import { readFile } from "node:fs/promises";
+import { open, stat as fsStat } from "node:fs/promises";
+import { MAX_BYTES } from "../constants.js";
 import type { OutlineChainLevel, OutlineSymbol } from "./ast-provider.js";
 import { HEADER_CHAIN_MAX_LEVELS } from "./header-name.js";
 import { findMarkdownSection, listMarkdownHeadings } from "./markdown-section.js";
 import type { SpanProvider } from "./provider-contract.js";
+
+/** The stat fields the guarded default read needs: regular-file check plus byte size. */
+interface MarkdownFileStat {
+  isFile(): boolean;
+  readonly size: number;
+}
+
 export interface MarkdownSpanProviderOptions {
   /** Override file reading (tests can supply source directly). */
   readTextFile?: (path: string) => Promise<string | undefined>;
+  /** Override the admission stat for the default read (tests); default is `fs.stat`. */
+  statFile?: (path: string) => Promise<MarkdownFileStat | undefined>;
 }
 
 export interface MarkdownSpanProvider extends SpanProvider {
@@ -21,9 +31,29 @@ export function isMarkdownPath(path: string): boolean {
   return MARKDOWN_EXTENSIONS.some((extension) => lower.endsWith(extension));
 }
 
-async function defaultReadText(path: string): Promise<string | undefined> {
+async function defaultReadText(
+  path: string,
+  statFile: (path: string) => Promise<MarkdownFileStat | undefined> = fsStat,
+): Promise<string | undefined> {
   try {
-    return await readFile(path, "utf-8");
+    const stats = await statFile(path);
+    if (stats === undefined || !stats.isFile() || stats.size > MAX_BYTES) return undefined;
+    const handle = await open(path, "r");
+    try {
+      const chunks: Buffer[] = [];
+      let total = 0;
+      const buffer = Buffer.alloc(64 * 1024);
+      for (;;) {
+        const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+        if (bytesRead === 0) break;
+        total += bytesRead;
+        if (total > MAX_BYTES) return undefined;
+        chunks.push(Buffer.from(buffer.subarray(0, bytesRead)));
+      }
+      return Buffer.concat(chunks).toString("utf-8");
+    } finally {
+      await handle.close();
+    }
   } catch {
     return undefined;
   }
@@ -71,7 +101,8 @@ export function markdownOutlineSymbols(text: string): readonly OutlineSymbol[] {
 export function createMarkdownSpanProvider(
   options: MarkdownSpanProviderOptions = {},
 ): MarkdownSpanProvider {
-  const readText = options.readTextFile ?? defaultReadText;
+  const readText =
+    options.readTextFile ?? ((path: string) => defaultReadText(path, options.statFile ?? fsStat));
   return {
     async enclosingChain(file, window) {
       if (!("offset" in window) || !("limit" in window)) return { refusal: "provider_declined" };
