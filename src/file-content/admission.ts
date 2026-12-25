@@ -19,7 +19,7 @@ const WINDOWS_ARRAY_CONTRACT =
   '"windows" must be an array of windows: [{ offset, limit }] or [{ around_anchor, radius }]. A JSON string is not an array.';
 
 /** Default `limit` for an `{ offset }` window that names none. */
-export const DEFAULT_WINDOW_LIMIT = 50;
+export const DEFAULT_WINDOW_LIMIT = 100;
 /** `radius` default for `around_anchor` (spec §4.1/§4.3). */
 export const DEFAULT_ANCHOR_RADIUS = 10;
 
@@ -83,7 +83,7 @@ function admitWindow(window: unknown, label: string): AdmittedWindow {
     const anchor = raw.around_anchor;
     if (typeof anchor !== "string" || anchor.length !== HASH_LEN) {
       throw badPayload(
-        `Read request field "${label}.around_anchor" must be a ${HASH_LEN}-character anchor.`,
+        `Read request field "${label}.around_anchor" must be a ${HASH_LEN}-character anchor from HASH│content (e.g. "a1b2"), not a symbol name.`,
       );
     }
     const radius = raw.radius === undefined ? DEFAULT_ANCHOR_RADIUS : raw.radius;
