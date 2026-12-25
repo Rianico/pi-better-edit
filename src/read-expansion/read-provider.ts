@@ -70,7 +70,8 @@ export function createReadSpanProvider(
       return ast.enclosingChain(file, window);
     },
   };
-  const outline = (file: string): Promise<readonly OutlineSymbol[]> => ast.outline(file);
+  const outline = (file: string): Promise<readonly OutlineSymbol[]> =>
+    isMarkdownPath(file) ? markdown.outline(file) : ast.outline(file);
   const wrapped = withQualifiedNames(
     base,
     options.qualifiedNameResolver,

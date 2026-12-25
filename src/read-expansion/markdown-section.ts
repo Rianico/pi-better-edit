@@ -19,10 +19,15 @@ interface MarkdownSection {
   readonly title: string;
 }
 
-interface Heading {
+/** One ATX heading in 1-indexed visible-line terms, with its section end. */
+export interface MarkdownHeading {
+  /** 1-indexed heading line. */
   readonly line: number;
   readonly level: number;
+  /** Heading text, or `(untitled)` for an empty ATX heading. */
   readonly title: string;
+  /** 1-indexed last line before the next equal-or-higher heading, or EOF. */
+  readonly endLine: number;
 }
 
 interface Fence {
@@ -69,26 +74,24 @@ function hasSetextHeading(lines: readonly string[], index: number): boolean {
 }
 
 /**
- * The deepest ATX section containing the requested 1-indexed window, or null when the file has no
- * usable section (no heading, Setext heading, unclosed fence, pre-heading probe, or a request that
- * spans sections).
+ * Every ATX heading outside fences and leading YAML frontmatter, in line order, or null when the
+ * scan refuses the file (a Setext heading anywhere or an unclosed fence). A file with no ATX
+ * heading scans to an empty list. Each heading carries its section end: the last line before the
+ * next equal-or-higher heading, or EOF.
  */
-export function findMarkdownSection(
-  text: string,
-  requestedStart: number,
-  requestedEnd: number,
-): MarkdownSection | null {
+export function listMarkdownHeadings(text: string): readonly MarkdownHeading[] | null {
   const lines = splitVisibleLines(text);
-  if (requestedStart < 1 || requestedEnd < requestedStart || requestedEnd > lines.length)
-    return null;
+  return scanMarkdownHeadings(lines);
+}
 
+function scanMarkdownHeadings(lines: readonly string[]): readonly MarkdownHeading[] | null {
   let scanStart = 0;
   if (lines[0]?.trim() === "---") {
     const close = lines.findIndex((line, index) => index > 0 && line.trim() === "---");
     if (close > 0) scanStart = close + 1;
   }
 
-  const headings: Heading[] = [];
+  const found: Array<{ line: number; level: number; title: string }> = [];
   let fence: Fence | null = null;
   for (let index = scanStart; index < lines.length; index++) {
     const line = lines[index]!;
@@ -103,21 +106,41 @@ export function findMarkdownSection(
     }
     if (hasSetextHeading(lines, index)) return null;
     const heading = atxHeading(line);
-    if (heading !== null) headings.push({ line: index, ...heading });
+    if (heading !== null) found.push({ line: index + 1, ...heading });
   }
-  if (fence !== null || headings.length === 0) return null;
+  if (fence !== null) return null;
 
-  let best: MarkdownSection | null = null;
-  for (let index = 0; index < headings.length; index++) {
-    const heading = headings[index]!;
-    let end = lines.length;
-    for (let next = index + 1; next < headings.length; next++) {
-      if (headings[next]!.level <= heading.level) {
-        end = headings[next]!.line;
+  return found.map((heading, index) => {
+    let endLine = lines.length;
+    for (let next = index + 1; next < found.length; next++) {
+      if (found[next]!.level <= heading.level) {
+        endLine = found[next]!.line - 1;
         break;
       }
     }
-    const section = { start: heading.line + 1, end, title: heading.title };
+    return { ...heading, endLine };
+  });
+}
+
+/**
+ * The deepest ATX section containing the requested 1-indexed window, or null when the file has no
+ * usable section (no heading, Setext heading, unclosed fence, pre-heading probe, or a request that
+ * spans sections).
+ */
+export function findMarkdownSection(
+  text: string,
+  requestedStart: number,
+  requestedEnd: number,
+): MarkdownSection | null {
+  const lines = splitVisibleLines(text);
+  if (requestedStart < 1 || requestedEnd < requestedStart || requestedEnd > lines.length)
+    return null;
+  const headings = scanMarkdownHeadings(lines);
+  if (headings === null || headings.length === 0) return null;
+
+  let best: MarkdownSection | null = null;
+  for (const heading of headings) {
+    const section = { start: heading.line, end: heading.endLine, title: heading.title };
     if (section.start > requestedStart || section.end < requestedEnd) continue;
     if (
       best === null ||
