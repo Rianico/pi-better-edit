@@ -417,17 +417,23 @@ describe("busyBackoffMs (#87b)", () => {
 describe("withBusyRetry fast path (#451)", () => {
   const busyError = (): Error => Object.assign(new Error("database is locked"), { errcode: 5 });
 
-  it("runs fn once on the contention-free default path without drawing jitter", () => {
+  it("runs fn once on the contention-free default path without drawing jitter or re-reading the clock", () => {
     const mathRandom = vi.spyOn(Math, "random");
+    const dateNow = vi.spyOn(Date, "now");
     let calls = 0;
-    const result = withBusyRetry(() => {
-      calls++;
-      return "ok";
-    });
-    expect(result).toBe("ok");
-    expect(calls).toBe(1);
-    expect(mathRandom).not.toHaveBeenCalled();
-    mathRandom.mockRestore();
+    try {
+      const result = withBusyRetry(() => {
+        calls++;
+        return "ok";
+      });
+      expect(result).toBe("ok");
+      expect(calls).toBe(1);
+      expect(mathRandom).not.toHaveBeenCalled();
+      expect(dateNow).toHaveBeenCalledTimes(1);
+    } finally {
+      mathRandom.mockRestore();
+      dateNow.mockRestore();
+    }
   });
 
   it("retries busy failures on the default path, then returns the value", () => {
@@ -445,25 +451,32 @@ describe("withBusyRetry fast path (#451)", () => {
     const failure = new Error("boom");
     let defaultCalls = 0;
     let overrideCalls = 0;
-    expect(() =>
+    let defaultCaught: unknown;
+    let overrideCaught: unknown;
+    try {
       withBusyRetry(() => {
         defaultCalls++;
         throw failure;
-      }),
-    ).toThrow(failure);
-    expect(() =>
+      });
+    } catch (error) {
+      defaultCaught = error;
+    }
+    try {
       withBusyRetry(
         () => {
           overrideCalls++;
           throw failure;
         },
         { maxAttempts: 4, backoffBaseMs: 1, backoffCapMs: 1, backoffJitterMs: 0 },
-      ),
-    ).toThrow(failure);
+      );
+    } catch (error) {
+      overrideCaught = error;
+    }
+    expect(defaultCaught).toBe(failure);
+    expect(overrideCaught).toBe(failure);
     expect(defaultCalls).toBe(1);
     expect(overrideCalls).toBe(1);
   });
-
   it("keeps the override path deterministic: frozen clock ends at maxAttempts, original error kept", () => {
     const failure = busyError();
     let calls = 0;

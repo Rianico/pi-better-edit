@@ -12,10 +12,18 @@
  * Env:   PI_BUNDLER_BIN  explicit bundler binary; skips discovery and provisioning
  */
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -241,9 +249,30 @@ function main() {
   );
 }
 
-const invokedDirectly =
-  process.argv[1] !== undefined && pathToFileURL(process.argv[1]).href === import.meta.url;
-if (invokedDirectly) {
+/**
+ * How this module was reached. The raw `pathToFileURL(process.argv[1]).href === import.meta.url`
+ * comparison is fail-open: a symlinked or aliased entry point (macOS `/tmp` -> `/private/tmp`,
+ * a symlinked checkout, `node <symlink-to-this-script>`) resolves argv[1] to a different URL
+ * than `import.meta.url`, so the guard read "imported" and the process exited 0 without
+ * building — the silent skip the header forbids. Canonicalizing both sides with `realpathSync`
+ * makes aliased direct invocation compare equal. An argv[1] that cannot be resolved at all is
+ * "unresolvable" and fails loudly below, never a silent skip; an argv[1] resolving to some
+ * other real script is a genuine import (e.g. `bench-large-edit.mjs` importing `EXTERNALS`)
+ * and skips silently.
+ */
+function invocationKind() {
+  const entry = process.argv[1];
+  if (entry === undefined || entry.length === 0) return "unresolvable";
+  try {
+    const self = realpathSync(fileURLToPath(import.meta.url));
+    return realpathSync(entry) === self ? "direct" : "imported";
+  } catch {
+    return "unresolvable";
+  }
+}
+
+const invocation = invocationKind();
+if (invocation === "direct") {
   try {
     main();
   } catch (error) {
@@ -254,4 +283,9 @@ if (invokedDirectly) {
       throw error;
     }
   }
+} else if (invocation === "unresolvable") {
+  console.error(
+    `build-dist: cannot resolve entry point ${process.argv[1] ?? "(none)"}; refusing to skip the build silently`,
+  );
+  process.exitCode = 1;
 }

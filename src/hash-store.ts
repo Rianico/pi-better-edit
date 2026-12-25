@@ -976,31 +976,53 @@ function livePrototypeMethod(
 /** Initial value of an own-override cache slot: no override has been seen yet, so the first one always binds. */
 const NO_OWN_OVERRIDE = Symbol("noOwnOverride");
 
+/** Per-method own-override cache slot: the last override function seen and its stable bound form. */
+interface OwnOverrideBinding {
+  override: unknown;
+  bound: unknown;
+}
+
+function newOwnOverrideBinding(): OwnOverrideBinding {
+  return { override: NO_OWN_OVERRIDE, bound: undefined };
+}
+
+/**
+ * The one own-override state machine behind every guarded method (handle `prepare`/`exec`,
+ * statement `get`/`all`/`run`/`iterate`): an own-property function (e.g. a test's `vi.spyOn`
+ * double) is returned bound to the raw target, and the bound form is cached per method so the
+ * override's identity is stable until the override itself is replaced or restored. Callers
+ * allocate the slot lazily (`??=`) only on the first own-property access for that method, so
+ * the contention-free path allocates nothing here and the guarded hot path is unchanged.
+ */
+function bindOwnOverride(
+  target: DatabaseSync | StatementSync,
+  property: string,
+  binding: OwnOverrideBinding,
+): OwnOverrideBinding["bound"] {
+  const override: unknown = Reflect.get(target, property, target);
+  if (binding.override !== override) {
+    binding.override = override;
+    binding.bound = typeof override === "function" ? override.bind(target) : override;
+  }
+  return binding.bound;
+}
 function guardDatabaseHandle(raw: DatabaseSync, storePath: string): DatabaseSync {
   let guarded!: DatabaseSync;
   let cachedPrepare: ((sql: string) => StatementSync) | undefined;
   let cachedExec: ((sql: string) => void) | undefined;
-  let ownPrepareOverride: unknown = NO_OWN_OVERRIDE;
-  let ownPrepareBound: unknown;
-  let ownExecOverride: unknown = NO_OWN_OVERRIDE;
-  let ownExecBound: unknown;
+  let ownPrepareBinding: OwnOverrideBinding | undefined;
+  let ownExecBinding: OwnOverrideBinding | undefined;
   guarded = new Proxy(raw, {
     get(target, property) {
       if (property === "prepare" || property === "exec") {
         if (Object.prototype.hasOwnProperty.call(target, property)) {
-          const override: unknown = Reflect.get(target, property, target);
-          if (property === "prepare") {
-            if (ownPrepareOverride !== override) {
-              ownPrepareOverride = override;
-              ownPrepareBound = typeof override === "function" ? override.bind(target) : override;
-            }
-            return ownPrepareBound;
-          }
-          if (ownExecOverride !== override) {
-            ownExecOverride = override;
-            ownExecBound = typeof override === "function" ? override.bind(target) : override;
-          }
-          return ownExecBound;
+          return bindOwnOverride(
+            target,
+            property,
+            property === "prepare"
+              ? (ownPrepareBinding ??= newOwnOverrideBinding())
+              : (ownExecBinding ??= newOwnOverrideBinding()),
+          );
         }
         if (property === "prepare") {
           return (cachedPrepare ??= (sql: string) => {
@@ -1079,14 +1101,10 @@ function guardStatement(
   let cachedAll: ((...args: unknown[]) => unknown) | undefined;
   let cachedRun: ((...args: unknown[]) => unknown) | undefined;
   let cachedIterate: ((...args: unknown[]) => unknown) | undefined;
-  let ownGetOverride: unknown = NO_OWN_OVERRIDE;
-  let ownGetBound: unknown;
-  let ownAllOverride: unknown = NO_OWN_OVERRIDE;
-  let ownAllBound: unknown;
-  let ownRunOverride: unknown = NO_OWN_OVERRIDE;
-  let ownRunBound: unknown;
-  let ownIterateOverride: unknown = NO_OWN_OVERRIDE;
-  let ownIterateBound: unknown;
+  let ownGetBinding: OwnOverrideBinding | undefined;
+  let ownAllBinding: OwnOverrideBinding | undefined;
+  let ownRunBinding: OwnOverrideBinding | undefined;
+  let ownIterateBinding: OwnOverrideBinding | undefined;
   return new Proxy(statement, {
     get(target, property) {
       if (
@@ -1096,33 +1114,13 @@ function guardStatement(
         property === "iterate"
       ) {
         if (Object.prototype.hasOwnProperty.call(target, property)) {
-          const override: unknown = Reflect.get(target, property, target);
-          if (property === "get") {
-            if (ownGetOverride !== override) {
-              ownGetOverride = override;
-              ownGetBound = typeof override === "function" ? override.bind(target) : override;
-            }
-            return ownGetBound;
-          }
-          if (property === "all") {
-            if (ownAllOverride !== override) {
-              ownAllOverride = override;
-              ownAllBound = typeof override === "function" ? override.bind(target) : override;
-            }
-            return ownAllBound;
-          }
-          if (property === "run") {
-            if (ownRunOverride !== override) {
-              ownRunOverride = override;
-              ownRunBound = typeof override === "function" ? override.bind(target) : override;
-            }
-            return ownRunBound;
-          }
-          if (ownIterateOverride !== override) {
-            ownIterateOverride = override;
-            ownIterateBound = typeof override === "function" ? override.bind(target) : override;
-          }
-          return ownIterateBound;
+          if (property === "get")
+            return bindOwnOverride(target, property, (ownGetBinding ??= newOwnOverrideBinding()));
+          if (property === "all")
+            return bindOwnOverride(target, property, (ownAllBinding ??= newOwnOverrideBinding()));
+          if (property === "run")
+            return bindOwnOverride(target, property, (ownRunBinding ??= newOwnOverrideBinding()));
+          return bindOwnOverride(target, property, (ownIterateBinding ??= newOwnOverrideBinding()));
         }
         if (property === "get")
           return (cachedGet ??= makeGuardedMethod(target, property, generation, storePath));
