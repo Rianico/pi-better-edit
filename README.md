@@ -131,7 +131,7 @@ Returns file lines as `HASH│content` with session-keyed leases:
 read({
   file: "src/index.ts",
   windows?: [                           // Up to 16 slices (ignored in "outline" mode)
-    { offset: 1, limit: 50 },           // Defaults: offset=1, limit=50
+    { offset: 1, limit: 100 },          // Defaults: offset=1, limit=100
     { around_anchor: "kQmx", radius: 10 } // Default radius: 10
   ],
   mode?: "served"                       // "served" (default) | "verbatim" | "outline"

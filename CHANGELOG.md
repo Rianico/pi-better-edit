@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+* **read:** restore lean 2-bullet `prompts/read-guidelines.md` (covering `verbatim` reads, `outline`-first on code files >200 lines, and explicit `limit`), raise `DEFAULT_WINDOW_LIMIT` from `50` to `100` (synced in `README.md` and ADR-0003), sharpen `around_anchor`/`radius` diagnostics and schema descriptions, and serve Markdown ATX headings (`.md`, `.markdown`) as `section` outline symbols with linear heading parsing and bounded reads/sanitization (closes #459; follow-ups in #461). (#462)
+
 ### Performance Improvements
 
 * **store:** cache guarded SQLite handle and statement wrappers with shared lazy `OwnOverrideBinding` slots, skip busy-budget allocations on the contention-free `withBusyRetry` happy path, share `build-dist` `EXTERNALS` with `bench-large-edit`, and harden the `build-dist` entry guard against aliased/unresolvable invocations. (#457)
