@@ -1080,6 +1080,111 @@ function lineageBytesEqual(left: Uint8Array, right: Uint8Array): boolean {
   return true;
 }
 
+/** Native memcmp equality for chunk-sized buffers (the per-byte JS loop is for 8-byte hashes). */
+function lineageChunkBytesEqual(left: Uint8Array, right: Uint8Array): boolean {
+  if (left.byteLength !== right.byteLength) return false;
+  if (left.byteLength === 0) return true;
+  return Buffer.compare(left, right) === 0;
+}
+
+/**
+ * Process-local cache of chunks that passed full validation (length + xxh64 + anchors) on
+ * assembly, keyed by chunk hash (#456 bench follow-up). A hit never skips the DB fetch: the
+ * fetched bytes are memcmp'd against the cached validated copy, so a flipped or replaced
+ * chunk row still fails closed, while the pure-JS xxh64 recompute and anchor scan are paid
+ * only on first validation. Bounded with oldest-first eviction; eviction only costs a
+ * revalidation, never correctness.
+ */
+const VALIDATED_LINEAGE_CHUNK_CACHE_MAX_BYTES = 16 * 1024 * 1024;
+
+interface ValidatedLineageChunkCache {
+  byHash: Map<string, Uint8Array>;
+  totalBytes: number;
+}
+
+const validatedLineageChunkCaches = new WeakMap<DatabaseSync, ValidatedLineageChunkCache>();
+
+function validatedLineageChunkCacheOf(db: DatabaseSync): ValidatedLineageChunkCache {
+  let cache = validatedLineageChunkCaches.get(db);
+  if (cache === undefined) {
+    cache = { byHash: new Map(), totalBytes: 0 };
+    validatedLineageChunkCaches.set(db, cache);
+  }
+  return cache;
+}
+
+function rememberValidatedLineageChunk(db: DatabaseSync, hashHex: string, data: Uint8Array): void {
+  const cache = validatedLineageChunkCacheOf(db);
+  const existing = cache.byHash.get(hashHex);
+  if (existing !== undefined) {
+    cache.totalBytes -= existing.byteLength;
+    cache.byHash.delete(hashHex);
+  }
+  const copy = data.slice();
+  cache.byHash.set(hashHex, copy);
+  cache.totalBytes += copy.byteLength;
+  while (cache.totalBytes > VALIDATED_LINEAGE_CHUNK_CACHE_MAX_BYTES && cache.byHash.size > 1) {
+    const oldestHex = cache.byHash.keys().next().value as string;
+    cache.totalBytes -= cache.byHash.get(oldestHex)!.byteLength;
+    cache.byHash.delete(oldestHex);
+  }
+}
+
+/**
+ * Process-local cache of fully assembled + validated lineage bytes, keyed by
+ * (chunk-generation, manifest hashes, line count) (#456 bench follow-up). Snapshots are
+ * immutable once committed and chunks are content-addressed, so a hit serves a copy of
+ * bytes validated at assembly time; the trigger-maintained generation in the key means
+ * any UPDATE to a chunk row (tamper/corruption — the store itself never updates chunks)
+ * misses and revalidates fail-closed. Bounded oldest-first like the chunk cache.
+ */
+const ASSEMBLED_LINEAGE_CACHE_MAX_BYTES = 16 * 1024 * 1024;
+
+interface AssembledLineageCache {
+  byKey: Map<string, Uint8Array>;
+  totalBytes: number;
+}
+
+const assembledLineageCaches = new WeakMap<DatabaseSync, AssembledLineageCache>();
+
+function assembledLineageCacheOf(db: DatabaseSync): AssembledLineageCache {
+  let cache = assembledLineageCaches.get(db);
+  if (cache === undefined) {
+    cache = { byKey: new Map(), totalBytes: 0 };
+    assembledLineageCaches.set(db, cache);
+  }
+  return cache;
+}
+
+function assembledLineageCacheKey(
+  db: DatabaseSync,
+  hashes: readonly Uint8Array[],
+  lineCount: number,
+): string | null {
+  const generation = lineageChunkStmts(db).chunkGeneration();
+  if (generation === null) return null;
+  let manifestHex = "";
+  for (const hash of hashes) manifestHex += chunkHashHex(hash);
+  return `${generation}:${lineCount}:${manifestHex}`;
+}
+
+function rememberAssembledLineage(db: DatabaseSync, cacheKey: string, bytes: Uint8Array): void {
+  const cache = assembledLineageCacheOf(db);
+  const existing = cache.byKey.get(cacheKey);
+  if (existing !== undefined) {
+    cache.totalBytes -= existing.byteLength;
+    cache.byKey.delete(cacheKey);
+  }
+  const copy = bytes.slice();
+  cache.byKey.set(cacheKey, copy);
+  cache.totalBytes += copy.byteLength;
+  while (cache.totalBytes > ASSEMBLED_LINEAGE_CACHE_MAX_BYTES && cache.byKey.size > 1) {
+    const oldestKey = cache.byKey.keys().next().value as string;
+    cache.totalBytes -= cache.byKey.get(oldestKey)!.byteLength;
+    cache.byKey.delete(oldestKey);
+  }
+}
+
 /** Chunk count covering `lineCount` lines: zero lines cover zero chunks (empty manifest). */
 function snapshotLineageChunkCount(lineCount: number): number {
   return lineCount <= 0 ? 0 : Math.ceil(lineCount / SNAPSHOT_LINEAGE_CHUNK_LINES);
@@ -1129,11 +1234,14 @@ export function chunkHashKeysOfManifest(
 
 interface LineageChunkStmts {
   getChunk: (hash: Uint8Array) => { data: Uint8Array } | undefined;
+  /** Batch-fetch chunks by hash in one IN query, keyed by chunk-hash hex. */
+  getChunks: (hashes: readonly Uint8Array[]) => Map<string, Uint8Array>;
+  /** Trigger-maintained chunk generation (#456 bench follow-up), or `null` when unavailable. */
+  chunkGeneration: () => number | null;
   insertChunk: (hash: Uint8Array, data: Uint8Array) => void;
 }
 
 const lineageChunkStmtsCache = new WeakMap<DatabaseSync, LineageChunkStmts>();
-
 function lineageChunkStmts(db: DatabaseSync): LineageChunkStmts {
   let cached = lineageChunkStmtsCache.get(db);
   if (cached === undefined) {
@@ -1141,9 +1249,51 @@ function lineageChunkStmts(db: DatabaseSync): LineageChunkStmts {
     const insertStmt = db.prepare(
       `INSERT OR IGNORE INTO lineage_chunks (chunk_hash, data) VALUES (?, ?)`,
     );
+    const getManyStmts = new Map<number, ReturnType<DatabaseSync["prepare"]>>();
+    let generationStmt: ReturnType<DatabaseSync["prepare"]> | undefined;
+    const getManyStmtFor = (count: number): ReturnType<DatabaseSync["prepare"]> => {
+      let stmt = getManyStmts.get(count);
+      if (stmt === undefined) {
+        const placeholders = Array.from({ length: count }, () => "?").join(", ");
+        // pi-lens-ignore: sql-injection -- placeholders are generated '?' tokens only; every hash value is bound as a parameter
+        stmt = db.prepare(
+          `SELECT chunk_hash, data FROM lineage_chunks WHERE chunk_hash IN (${placeholders})`,
+        );
+        getManyStmts.set(count, stmt);
+      }
+      return stmt;
+    };
     cached = {
       // SAFETY: the SELECT names exactly `data`; node:sqlite rows are untyped.
       getChunk: (hash) => getStmt.get(hash) as { data: Uint8Array } | undefined,
+      getChunks: (hashes) => {
+        const unique = new Map<string, Uint8Array>();
+        for (const hash of hashes) unique.set(chunkHashHex(hash), hash);
+        const byHex = new Map<string, Uint8Array>();
+        if (unique.size === 0) return byHex;
+        // SAFETY: the SELECT names exactly `chunk_hash, data`; node:sqlite rows are untyped.
+        const rows = getManyStmtFor(unique.size).all(...unique.values()) as {
+          chunk_hash: Uint8Array;
+          data: Uint8Array;
+        }[];
+        for (const row of rows) byHex.set(chunkHashHex(asBytes(row.chunk_hash)), asBytes(row.data));
+        return byHex;
+      },
+      chunkGeneration: () => {
+        try {
+          generationStmt ??= db.prepare(`SELECT generation FROM snapshot_chunk_bytes WHERE id = 1`);
+          const row = generationStmt.get() as { generation?: unknown } | undefined;
+          const generation = row?.generation;
+          return typeof generation === "number" &&
+            Number.isSafeInteger(generation) &&
+            generation >= 0
+            ? generation
+            : null;
+        } catch {
+          generationStmt = undefined;
+          return null;
+        }
+      },
       insertChunk: (hash, data) => {
         insertStmt.run(hash, data);
       },
@@ -1160,13 +1310,46 @@ function lineageChunkStmts(db: DatabaseSync): LineageChunkStmts {
  * content-hash re-materialization, never serving garbage.
  */
 function validatedLineageChunk(
+  db: DatabaseSync,
   data: Uint8Array,
   expectedHash: Uint8Array,
   linesInChunk: number,
 ): Uint8Array | null {
   if (data.byteLength !== linesInChunk * SNAPSHOT_LINEAGE_BYTES_PER_LINE) return null;
+  const hashHex = chunkHashHex(expectedHash);
+  const cached = validatedLineageChunkCacheOf(db).byHash.get(hashHex);
+  if (cached !== undefined && lineageChunkBytesEqual(cached, data)) return data;
   if (!lineageBytesEqual(lineageChunkHash(data), expectedHash)) return null;
-  return validateSnapshotLineageBlob(data, linesInChunk) === null ? null : data;
+  if (validateSnapshotLineageBlob(data, linesInChunk) === null) return null;
+  rememberValidatedLineageChunk(db, hashHex, data);
+  return data;
+}
+
+/**
+ * Batch-fetch and validate the chunks `hashes` (in manifest order, starting at chunk
+ * `firstChunkIndex`) with one IN query. `null` on any missing or invalid chunk.
+ */
+function fetchValidatedLineageChunks(
+  db: DatabaseSync,
+  hashes: readonly Uint8Array[],
+  lineCount: number,
+  firstChunkIndex: number,
+): Uint8Array[] | null {
+  const byHex = lineageChunkStmts(db).getChunks(hashes);
+  const chunks: Uint8Array[] = [];
+  for (let index = 0; index < hashes.length; index++) {
+    const data = byHex.get(chunkHashHex(hashes[index]!));
+    if (data === undefined) return null;
+    const chunk = validatedLineageChunk(
+      db,
+      data,
+      hashes[index]!,
+      chunkLinesAt(lineCount, firstChunkIndex + index),
+    );
+    if (chunk === null) return null;
+    chunks.push(chunk);
+  }
+  return chunks;
 }
 
 /**
@@ -1182,19 +1365,18 @@ export function assembleChunkedLineageBytes(
 ): Uint8Array | null {
   const hashes = parseChunkManifest(manifest, lineCount);
   if (hashes === null) return null;
-  const { getChunk } = lineageChunkStmts(db);
-  const out = new Uint8Array(lineCount * SNAPSHOT_LINEAGE_BYTES_PER_LINE);
-  for (let index = 0; index < hashes.length; index++) {
-    const row = getChunk(hashes[index]!);
-    if (row === undefined) return null;
-    const chunk = validatedLineageChunk(
-      asBytes(row.data),
-      hashes[index]!,
-      chunkLinesAt(lineCount, index),
-    );
-    if (chunk === null) return null;
-    out.set(chunk, index * SNAPSHOT_LINEAGE_CHUNK_BYTES);
+  const cacheKey = assembledLineageCacheKey(db, hashes, lineCount);
+  if (cacheKey !== null) {
+    const cached = assembledLineageCacheOf(db).byKey.get(cacheKey);
+    if (cached !== undefined) return cached.slice();
   }
+  const chunks = fetchValidatedLineageChunks(db, hashes, lineCount, 0);
+  if (chunks === null) return null;
+  const out = new Uint8Array(lineCount * SNAPSHOT_LINEAGE_BYTES_PER_LINE);
+  for (let index = 0; index < chunks.length; index++) {
+    out.set(chunks[index]!, index * SNAPSHOT_LINEAGE_CHUNK_BYTES);
+  }
+  if (cacheKey !== null) rememberAssembledLineage(db, cacheKey, out);
   return out;
 }
 
@@ -1220,17 +1402,17 @@ export function assembleChunkedLineageRangeBytes(
   if (start === end) return new Uint8Array(0);
   const firstChunk = Math.floor(start / SNAPSHOT_LINEAGE_CHUNK_LINES);
   const lastChunk = Math.floor((end - 1) / SNAPSHOT_LINEAGE_CHUNK_LINES);
-  const { getChunk } = lineageChunkStmts(db);
+  const chunks = fetchValidatedLineageChunks(
+    db,
+    hashes.slice(firstChunk, lastChunk + 1),
+    lineCount,
+    firstChunk,
+  );
+  if (chunks === null) return null;
   const out = new Uint8Array((end - start) * SNAPSHOT_LINEAGE_BYTES_PER_LINE);
-  for (let index = firstChunk; index <= lastChunk; index++) {
-    const row = getChunk(hashes[index]!);
-    if (row === undefined) return null;
-    const chunk = validatedLineageChunk(
-      asBytes(row.data),
-      hashes[index]!,
-      chunkLinesAt(lineCount, index),
-    );
-    if (chunk === null) return null;
+  for (let chunkOffset = 0; chunkOffset < chunks.length; chunkOffset++) {
+    const index = firstChunk + chunkOffset;
+    const chunk = chunks[chunkOffset]!;
     const chunkStartLine = index * SNAPSHOT_LINEAGE_CHUNK_LINES;
     const copyStart = Math.max(start, chunkStartLine);
     const copyEnd = Math.min(end, chunkStartLine + chunkLinesAt(lineCount, index));
@@ -1318,31 +1500,88 @@ export function chunkPackedLineageBytes(packed: Uint8Array): {
 }
 
 /**
+ * A predecessor snapshot for chunk-diffed persistence: its manifest, line count, and its
+ * VALIDATED packed bytes (e.g. from `resolveSnapshotLineageBytes`). A new chunk byte-equal
+ * to the predecessor chunk at the same index reuses the predecessor manifest hash without
+ * hashing or fetching — sound because the predecessor bytes were validated against that
+ * manifest, so equal bytes have that hash.
+ */
+export interface PersistLineagePredecessor {
+  manifest: Uint8Array | ArrayBuffer | null | undefined;
+  lineCount: number;
+  packed: Uint8Array;
+}
+
+/**
  * Persist one packed lineage as content-addressed chunks and return its manifest. Chunks
  * the predecessor snapshot already referenced (by manifest hash — byte-identical by
- * construction) are not rewritten; every other chunk is insert-or-ignored by hash, then
- * byte-compared against the stored row so a 64-bit collision fails the transaction closed
- * instead of silently deduping two different chunks. Runs on the caller's transaction.
+ * construction, or by position-wise byte equality against the predecessor's validated
+ * packed bytes) are not rewritten and not re-hashed; every other chunk is hashed,
+ * insert-or-ignored by hash, then byte-compared against the stored row so a 64-bit
+ * collision fails the transaction closed instead of silently deduping two different
+ * chunks. Runs on the caller's transaction.
  */
 export function persistLineageChunks(
   db: DatabaseSync,
   packed: Uint8Array,
   predecessorHashKeys?: ReadonlySet<string>,
+  predecessor?: PersistLineagePredecessor,
 ): Uint8Array {
-  const { manifest, chunks } = chunkPackedLineageBytes(packed);
+  if (packed.byteLength % SNAPSHOT_LINEAGE_BYTES_PER_LINE !== 0) {
+    throw new Error(
+      `packed lineage length ${packed.byteLength} is not a multiple of ${SNAPSHOT_LINEAGE_BYTES_PER_LINE}`,
+    );
+  }
+  const lineCount = packed.byteLength / SNAPSHOT_LINEAGE_BYTES_PER_LINE;
+  const chunkCount = snapshotLineageChunkCount(lineCount);
+  const manifest = new Uint8Array(chunkCount * SNAPSHOT_LINEAGE_CHUNK_HASH_BYTES);
+  const predecessorHashes =
+    predecessor !== undefined &&
+    predecessor.packed.byteLength === predecessor.lineCount * SNAPSHOT_LINEAGE_BYTES_PER_LINE
+      ? parseChunkManifest(predecessor.manifest, predecessor.lineCount)
+      : null;
   const { getChunk, insertChunk } = lineageChunkStmts(db);
-  for (const chunk of chunks) {
-    if (predecessorHashKeys !== undefined && predecessorHashKeys.has(chunkHashHex(chunk.hash))) {
+  for (let index = 0; index < chunkCount; index++) {
+    const offset = index * SNAPSHOT_LINEAGE_CHUNK_BYTES;
+    const data = packed.subarray(offset, offset + SNAPSHOT_LINEAGE_CHUNK_BYTES);
+    if (
+      predecessorHashes !== null &&
+      predecessor !== undefined &&
+      index < predecessorHashes.length
+    ) {
+      const predecessorOffset = index * SNAPSHOT_LINEAGE_CHUNK_BYTES;
+      const predecessorData = predecessor.packed.subarray(
+        predecessorOffset,
+        predecessorOffset + SNAPSHOT_LINEAGE_CHUNK_BYTES,
+      );
+      if (
+        predecessorData.byteLength === data.byteLength &&
+        lineageChunkBytesEqual(predecessorData, data)
+      ) {
+        manifest.set(predecessorHashes[index]!, index * SNAPSHOT_LINEAGE_CHUNK_HASH_BYTES);
+        rememberValidatedLineageChunk(db, chunkHashHex(predecessorHashes[index]!), data);
+        continue;
+      }
+    }
+    const hash = lineageChunkHash(data);
+    manifest.set(hash, index * SNAPSHOT_LINEAGE_CHUNK_HASH_BYTES);
+    const hashHex = chunkHashHex(hash);
+    if (
+      validateSnapshotLineageBlob(data, data.byteLength / SNAPSHOT_LINEAGE_BYTES_PER_LINE) !== null
+    ) {
+      rememberValidatedLineageChunk(db, hashHex, data);
+    }
+    if (predecessorHashKeys !== undefined && predecessorHashKeys.has(hashHex)) {
       continue;
     }
-    const stored = getChunk(chunk.hash);
+    const stored = getChunk(hash);
     if (stored !== undefined) {
-      if (!lineageBytesEqual(asBytes(stored.data), chunk.data)) {
+      if (!lineageChunkBytesEqual(asBytes(stored.data), data)) {
         throw new Error("lineage chunk hash collision: stored bytes differ for one chunk hash");
       }
       continue;
     }
-    insertChunk(chunk.hash, chunk.data);
+    insertChunk(hash, data.slice());
   }
   return manifest;
 }

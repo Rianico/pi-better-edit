@@ -1565,7 +1565,27 @@ function materializeSnapshotInTxn(
         predecessor !== undefined && predecessor.lineage_mode === "chunked"
           ? chunkHashKeysOfManifest(predecessor.lineage, predecessor.line_count)
           : null;
-      const manifest = persistLineageChunks(store.db, bytes, predecessorKeys ?? undefined);
+      const predecessorPacked =
+        predecessor !== undefined && predecessor.lineage_mode === "chunked"
+          ? resolveSnapshotLineageBytes(
+              store.db,
+              predecessor.lineage_mode,
+              predecessor.lineage,
+              predecessor.line_count,
+            )
+          : null;
+      const manifest = persistLineageChunks(
+        store.db,
+        bytes,
+        predecessorKeys ?? undefined,
+        predecessor !== undefined && predecessorPacked !== null
+          ? {
+              manifest: predecessor.lineage,
+              lineCount: predecessor.line_count,
+              packed: predecessorPacked,
+            }
+          : undefined,
+      );
       insertedId = stmts.insertSnapshot(
         path,
         snapshotHash,

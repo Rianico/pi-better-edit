@@ -197,6 +197,17 @@ describe("chunked lineage write path (#456)", () => {
         }
         return row;
       } as typeof originalGet;
+      const originalAll = stmtProto.all!;
+      stmtProto.all = function patchedAll(this: object, ...args: never[]) {
+        const rows = originalAll.apply(this, args as never[]) as { data?: Uint8Array }[];
+        const sql = statementSql.get(this);
+        if (sql?.includes("FROM lineage_chunks")) {
+          for (const row of rows) {
+            if (row?.data !== undefined) fetched.push(row.data.byteLength);
+          }
+        }
+        return rows;
+      } as typeof originalAll;
       try {
         const { manifest } = chunkPackedLineageBytes(packed);
         persistLineageChunks(db, packed);
@@ -213,7 +224,31 @@ describe("chunked lineage write path (#456)", () => {
       } finally {
         dbProto.prepare = originalPrepare;
         stmtProto.get = originalGet;
+        stmtProto.all = originalAll;
       }
+    });
+  });
+  it("persist with a validated predecessor packed reuses position-identical chunk hashes", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      const count = 3000;
+      const packed = fixtureLineageFromAnchors(hashesFor(count), {
+        lineIds: hashesFor(count).map((_, i) => i + 1),
+      });
+      const { manifest } = chunkPackedLineageBytes(packed);
+      persistLineageChunks(db, packed);
+      expect(chunkCount(db)).toBe(3);
+      const changed = Uint8Array.from(packed);
+      changed[1500 * 16 + 4] = changed[1500 * 16 + 4]! ^ 0xff;
+      const changedManifest = persistLineageChunks(db, changed, undefined, {
+        manifest,
+        lineCount: count,
+        packed,
+      });
+      expect(changedManifest).toEqual(chunkPackedLineageBytes(changed).manifest);
+      expect(chunkCount(db)).toBe(4);
+      expect(assembleChunkedLineageBytes(db, changedManifest, count)).toEqual(changed);
     });
   });
 });
@@ -322,6 +357,34 @@ describe("chunked lineage corruption (#456)", () => {
       db.prepare(
         "DELETE FROM lineage_chunks WHERE chunk_hash = (SELECT chunk_hash FROM lineage_chunks LIMIT 1)",
       ).run();
+    });
+  });
+
+  it("flipped chunk byte reads invalid after a validated read populated the chunk cache", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      const content = contentFor(1200);
+      upsertSnapshot(store, {
+        path: "/corrupt-cached.ts",
+        snapshotHash: snapshotHashFor(content),
+        lineCount: 1200,
+        hashes: hashesFor(1200),
+        content,
+        lineIds: hashesFor(1200).map((_, i) => i + 1),
+      });
+      expect(getSnapshot(store, "/corrupt-cached.ts", content)).toEqual(hashesFor(1200));
+      const chunk = db.prepare("SELECT chunk_hash, data FROM lineage_chunks LIMIT 1").get() as {
+        chunk_hash: Uint8Array;
+        data: Uint8Array;
+      };
+      const corrupted = Uint8Array.from(chunk.data);
+      corrupted[12] = 0x80 | 0x21;
+      db.prepare("UPDATE lineage_chunks SET data = ? WHERE chunk_hash = ?").run(
+        corrupted,
+        chunk.chunk_hash,
+      );
+      expect(getSnapshot(store, "/corrupt-cached.ts", content)).toBeUndefined();
     });
   });
 

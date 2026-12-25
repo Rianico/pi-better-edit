@@ -446,7 +446,8 @@ export const SNAPSHOT_CHUNK_BYTES_TABLE = "snapshot_chunk_bytes";
 const SNAPSHOT_CHUNK_BYTES_DDL =
   "CREATE TABLE IF NOT EXISTS snapshot_chunk_bytes (" +
   "id INTEGER PRIMARY KEY CHECK (id = 1), " +
-  "bytes INTEGER NOT NULL" +
+  "bytes INTEGER NOT NULL, " +
+  "generation INTEGER NOT NULL DEFAULT 0" +
   ")";
 
 interface SnapshotChunkBytesTrigger {
@@ -470,28 +471,45 @@ const SNAPSHOT_CHUNK_BYTES_TRIGGERS: readonly SnapshotChunkBytesTrigger[] = [
       "UPDATE snapshot_chunk_bytes SET bytes = bytes - length(OLD.data) " +
       "WHERE id = 1; END",
   },
+  {
+    // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — any update to a chunk row (the store itself never updates chunks) bumps the generation, invalidating process-local assembled-lineage caches so a tampered chunk revalidates fail-closed instead of serving cached bytes.
+    name: "trg_snapshot_chunk_generation_update",
+    sql:
+      "CREATE TRIGGER trg_snapshot_chunk_generation_update " +
+      "AFTER UPDATE ON lineage_chunks BEGIN " +
+      "UPDATE snapshot_chunk_bytes SET generation = generation + 1 " +
+      "WHERE id = 1; END",
+  },
 ];
 const SNAPSHOT_CHUNK_BYTES_TRIGGER_DROPS: readonly string[] = [
   "DROP TRIGGER IF EXISTS trg_snapshot_chunk_bytes_insert",
   "DROP TRIGGER IF EXISTS trg_snapshot_chunk_bytes_delete",
+  "DROP TRIGGER IF EXISTS trg_snapshot_chunk_generation_update",
 ];
 
 function snapshotChunkBytesCounterReady(db: DatabaseSync): boolean {
   try {
-    const row = db.prepare("SELECT bytes FROM snapshot_chunk_bytes WHERE id = 1").get() as
-      | { bytes?: unknown }
-      | undefined;
+    const row = db
+      .prepare("SELECT bytes, generation FROM snapshot_chunk_bytes WHERE id = 1")
+      .get() as { bytes?: unknown; generation?: unknown } | undefined;
     if (
       row === undefined ||
       typeof row.bytes !== "number" ||
       !Number.isSafeInteger(row.bytes) ||
-      row.bytes < 0
+      row.bytes < 0 ||
+      typeof row.generation !== "number" ||
+      !Number.isSafeInteger(row.generation) ||
+      row.generation < 0
     ) {
       return false;
     }
     const names = SNAPSHOT_CHUNK_BYTES_TRIGGERS.map((trigger) => trigger.name);
+    const placeholders = names.map(() => "?").join(", ");
+    // pi-lens-ignore: sql-injection -- placeholders are generated '?' tokens only; every trigger name is bound as a parameter
     const stored = db
-      .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name IN (?, ?)")
+      .prepare(
+        `SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name IN (${placeholders})`,
+      )
       .all(...names) as { name?: unknown; sql?: unknown }[];
     if (stored.length !== SNAPSHOT_CHUNK_BYTES_TRIGGERS.length) return false;
     const byName = new Map<string, string>();
@@ -521,12 +539,29 @@ function ensureSnapshotChunkBytesCounter(db: DatabaseSync): void {
   if (!inTransaction) db.exec("BEGIN IMMEDIATE");
   try {
     db.exec(SNAPSHOT_CHUNK_BYTES_DDL);
+    const columnNames = (
+      db.prepare("PRAGMA table_info(snapshot_chunk_bytes)").all() as { name?: unknown }[]
+    ).map((column) => column.name);
+    if (!columnNames.includes("generation")) {
+      db.exec("ALTER TABLE snapshot_chunk_bytes ADD COLUMN generation INTEGER NOT NULL DEFAULT 0");
+    }
     for (const drop of SNAPSHOT_CHUNK_BYTES_TRIGGER_DROPS) db.exec(drop);
     for (const trigger of SNAPSHOT_CHUNK_BYTES_TRIGGERS) db.exec(trigger.sql);
+    const existingGeneration = (
+      db.prepare("SELECT generation FROM snapshot_chunk_bytes WHERE id = 1").get() as
+        | { generation?: unknown }
+        | undefined
+    )?.generation;
+    const preservedGeneration =
+      typeof existingGeneration === "number" &&
+      Number.isSafeInteger(existingGeneration) &&
+      existingGeneration >= 0
+        ? existingGeneration
+        : 0;
     db.prepare(
-      "INSERT OR REPLACE INTO snapshot_chunk_bytes (id, bytes) " +
-        "SELECT 1, COALESCE(SUM(length(data)), 0) FROM lineage_chunks",
-    ).run();
+      "INSERT OR REPLACE INTO snapshot_chunk_bytes (id, bytes, generation) " +
+        "SELECT 1, COALESCE(SUM(length(data)), 0), ? FROM lineage_chunks",
+    ).run(preservedGeneration);
     if (!inTransaction) db.exec("COMMIT");
   } catch (error) {
     if (!inTransaction) {
