@@ -504,6 +504,7 @@ async function prepareReadPage(input: ReadPageInput): Promise<ReadPageOutcome> {
     noPersist: true,
     render: plan.mode === "verbatim" ? "verbatim" : "served",
     ...(plan.derivedOutlineWindows ? { derivedWindows: true } : {}),
+    ...(hasServedSpanObservers() ? { needFullText: true } : {}),
     ...(input.precomputedSnapshotHash !== undefined
       ? { precomputedSnapshotHash: input.precomputedSnapshotHash }
       : {}),
@@ -929,9 +930,7 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
               filePath: entry.prepared.absolutePath,
               spans: servedRowsToSpans(entry.prepared.served),
               source: "read",
-              ...(hasServedSpanObservers() && entry.prepared.windowDecodedOnly !== true
-                ? { content: entry.prepared.normalized }
-                : {}),
+              ...(hasServedSpanObservers() ? { content: fullTextOf(entry.prepared) } : {}),
             });
           }
           return withReadOutput({

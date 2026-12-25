@@ -47,7 +47,10 @@ describe("lens bridge boundary", () => {
     expect(source).not.toContain("integrations");
     expect(source).not.toContain("globalThis");
     const imports = source.split("\n").filter((line) => line.startsWith("import "));
-    expect(imports).toEqual(['import type { ServedRow } from "./domain-errors.js";']);
+    expect(imports).toEqual([
+      'import type { ServedRow } from "./domain-errors.js";',
+      'import { reportDiagnostic } from "./diagnostics.js";',
+    ]);
   });
 
   it("keeps the prompts free of the pi-lens token", () => {

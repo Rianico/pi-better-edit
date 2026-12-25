@@ -13,6 +13,7 @@ import {
   snapshotHashFor,
 } from "../../src/snapshot-store";
 import { loadLeases, sessionKeyFor } from "../../src/served-session/session";
+import { rowBoundLoadedViewMeta } from "../../src/snapshot-lineage.js";
 
 const CONTENT_A = "alpha\nbravo\ncharlie\ndelta\n";
 const CONTENT_B = "alphA\nbravO\ncharliE\ndeltA\n";
@@ -91,13 +92,42 @@ describe("stat-identity snapshot adoption (ADR-0043)", () => {
         limit: 2,
       });
       // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md — #454 threads the row-bound validated view into statAdoption; the hash/id contract is unchanged.
-      expect(prepared.statAdoption).toEqual(
-        expect.objectContaining({
-          snapshotHash: snapshotHashFor(CONTENT_A),
-          snapshotId: (await fileSnap(path, contentChecksum(CONTENT_A))).snapshotId,
-        }),
+      expect(Object.keys(prepared.statAdoption!).sort()).toEqual([
+        "snapshotHash",
+        "snapshotId",
+        "view",
+      ]);
+      expect(prepared.statAdoption!.snapshotHash).toBe(snapshotHashFor(CONTENT_A));
+      expect(prepared.statAdoption!.snapshotId).toBe(
+        (await fileSnap(path, contentChecksum(CONTENT_A))).snapshotId,
       );
       expect(prepared.statAdoption?.view).toBeDefined();
+      expect(rowBoundLoadedViewMeta(prepared.statAdoption!.view)).toEqual({
+        path: canonicalPath,
+        snapshotId: row!.snapshot_id,
+        snapshotHash: snapshotHashFor(CONTENT_A),
+      });
+    });
+  });
+  it("rejects adoption when the row line_count no longer matches the view (#454 round-1)", async () => {
+    await withTempFile("stat-linecount.txt", CONTENT_A, async ({ cwd, path }) => {
+      const { ctx, readTool } = setupIntegrationTest(cwd);
+      const canonicalPath = await canonical(path);
+      await readTool.execute("r0", { file: "stat-linecount.txt" }, undefined, undefined, ctx);
+      const store = await loadHashStore();
+      const [row] = await snapshotRows(path);
+      const matched = await findStatSnapshotFor(canonicalPath, row!.stat_key!);
+      expect(matched?.view).toBeDefined();
+      store.db
+        .prepare("UPDATE file_snapshots SET line_count = line_count + 1 WHERE snapshot_id = ?")
+        .run(matched!.view!.snapshotId);
+      const committed = await adoptStatSnapshotFor({
+        path: canonicalPath,
+        statKey: row!.stat_key!,
+        snapshotHash: row!.snapshot_hash,
+        view: matched!.view!,
+      });
+      expect(committed).toBe(false);
     });
   });
 

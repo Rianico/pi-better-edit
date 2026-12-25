@@ -55,7 +55,6 @@ import {
 import type { ServedRow } from "../served-session/serve-render.js";
 import type { TruncationResult } from "@earendil-works/pi-coding-agent";
 import type { LineEndingCounts } from "../edit-diff.js";
-import { hasServedSpanObservers } from "../served-spans.js";
 import { mergeRanges } from "./line-walker.js";
 
 export type { FileStats, LFile, LoadFileOptions } from "./detection.js";
@@ -175,6 +174,8 @@ export interface PrepareOptions {
   store?: import("../hash-store.js").HashStore;
   noPersist?: boolean;
   preloadedFile?: LFile;
+  /** Caller policy (#454 round-1): the composition layer passes this when an observer needs the full text, so the stat-hit window path edits disabled rather than core reading a global registry. */
+  needFullText?: boolean;
   leadingHeader?: string;
   foldMarkers?: boolean;
   /** Precomputed snapshot hash for `normalized` (#453 round-1 M2), already derived by an anchor-window plan; validated before use. */
@@ -233,7 +234,7 @@ export async function prepareFile(
     (options?.windows !== undefined ||
       options?.offset !== undefined ||
       options?.limit !== undefined) &&
-    !hasServedSpanObservers();
+    options?.needFullText !== true;
   const file =
     options?.preloadedFile ??
     (await loadFileKindAndText(absolutePath, {
@@ -294,17 +295,29 @@ export async function prepareFile(
     statKey !== undefined && file.stats !== undefined
       ? await findStatSnapshotFor(resolvedPath, statKey)
       : undefined;
-  const fullFile: LFile =
-    file.kind === "text" && statWindowCandidate && file.rawBytes !== undefined
-      ? (() => {
-          const decodedFull = decodeUtf8RawBytes(file.rawBytes);
-          return {
-            ...file,
-            text: decodedFull.text,
-            ...(decodedFull.hadUtf8DecodeErrors ? { hadUtf8DecodeErrors: true as const } : {}),
-          };
-        })()
-      : file;
+  // Ref: docs/spec/search-and-read-evolution.md — lazy full decode (#454 round-1): the stat-hit fast path below never needs the whole-file text, so `decodeUtf8RawBytes` runs only when a fallback actually asks for it, at most once. A raw-only load that retained no bytes (over the retention ceiling) yields `undefined`, and the decode re-reads through the streaming path instead.
+  let fullFileCache: LFile | undefined;
+  let fullFileResolved = false;
+  const fullFile = (): LFile | undefined => {
+    if (!fullFileResolved) {
+      fullFileResolved = true;
+      if (!statWindowCandidate || file.kind !== "text") {
+        fullFileCache = file;
+      } else if (file.rawBytes !== undefined) {
+        const decodedFull = decodeUtf8RawBytes(file.rawBytes);
+        fullFileCache = {
+          ...file,
+          text: decodedFull.text,
+          ...(decodedFull.hadUtf8DecodeErrors ? { hadUtf8DecodeErrors: true as const } : {}),
+        };
+      }
+    }
+    return fullFileCache;
+  };
+  const fullFileOption = (): { preloadedFile: LFile } | Record<string, never> => {
+    const loaded = fullFile();
+    return loaded === undefined ? {} : { preloadedFile: loaded };
+  };
   let fastNorm: NormText | undefined;
   let fastWindow: ReturnType<typeof decodeRawWindows> | undefined;
   if (
@@ -343,13 +356,13 @@ export async function prepareFile(
     ...(signal !== undefined ? { signal } : {}),
     ...(options?.accessMode !== undefined ? { accessMode: options.accessMode } : {}),
     ...(maxLines === undefined ? {} : { maxLines }),
-    preloadedFile: fullFile,
     resolvedPath,
   };
   let norm =
     fastNorm ??
     (await decodeNormTextForRead(path, cwd, {
       ...decodeOptions,
+      ...fullFileOption(),
       ...(matched === undefined && !verbatim ? { withLines: true } : {}),
     }));
   const previewOptions = {
@@ -390,7 +403,11 @@ export async function prepareFile(
       };
     } catch (error) {
       if (!(error instanceof StatIdentityMismatchError)) throw error;
-      norm = await decodeNormTextForRead(path, cwd, { ...decodeOptions, withLines: true });
+      norm = await decodeNormTextForRead(path, cwd, {
+        ...decodeOptions,
+        ...fullFileOption(),
+        withLines: true,
+      });
       fastWindow = undefined;
     }
   }

@@ -73,7 +73,8 @@ export function sliceServedLines(
   const wanted = new Set(lines1Based);
   const slices = new Map<number, string>();
   if (wanted.size === 0) return slices;
-  const maxLine = Math.max(...wanted);
+  let maxLine = 0;
+  for (const line of wanted) if (line > maxLine) maxLine = line;
   let line = 1;
   let start = 0;
   for (;;) {

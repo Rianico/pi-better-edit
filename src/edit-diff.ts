@@ -98,23 +98,42 @@ function fmtDiffLine(prefix: " " | "+" | "-", line: string, hash: string | undef
   return `${prefix}${hash}${HASH_SEP}${line}`;
 }
 
-const UNTOUCHED_MARKER: unique symbol = Symbol("untouched");
-const isUntouchedMarker = (line: string | symbol): line is symbol => line === UNTOUCHED_MARKER;
+/**
+ * One diff part's lines as a count plus an accessor (#454 round-1): context
+ * edges are ranges over caller-held lines, so a huge common prefix/suffix is
+ * never joined into a string and split again to render its boundary rows.
+ */
+interface PartLines {
+  readonly count: number;
+  lineAt(index: number): string;
+}
+
+type DiffPartLines =
+  | { readonly kind: "context"; readonly lines: PartLines }
+  | { readonly kind: "added" | "removed"; readonly lines: PartLines };
+
+function linesRange(source: readonly string[], start: number, count: number): PartLines {
+  return { count, lineAt: (index) => source[start + index]! };
+}
+
+function linesArray(lines: readonly string[]): PartLines {
+  return linesRange(lines, 0, lines.length);
+}
 
 /**
  * Render the added side of one diff part. Under a dry run the row it would have added has no identity
  * the session could honour, so it prints the empty gutter and records no served row.
  */
 function pushAddedLines(
-  displayLines: string[],
+  displayLines: PartLines,
   effectiveNewHashes: string[],
   newLineNum: { value: number },
   output: string[],
   servedRows: ServedRow[],
   dryRun = false,
 ): void {
-  for (let k = 0; k < displayLines.length; k++) {
-    const line = displayLines[k]!;
+  for (let k = 0; k < displayLines.count; k++) {
+    const line = displayLines.lineAt(k);
     const hash = dryRun ? undefined : effectiveNewHashes[newLineNum.value - 1];
     output.push(fmtDiffLine("+", line, hash));
     const subRow = subRowForLine(line, "added");
@@ -129,7 +148,7 @@ function pushAddedLines(
  * deleted-span marker hides are counted as unserved in that marker's own text.
  */
 function pushRemovedLines(
-  displayLines: string[],
+  displayLines: PartLines,
   oldContentHashes: string[] | undefined,
   oldLineNum: { value: number },
   output: string[],
@@ -143,44 +162,43 @@ function pushRemovedLines(
     if (subRow !== undefined) output.push(subRow);
     oldLineNum.value++;
   };
-  if (displayLines.length <= DIFF_REMOVED_CAP) {
-    for (const line of displayLines) emit(line);
+  const count = displayLines.count;
+  if (count <= DIFF_REMOVED_CAP) {
+    for (let k = 0; k < count; k++) emit(displayLines.lineAt(k));
     return;
   }
-  const omitted = displayLines.length - DIFF_REMOVED_EDGE * 2;
+  const omitted = count - DIFF_REMOVED_EDGE * 2;
   let foldedUnserved = 0;
   for (let k = 0; k < omitted; k++) {
     if (served?.[oldLineNum.value + DIFF_REMOVED_EDGE - 1 + k] === null) foldedUnserved++;
   }
-  for (const line of displayLines.slice(0, DIFF_REMOVED_EDGE)) emit(line);
+  for (let k = 0; k < DIFF_REMOVED_EDGE; k++) emit(displayLines.lineAt(k));
   // Ref: docs/.archive_adrs/0024-narrow-p2-interior-exposure-cap-removed-diffs.md
   output.push(
     ` - ... [${omitted} lines deleted${foldedUnserved > 0 ? ` (${foldedUnserved} unserved)` : ""}] ...`,
   );
   oldLineNum.value += omitted;
-  for (const line of displayLines.slice(-DIFF_REMOVED_EDGE)) emit(line);
+  for (let k = count - DIFF_REMOVED_EDGE; k < count; k++) emit(displayLines.lineAt(k));
 }
 
-function contextLinesToShow(
-  displayLines: string[],
-  lastWasChange: boolean,
-  nextPartIsChange: boolean,
-  contextLines: number,
-): { linesToShow: (string | symbol)[]; skipStart: number; skipMiddle: number } {
-  let linesToShow: (string | symbol)[] = displayLines;
-  let skipStart = 0;
-  let skipMiddle = 0;
-  if (!lastWasChange) {
-    skipStart = Math.max(0, displayLines.length - contextLines);
-    linesToShow = displayLines.slice(skipStart);
-  } else if (nextPartIsChange && displayLines.length > contextLines * 2) {
-    const tail = contextLines === 0 ? [] : displayLines.slice(-contextLines);
-    linesToShow = [...displayLines.slice(0, contextLines), UNTOUCHED_MARKER, ...tail];
-    skipMiddle = displayLines.length - contextLines * 2;
-  } else if (!nextPartIsChange && linesToShow.length > contextLines) {
-    linesToShow = linesToShow.slice(0, contextLines);
+/** First `n` lines across consecutive context segments, boundary-only. */
+function firstContextLines(segments: readonly PartLines[], n: number): string[] {
+  const lines: string[] = [];
+  for (const segment of segments) {
+    for (let k = 0; k < segment.count && lines.length < n; k++) lines.push(segment.lineAt(k));
+    if (lines.length >= n) break;
   }
-  return { linesToShow, skipStart, skipMiddle };
+  return lines;
+}
+
+/** Last `n` lines across consecutive context segments, boundary-only. */
+function lastContextLines(segments: readonly PartLines[], n: number): string[] {
+  const lines: string[] = [];
+  for (let s = segments.length - 1; s >= 0 && lines.length < n; s--) {
+    const segment = segments[s]!;
+    for (let k = segment.count - 1; k >= 0 && lines.length < n; k--) lines.push(segment.lineAt(k));
+  }
+  return lines.reverse();
 }
 
 /** The renderer's own line split: `split("\n")` with the trailing empty element dropped. */
@@ -202,17 +220,17 @@ function partLineCount(value: string): number {
 }
 
 function partsDisagreeByAnchor(
-  parts: readonly Diff.Change[],
+  parts: readonly DiffPartLines[],
   oldHashes: readonly string[],
   newHashes: readonly string[],
 ): boolean {
   let oldIndex = 0;
   let newIndex = 0;
   for (const part of parts) {
-    const count = partLineCount(part.value);
-    if (part.added) {
+    const count = part.lines.count;
+    if (part.kind === "added") {
       newIndex += count;
-    } else if (part.removed) {
+    } else if (part.kind === "removed") {
       oldIndex += count;
     } else {
       for (let k = 0; k < count; k++) {
@@ -261,46 +279,53 @@ function matchLinesByAnchor(
   return matches;
 }
 
-function changePart(kind: "context" | "removed" | "added", lines: readonly string[]): Diff.Change {
-  return {
-    value: lines.map((line) => `${line}\n`).join(""),
-    count: lines.length,
-    added: kind === "added",
-    removed: kind === "removed",
-  };
-}
-
 /** Rebuild `parts` from a monotone match list: gaps keep their old/new order, matches merge. */
 function rebuildParts(
   oldLines: readonly string[],
   newLines: readonly string[],
   matches: readonly LineMatch[],
-): Diff.Change[] {
-  const parts: Diff.Change[] = [];
+): DiffPartLines[] {
+  const parts: DiffPartLines[] = [];
   let oldCursor = 0;
   let newCursor = 0;
-  let contextRun: string[] = [];
+  let contextStart = 0;
+  let contextCount = 0;
   const flushContext = (): void => {
-    if (contextRun.length === 0) return;
-    parts.push(changePart("context", contextRun));
-    contextRun = [];
+    if (contextCount === 0) return;
+    parts.push({ kind: "context", lines: linesRange(oldLines, contextStart, contextCount) });
+    contextCount = 0;
   };
   for (const match of matches) {
     if (match.oldIndex > oldCursor) {
       flushContext();
-      parts.push(changePart("removed", oldLines.slice(oldCursor, match.oldIndex)));
+      parts.push({
+        kind: "removed",
+        lines: linesRange(oldLines, oldCursor, match.oldIndex - oldCursor),
+      });
     }
     if (match.newIndex > newCursor) {
       flushContext();
-      parts.push(changePart("added", newLines.slice(newCursor, match.newIndex)));
+      parts.push({
+        kind: "added",
+        lines: linesRange(newLines, newCursor, match.newIndex - newCursor),
+      });
     }
-    contextRun.push(oldLines[match.oldIndex]!);
+    if (contextCount === 0) contextStart = match.oldIndex;
+    contextCount++;
     oldCursor = match.oldIndex + 1;
     newCursor = match.newIndex + 1;
   }
   flushContext();
-  if (oldCursor < oldLines.length) parts.push(changePart("removed", oldLines.slice(oldCursor)));
-  if (newCursor < newLines.length) parts.push(changePart("added", newLines.slice(newCursor)));
+  if (oldCursor < oldLines.length)
+    parts.push({
+      kind: "removed",
+      lines: linesRange(oldLines, oldCursor, oldLines.length - oldCursor),
+    });
+  if (newCursor < newLines.length)
+    parts.push({
+      kind: "added",
+      lines: linesRange(newLines, newCursor, newLines.length - newCursor),
+    });
   return parts;
 }
 
@@ -314,12 +339,12 @@ function rebuildParts(
  * at all — a rewrite retires every identity, so the text diff is already the best projection there.
  */
 function refinePartsByAnchor(
-  parts: readonly Diff.Change[],
+  parts: readonly DiffPartLines[],
   oldLines: readonly string[],
   newLines: readonly string[],
   oldHashes: readonly string[],
   newHashes: readonly string[],
-): readonly Diff.Change[] {
+): readonly DiffPartLines[] {
   if (!partsDisagreeByAnchor(parts, oldHashes, newHashes)) return parts;
   const matches = matchLinesByAnchor(oldLines, newLines, oldHashes, newHashes);
   if (matches.length === 0) return parts;
@@ -334,43 +359,66 @@ function lineOffsetBefore(lines: readonly string[], content: string, lineIndex: 
   return offset;
 }
 
+/** Render-line count of `content` without splitting it (mirrors `renderLines`). */
+function renderLineCount(content: string): number {
+  if (content === "") return 0;
+  let count = 0;
+  let index = content.indexOf("\n");
+  while (index !== -1) {
+    count++;
+    index = content.indexOf("\n", index + 1);
+  }
+  return content.endsWith("\n") ? count : count + 1;
+}
+
 /**
- * The trimmed context span as a content slice (#454): byte-identical to joining the
- * span's lines with `\n` plus a trailing `\n`, without materializing the line array
- * or the joined string. Line-offset boundaries land on `\n` or EOF, so the only
- * adjustment is the missing terminator on a final unterminated line.
+ * Convert Myers string parts to line-range parts (#454 round-1). When the
+ * caller-held lines cover both contents exactly, every part is a range over
+ * them (no split at all); otherwise changed/context spans keep the former
+ * split-the-value lines. Cursors start at the trimmed prefix on both sides.
  */
-function contextTextSlice(content: string, start: number, end: number): string {
-  const text = content.slice(start, end);
-  return text === "" || text.endsWith("\n") ? text : `${text}\n`;
-}
-
-function mergeContextPart(
+function myersPartsToLines(
   parts: readonly Diff.Change[],
-  text: string,
-  count: number,
-  atStart: boolean,
-): Diff.Change[] {
-  if (count === 0) return [...parts];
-  const next = [...parts];
-  if (atStart) {
-    const first = next[0];
-    if (first !== undefined && !first.added && !first.removed) {
-      next[0] = { ...first, value: text + first.value, count: (first.count ?? 0) + count };
+  aligned: boolean,
+  oldLines: readonly string[],
+  newLines: readonly string[],
+  oldStart: number,
+  newStart: number,
+): DiffPartLines[] {
+  const out: DiffPartLines[] = [];
+  let oldCursor = oldStart;
+  let newCursor = newStart;
+  for (const part of parts) {
+    const count = partLineCount(part.value);
+    if (part.added) {
+      out.push({
+        kind: "added",
+        lines: aligned
+          ? linesRange(newLines, newCursor, count)
+          : linesArray(renderLines(part.value)),
+      });
+      newCursor += count;
+    } else if (part.removed) {
+      out.push({
+        kind: "removed",
+        lines: aligned
+          ? linesRange(oldLines, oldCursor, count)
+          : linesArray(renderLines(part.value)),
+      });
+      oldCursor += count;
     } else {
-      next.unshift({ value: text, count, added: false, removed: false });
+      out.push({
+        kind: "context",
+        lines: aligned
+          ? linesRange(oldLines, oldCursor, count)
+          : linesArray(renderLines(part.value)),
+      });
+      oldCursor += count;
+      newCursor += count;
     }
-    return next;
   }
-  const last = next[next.length - 1];
-  if (last !== undefined && !last.added && !last.removed) {
-    next[next.length - 1] = { ...last, value: last.value + text, count: (last.count ?? 0) + count };
-  } else {
-    next.push({ value: text, count, added: false, removed: false });
-  }
-  return next;
+  return out;
 }
-
 /**
  * Common leading/trailing line counts, matching both text and (when supplied) line identity. The
  * suffix is trimmed only when its boundary line identity is unique on both sides: Myers pairs on text
@@ -444,7 +492,7 @@ function diffPartsFromLines(
   newLines: readonly string[],
   oldContentHashes: string[] | undefined,
   newContentHashes: string[] | undefined,
-): readonly Diff.Change[] {
+): readonly DiffPartLines[] {
   const anchorsCoverLines =
     Array.isArray(oldContentHashes) &&
     Array.isArray(newContentHashes) &&
@@ -461,36 +509,47 @@ function diffPartsFromLines(
         oldContent.endsWith("\n") || oldLines.length === newLines.length,
       )
     : { prefix: 0, suffix: 0 };
-  let parts: readonly Diff.Change[];
+  const aligned =
+    oldLines.length === renderLineCount(oldContent) &&
+    newLines.length === renderLineCount(newContent);
+  let parts: DiffPartLines[];
   if (bounds.prefix === 0 && bounds.suffix === 0) {
-    parts = Diff.diffLines(oldContent, newContent);
+    parts = myersPartsToLines(
+      Diff.diffLines(oldContent, newContent),
+      aligned,
+      oldLines,
+      newLines,
+      0,
+      0,
+    );
   } else {
     const oldStart = lineOffsetBefore(oldLines, oldContent, bounds.prefix);
     const oldEnd = lineOffsetBefore(oldLines, oldContent, oldLines.length - bounds.suffix);
     const newStart = lineOffsetBefore(newLines, newContent, bounds.prefix);
     const newEnd = lineOffsetBefore(newLines, newContent, newLines.length - bounds.suffix);
-    const middle = Diff.diffLines(
-      oldContent.slice(oldStart, oldEnd),
-      newContent.slice(newStart, newEnd),
+    const middle = myersPartsToLines(
+      Diff.diffLines(oldContent.slice(oldStart, oldEnd), newContent.slice(newStart, newEnd)),
+      aligned,
+      oldLines,
+      newLines,
+      bounds.prefix,
+      bounds.prefix,
     );
-    let merged: Diff.Change[] = [...middle];
-    if (bounds.prefix > 0) {
-      merged = mergeContextPart(
-        merged,
-        contextTextSlice(oldContent, 0, oldStart),
-        bounds.prefix,
-        true,
-      );
-    }
-    if (bounds.suffix > 0) {
-      merged = mergeContextPart(
-        merged,
-        contextTextSlice(oldContent, oldEnd, oldContent.length),
-        bounds.suffix,
-        false,
-      );
-    }
-    parts = merged;
+    // Ref: docs/adr/0018-mutation-pipeline-phase-ordering-is-the-atomicity-contract.md — common edges ride as ranges over caller-held lines (#454 round-1); the renderer coalesces consecutive context parts, so no merged edge string is built or split.
+    parts = [
+      ...(bounds.prefix > 0
+        ? [{ kind: "context", lines: linesRange(oldLines, 0, bounds.prefix) } as DiffPartLines]
+        : []),
+      ...middle,
+      ...(bounds.suffix > 0
+        ? [
+            {
+              kind: "context",
+              lines: linesRange(oldLines, oldLines.length - bounds.suffix, bounds.suffix),
+            } as DiffPartLines,
+          ]
+        : []),
+    ];
   }
   if (!anchorsCoverLines) return parts;
   return refinePartsByAnchor(
@@ -503,13 +562,13 @@ function diffPartsFromLines(
 }
 
 function collectUnservedRemoved(
-  displayLines: string[],
+  displayLines: PartLines,
   firstOldLine: number,
   served: readonly (string | null)[] | undefined,
   out: number[],
 ): void {
   if (served === undefined) return;
-  for (let k = 0; k < displayLines.length; k++) {
+  for (let k = 0; k < displayLines.count; k++) {
     const line = firstOldLine + k;
     if (served[line - 1] === null) out.push(line);
   }
@@ -602,67 +661,82 @@ export function genDiffFromLines(input: GenDiffFromLinesInput): GenDiffResult {
   const unservedRemovedLines: number[] = [];
   let removedLineCount = 0;
 
+  const emitContextLine = (line: string): void => {
+    const hash = effectiveNewHashes[newLineNum - 1];
+    output.push(fmtDiffLine(" ", line, hash));
+    if (hash !== undefined && !dryRun) servedRows.push({ position: newLineNum - 1, hash });
+    newLineNum++;
+    oldLineNum++;
+  };
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i]!;
-    const raw = part.value.split("\n");
-    if (raw.at(-1) === "") raw.pop();
-    const displayLines = raw;
-
-    if (part.added || part.removed) {
+    if (part.kind !== "context") {
       if (firstChangedLine === undefined) firstChangedLine = newLineNum;
-      if (part.added) {
+      if (part.kind === "added") {
         const n = { value: newLineNum };
-        pushAddedLines(displayLines, effectiveNewHashes, n, output, servedRows, dryRun);
+        pushAddedLines(part.lines, effectiveNewHashes, n, output, servedRows, dryRun);
         newLineNum = n.value;
         lastChangedLine = newLineNum - 1;
       } else {
         const o = { value: oldLineNum };
-        collectUnservedRemoved(displayLines, oldLineNum, served, unservedRemovedLines);
-        pushRemovedLines(displayLines, oldContentHashes, o, output, served);
-        removedLineCount += displayLines.length;
+        collectUnservedRemoved(part.lines, oldLineNum, served, unservedRemovedLines);
+        pushRemovedLines(part.lines, oldContentHashes, o, output, served);
+        removedLineCount += part.lines.count;
         oldLineNum = o.value;
         lastChangedLine = newLineNum;
       }
-      if (lastChangedLine < (firstChangedLine ?? lastChangedLine)) {
+      if (lastChangedLine < (firstChangedLine ?? lastChangedLine))
         lastChangedLine = firstChangedLine;
-      }
       lastWasChange = true;
       continue;
     }
-
-    const nextPartIsChange = i < parts.length - 1 && (parts[i + 1]!.added || parts[i + 1]!.removed);
+    // Ref: docs/adr/0018-mutation-pipeline-phase-ordering-is-the-atomicity-contract.md — consecutive context parts form ONE run (#454 round-1): only boundary rows materialize; the interior advances cursors by count alone.
+    const segments: PartLines[] = [part.lines];
+    let runEnd = i + 1;
+    while (runEnd < parts.length && parts[runEnd]!.kind === "context") {
+      segments.push(parts[runEnd]!.lines);
+      runEnd++;
+    }
+    const total = segments.reduce((sum, segment) => sum + segment.count, 0);
+    const nextPartIsChange = runEnd < parts.length;
     if (lastWasChange || nextPartIsChange) {
-      const { linesToShow, skipStart, skipMiddle } = contextLinesToShow(
-        displayLines,
-        lastWasChange,
-        nextPartIsChange,
-        contextLines,
-      );
-
+      let showFirst = 0;
+      let showLast = 0;
+      let skipStart = 0;
+      let skipMiddle = 0;
+      let skipEnd = 0;
+      if (!lastWasChange) {
+        showLast = Math.min(total, contextLines);
+        skipStart = total - showLast;
+      } else if (nextPartIsChange && total > contextLines * 2) {
+        showFirst = contextLines;
+        showLast = contextLines;
+        skipMiddle = total - contextLines * 2;
+      } else if (!nextPartIsChange && total > contextLines) {
+        showFirst = contextLines;
+        skipEnd = total - contextLines;
+      } else {
+        showFirst = total;
+      }
       if (skipStart > 0) {
         output.push(" ...");
         newLineNum += skipStart;
         oldLineNum += skipStart;
       }
-      for (const line of linesToShow) {
-        if (isUntouchedMarker(line)) {
-          output.push(` ... [${skipMiddle} lines untouched] ...`);
-          newLineNum += skipMiddle;
-          oldLineNum += skipMiddle;
-          continue;
-        }
-        const hash = effectiveNewHashes[newLineNum - 1];
-        output.push(fmtDiffLine(" ", line, hash));
-        if (hash !== undefined && !dryRun) {
-          servedRows.push({ position: newLineNum - 1, hash });
-        }
-        newLineNum++;
-        oldLineNum++;
+      for (const line of firstContextLines(segments, showFirst)) emitContextLine(line);
+      if (skipMiddle > 0) {
+        output.push(` ... [${skipMiddle} lines untouched] ...`);
+        newLineNum += skipMiddle;
+        oldLineNum += skipMiddle;
       }
+      for (const line of lastContextLines(segments, showLast)) emitContextLine(line);
+      newLineNum += skipEnd;
+      oldLineNum += skipEnd;
     } else {
-      newLineNum += displayLines.length;
-      oldLineNum += displayLines.length;
+      newLineNum += total;
+      oldLineNum += total;
     }
+    i = runEnd - 1;
     lastWasChange = false;
   }
 

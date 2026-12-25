@@ -2,16 +2,18 @@ import { open as fsOpen, stat as fsStat } from "node:fs/promises";
 import { fileTypeFromBuffer } from "file-type";
 import { MAX_BYTES, SNIFF_BYTES } from "../constants.js";
 import { DomainError } from "../domain-errors.js";
+import { walkLines } from "./line-walker.js";
 
 const IMG_TYPES = new Set<string>(["image/jpeg", "image/png", "image/gif", "image/webp"]);
 /**
- * Single-read ceiling (#454): at or under this size the whole file is read in one
- * allocated buffer; above it, decoding streams in 256 KiB chunks so memory stays
- * bounded by the chunk plus the materialized text, never by a second full copy
- * taken chunk-by-chunk at sniff size. The `MAX_BYTES` stat refusal still fires
- * before any read, so a 100 MB file is refused early either way.
+ * Raw-retention ceiling (#454 round-1): a `rawOnly` load retains the file bytes
+ * only when the `stat(2)` size is at or under this ceiling, so a window decode
+ * can run from memory. Above it the load still scans incrementally (newline
+ * count + UTF-8 validity, aborting `E_LARGE_FILE` mid-stream) but retains no
+ * buffer; callers that then need the text re-read through the streaming path.
+ * The `MAX_BYTES` stat refusal still fires before any read.
  */
-const SINGLE_READ_MAX_BYTES = 1024 * 1024;
+const RAW_RETAIN_MAX_BYTES = 1024 * 1024;
 const STREAM_CHUNK_BYTES = 256 * 1024;
 
 const TEXT_TYPES = new Set<string>([
@@ -74,7 +76,7 @@ interface LFileText {
   text: string;
   stats?: FileStats;
   hadUtf8DecodeErrors?: true;
-  /** Raw file bytes, retained only when the caller asked (#454); absent otherwise. */
+  /** Raw file bytes, retained only on a `rawOnly` load at or under the retention ceiling (#454). */
   rawBytes?: Uint8Array;
   /** Raw `0x0a` byte count, counted before decode when raw bytes were read (#454). */
   newlineCount?: number;
@@ -89,13 +91,64 @@ export type LFile =
 export interface LoadFileOptions {
   maxLines?: number;
   displayPath?: string;
-  /** Retain the raw bytes on the returned text file (#454), for suspect checks and window decode. */
-  retainRawBytes?: boolean;
   /**
    * Read raw bytes without decoding (`text` is `""`); the caller decodes via
    * `decodeUtf8RawBytes`/`decodeRawWindows`. Binary/directory verdicts are unchanged.
    */
   rawOnly?: boolean;
+}
+
+/**
+ * Incremental exact UTF-8 validator (#454 round-1): a DFA over raw bytes, fed
+ * chunk by chunk during the load scan. Rejects overlong forms, surrogates,
+ * code points past U+10FFFF, stray continuations, and a truncated final
+ * sequence — the cases a decoded-length comparison misses (e.g. `F0 90 80`
+ * decodes to one U+FFFD, exactly 3 bytes, the same length as the input).
+ * Once invalid, the verdict stays invalid; scanning continues so newline
+ * counting and the `E_LARGE_FILE` abort are unaffected.
+ */
+class Utf8Validator {
+  valid = true;
+  private remaining = 0;
+  private lo = 0x80;
+  private hi = 0xbf;
+
+  feedByte(byte: number): void {
+    if (this.remaining === 0) {
+      if (byte < 0x80) return;
+      if (byte >= 0xc2 && byte <= 0xdf) this.expect(1, 0x80, 0xbf);
+      else if (byte === 0xe0) this.expect(2, 0xa0, 0xbf);
+      else if (byte === 0xed) this.expect(2, 0x80, 0x9f);
+      else if (byte === 0xf0) this.expect(3, 0x90, 0xbf);
+      else if (byte === 0xf4) this.expect(3, 0x80, 0x8f);
+      else if ((byte >= 0xe1 && byte <= 0xef) || (byte >= 0xf1 && byte <= 0xf3))
+        this.expect(byte >= 0xf1 ? 3 : 2, 0x80, 0xbf);
+      else this.valid = false;
+      return;
+    }
+    if (byte < this.lo || byte > this.hi) {
+      this.valid = false;
+      this.remaining = 0;
+      return;
+    }
+    this.remaining--;
+    this.lo = 0x80;
+    this.hi = 0xbf;
+  }
+
+  feed(bytes: Uint8Array): void {
+    for (let i = 0; i < bytes.length; i++) this.feedByte(bytes[i]!);
+  }
+
+  finish(): boolean {
+    return this.valid && this.remaining === 0;
+  }
+
+  private expect(remaining: number, lo: number, hi: number): void {
+    this.remaining = remaining;
+    this.lo = lo;
+    this.hi = hi;
+  }
 }
 
 export async function loadFileKindAndText(
@@ -128,9 +181,7 @@ export async function loadFileKindAndText(
         kind: "text",
         text: "",
         stats: pathStat,
-        ...(options?.retainRawBytes === true || options?.rawOnly === true
-          ? { rawBytes: new Uint8Array(0), newlineCount: 0 }
-          : {}),
+        ...(options?.rawOnly === true ? { rawBytes: new Uint8Array(0), newlineCount: 0 } : {}),
       };
     }
 
@@ -145,36 +196,72 @@ export async function loadFileKindAndText(
     const detectedMimeType = (await fileTypeFromBuffer(sample))?.mime;
     const mimeFile = mimeToLFile(detectedMimeType);
     if (mimeFile) return mimeFile;
-    const retainRaw = options?.retainRawBytes === true || options?.rawOnly === true;
-    if (retainRaw) {
-      const rawBytes = await readRawBytes(fileHandle, pathStat.size);
-      const newlineCount = countNewlineBytes(rawBytes);
-      if (options?.maxLines !== undefined && newlineCount > options.maxLines) {
-        throw new DomainError("E_LARGE_FILE", {
-          path: options.displayPath ?? filePath,
-          limitKind: "lines",
-          limit: options.maxLines,
-        });
+    if (options?.rawOnly === true) {
+      // Ref: docs/spec/search-and-read-evolution.md — bounded raw scan (#454 round-1): read to EOF
+      const validator = new Utf8Validator();
+      let newlineCount = 0;
+      let retaining = pathStat.size <= RAW_RETAIN_MAX_BYTES;
+      const retainedParts: Uint8Array[] = retaining ? [sample] : [];
+      let retainedBytes = retaining ? sample.byteLength : 0;
+      const scanChunk = (chunk: Uint8Array): void => {
+        validator.feed(chunk);
+        newlineCount += countNewlineBytes(chunk);
+        if (options.maxLines !== undefined && newlineCount > options.maxLines) {
+          throw new DomainError("E_LARGE_FILE", {
+            path: options.displayPath ?? filePath,
+            limitKind: "lines",
+            limit: options.maxLines,
+          });
+        }
+      };
+      scanChunk(sample);
+      const chunkBuffer = Buffer.alloc(STREAM_CHUNK_BYTES);
+      let position = bytesRead;
+      while (true) {
+        const { bytesRead: chunkBytesRead } = await fileHandle.read(
+          chunkBuffer,
+          0,
+          STREAM_CHUNK_BYTES,
+          position,
+        );
+        if (chunkBytesRead === 0) break;
+        const chunk = chunkBuffer.subarray(0, chunkBytesRead);
+        scanChunk(chunk);
+        if (retaining) {
+          retainedBytes += chunkBytesRead;
+          if (retainedBytes > RAW_RETAIN_MAX_BYTES) {
+            retaining = false;
+            retainedParts.length = 0;
+          } else {
+            retainedParts.push(Buffer.from(chunk));
+          }
+        }
+        position += chunkBytesRead;
       }
-      if (options?.rawOnly === true) {
-        return { kind: "text", text: "", stats: pathStat, rawBytes, newlineCount };
-      }
-      const decoded = decodeUtf8RawBytes(rawBytes);
+      const hadUtf8DecodeErrors = !validator.finish();
       return {
         kind: "text",
-        text: decoded.text,
+        text: "",
         stats: pathStat,
-        ...(decoded.hadUtf8DecodeErrors ? { hadUtf8DecodeErrors: true as const } : {}),
-        rawBytes,
         newlineCount,
+        ...(hadUtf8DecodeErrors ? { hadUtf8DecodeErrors: true as const } : {}),
+        ...(retaining
+          ? {
+              rawBytes:
+                retainedParts.length === 1
+                  ? retainedParts[0]!
+                  : Buffer.concat(retainedParts.map((part) => Buffer.from(part))),
+            }
+          : {}),
       };
     }
 
     const decoder = new TextDecoder("utf-8", { fatal: false, ignoreBOM: true });
-    let utf8Suspect = false;
+    const validator = new Utf8Validator();
     let newlineCount = 0;
     const parts: string[] = [];
-    function trackRawNewlines(chunk: Uint8Array): void {
+    function scanChunk(chunk: Uint8Array): void {
+      validator.feed(chunk);
       if (options?.maxLines === undefined) return;
       newlineCount += countNewlineBytes(chunk);
       if (newlineCount > options.maxLines) {
@@ -186,9 +273,8 @@ export async function loadFileKindAndText(
       }
     }
     function decodeChunk(chunk: Uint8Array, stream: boolean): string {
-      trackRawNewlines(chunk);
+      scanChunk(chunk);
       const decoded = decoder.decode(chunk, { stream });
-      if (!utf8Suspect && decoded.includes("\uFFFD")) utf8Suspect = true;
       return decoded;
     }
 
@@ -209,8 +295,8 @@ export async function loadFileKindAndText(
     parts.push(decodeChunk(new Uint8Array(0), false));
 
     const text = parts.join("");
-    // Ref: docs/spec/search-and-read-evolution.md — no re-read for the suspect check: valid UTF-8 round-trips byte-length-exactly, lossy decode does not (same edge as the former re-encode comparison).
-    const hadUtf8DecodeErrors = utf8Suspect && Buffer.byteLength(text, "utf-8") !== pathStat.size;
+    // Ref: docs/spec/search-and-read-evolution.md — exact DFA verdict over the raw chunks (no decoded-length proxy, which misses truncations that re-encode to the same byte length).
+    const hadUtf8DecodeErrors = !validator.finish();
     return {
       kind: "text",
       text,
@@ -232,35 +318,17 @@ function countNewlineBytes(bytes: Uint8Array): number {
   return count;
 }
 
-async function readRawBytes(
-  handle: Awaited<ReturnType<typeof fsOpen>>,
-  size: number,
-): Promise<Uint8Array> {
-  const buffer = Buffer.alloc(size);
-  let filled = 0;
-  while (filled < size) {
-    const { bytesRead } = await handle.read(
-      buffer,
-      filled,
-      Math.min(size - filled, SINGLE_READ_MAX_BYTES),
-      filled,
-    );
-    if (bytesRead === 0) break;
-    filled += bytesRead;
-  }
-  return filled === size ? buffer : buffer.subarray(0, filled);
-}
-
-/** Lossy UTF-8 decode of retained raw bytes, with the decode-error verdict the
- * streaming path reaches via re-encoded byte length (#454). `ignoreBOM: true`
- * matches the load path: a BOM survives as `\uFEFF` for the decode pass to strip. */
+/** Lossy UTF-8 decode of retained raw bytes, with the exact DFA decode-error
+ * verdict (#454 round-1). `ignoreBOM: true` matches the load path: a BOM
+ * survives as `\uFEFF` for the decode pass to strip. */
 export function decodeUtf8RawBytes(raw: Uint8Array): {
   text: string;
   hadUtf8DecodeErrors: boolean;
 } {
   const text = new TextDecoder("utf-8", { fatal: false, ignoreBOM: true }).decode(raw);
-  const hadUtf8DecodeErrors =
-    text.includes("\uFFFD") && !Buffer.from(text, "utf-8").equals(Buffer.from(raw));
+  const validator = new Utf8Validator();
+  validator.feed(raw);
+  const hadUtf8DecodeErrors = !validator.finish();
   return { text, hadUtf8DecodeErrors };
 }
 
@@ -271,18 +339,23 @@ export interface RawLineScan {
   crCount: number;
   splitCount: number;
   hasBom: boolean;
+  /** File-level exact UTF-8 validity over ALL raw bytes, window or not (#454 round-1). */
+  hadUtf8DecodeErrors: boolean;
 }
 
 export function scanRawLineBytes(raw: Uint8Array): RawLineScan {
   let lfCount = 0;
   let crCount = 0;
+  const validator = new Utf8Validator();
   for (let i = 0; i < raw.length; i++) {
-    if (raw[i] === 0x0a) lfCount++;
-    else if (raw[i] === 0x0d) crCount++;
+    const byte = raw[i]!;
+    validator.feedByte(byte);
+    if (byte === 0x0a) lfCount++;
+    else if (byte === 0x0d) crCount++;
   }
   const splitCount = raw.length === 0 ? 1 : raw[raw.length - 1] === 0x0a ? lfCount : lfCount + 1;
   const hasBom = raw.length >= 3 && raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf;
-  return { lfCount, crCount, splitCount, hasBom };
+  return { lfCount, crCount, splitCount, hasBom, hadUtf8DecodeErrors: !validator.finish() };
 }
 
 /**
@@ -321,21 +394,13 @@ export function decodeRawWindows(
   if (wantedEnds.has(line)) ends.set(line, raw.length);
 
   const decoder = new TextDecoder("utf-8", { fatal: false, ignoreBOM: true });
-  const parts: string[] = [];
   const lineTexts = new Map<number, string>();
-  let hadUtf8DecodeErrors = false;
-  let cursor = 0;
   for (const range of ranges) {
-    if (range.start > cursor) parts.push("\n".repeat(range.start - cursor));
     const startOff = starts.get(range.start);
     const endOff = ends.get(range.end - 1);
     if (startOff !== undefined && endOff !== undefined && range.end > range.start) {
       const segment = raw.subarray(startOff, endOff);
       const text = decoder.decode(segment);
-      if (text.includes("\uFFFD") && !Buffer.from(text, "utf-8").equals(Buffer.from(segment))) {
-        hadUtf8DecodeErrors = true;
-      }
-      parts.push(text);
       let segLine = range.start + 1;
       let segStart = 0;
       for (;;) {
@@ -346,16 +411,25 @@ export function decodeRawWindows(
         segStart = segBreak + 1;
       }
     }
-    cursor = Math.max(cursor, range.end);
   }
-  if (cursor < scan.splitCount) parts.push("\n".repeat(scan.splitCount - cursor));
+  // Ref: docs/spec/search-and-read-evolution.md — exact splitCount-sized emitter (#454 round-1): one slot per split line joined by `\n` plus the trailing terminator when the last byte is LF; padding-by-repeated-newlines lost terminators at segment edges.
+  const syntheticParts: string[] = [];
+  for (let index = 0; index < scan.splitCount; index++) {
+    if (index > 0) syntheticParts.push("\n");
+    syntheticParts.push(lineTexts.get(index + 1) ?? "");
+  }
+  if (raw.length > 0 && raw[raw.length - 1] === 0x0a) syntheticParts.push("\n");
+  const syntheticText = syntheticParts.join("");
+  if (walkLines(syntheticText).total !== scan.splitCount) {
+    throw new Error("synthetic window text line total diverges from the raw split count");
+  }
   return {
-    syntheticText: parts.join(""),
+    syntheticText,
     lineTexts,
     lfCount: scan.lfCount,
     crCount: scan.crCount,
     splitCount: scan.splitCount,
-    hadUtf8DecodeErrors,
+    hadUtf8DecodeErrors: scan.hadUtf8DecodeErrors,
   };
 }
 

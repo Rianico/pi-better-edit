@@ -937,7 +937,8 @@ export async function adoptStatSnapshotFor(
             meta === null ||
             meta.path !== adoption.path ||
             meta.snapshotId !== row.snapshot_id ||
-            meta.snapshotHash !== row.snapshot_hash
+            meta.snapshotHash !== row.snapshot_hash ||
+            adoption.view.lineCount !== row.line_count
           ) {
             return null;
           }

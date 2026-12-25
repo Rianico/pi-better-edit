@@ -85,4 +85,32 @@ describe("genDiffFromLines parity (#454)", () => {
     expect(result.firstChangedLine).toBe(41);
     expect(result.lastChangedLine).toBe(41);
   });
+
+  it("never splits the full common prefix/suffix edges (range parts, #454 round-1)", () => {
+    const prefix = Array.from({ length: 20_000 }, (_, i) => `prefix-line-${i}`);
+    const suffix = Array.from({ length: 20_000 }, (_, i) => `suffix-line-${i}`);
+    const oldContent = `${prefix.join("\n")}\nold\n${suffix.join("\n")}\n`;
+    const newContent = `${prefix.join("\n")}\nnew\n${suffix.join("\n")}\n`;
+    const receivers: number[] = [];
+    const original = String.prototype.split;
+    String.prototype.split = function (this: string, separator?: string | RegExp, limit?: number) {
+      if (separator === "\n") receivers.push(this.length);
+      return Reflect.apply(original, this, [separator, limit]) as string[];
+    } as typeof String.prototype.split;
+    try {
+      const result = genDiffFromLines({
+        oldContent,
+        newContent,
+        oldLines: [...prefix, "old", ...suffix],
+        newLines: [...prefix, "new", ...suffix],
+        contextLines: 1,
+        newContentHashes: H(40_002),
+        oldContentHashes: H(40_002),
+      });
+      expect(result.diff).toContain("new");
+    } finally {
+      String.prototype.split = original;
+    }
+    expect(Math.max(...receivers, 0)).toBeLessThan(1000);
+  });
 });

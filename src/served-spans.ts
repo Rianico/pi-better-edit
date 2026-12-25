@@ -10,6 +10,7 @@
  * 0-indexed internally while every consumer-facing surface counts lines from 1.
  */
 import type { ServedRow } from "./domain-errors.js";
+import { reportDiagnostic } from "./diagnostics.js";
 
 /** One maximal contiguous run of served lines. */
 export interface ServedSpan {
@@ -105,8 +106,9 @@ export function notifyServedSpans(notification: ServedSpanNotification): void {
   for (const observer of snapshot) {
     try {
       observer(notification);
-    } catch {
+    } catch (error) {
       // Ref: docs/spec/search-and-read-evolution.md — one throwing observer must not starve the others (see the fan-out contract above).
+      reportDiagnostic("served-spans", "observer threw during served-span notification:", error);
     }
   }
 }

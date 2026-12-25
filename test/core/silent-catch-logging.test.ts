@@ -9,6 +9,11 @@ import { loadHashStore, shutdownHashStore } from "../../src/hash-store.js";
 import { createSessionHandle } from "../../src/served-session/session.js";
 import * as snapshotStore from "../../src/snapshot-store";
 import {
+  addServedSpanObserver,
+  clearServedSpanObserversForTests,
+  notifyServedSpans,
+} from "../../src/served-spans.js";
+import {
   getWritableTempRoot,
   materializedLineHashes,
   setupIntegrationTest,
@@ -176,6 +181,28 @@ describe("issue #121 — silent catches log with context and stay best-effort", 
       } finally {
         store.db.exec("DROP TRIGGER IF EXISTS undo_mirror_boom");
       }
+    });
+  });
+
+  it("served-spans observer failure logs once and keeps the fan-out (best-effort)", async () => {
+    await withTempHome(async () => {
+      const seen: string[] = [];
+      addServedSpanObserver(() => {
+        seen.push("boom");
+        throw new Error("observer exploded");
+      });
+      addServedSpanObserver(() => seen.push("after"));
+      try {
+        notifyServedSpans({
+          filePath: "/tmp/served-spans-454.ts",
+          spans: [{ startLine: 1, lineCount: 1 }],
+          source: "read",
+        });
+      } finally {
+        clearServedSpanObserversForTests();
+      }
+      expect(seen).toEqual(["boom", "after"]);
+      expect(diagnosticMessages(/observer threw during served-span notification/i)).toHaveLength(1);
     });
   });
 });
