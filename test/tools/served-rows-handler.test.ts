@@ -162,8 +162,9 @@ describe("served-rows tool_result handler", () => {
         ctx,
       );
       expect(undoResult.isError).toBeFalsy();
-      expect(undoResult.details.servedRows).toBeDefined();
-      expect(undoResult.details.servedRows.length).toBeGreaterThan(0);
+      // SAFETY: #455 — undo records its serves dense-bound in its own materialization, so no
+      // SAFETY: per-line rows ride the result details for the handler to re-record.
+      expect(undoResult.details.servedRows).toBeUndefined();
 
       const result = await handler!(
         {
@@ -178,12 +179,7 @@ describe("served-rows tool_result handler", () => {
       expect(result).toBeDefined();
 
       const served = getServed(store, "test-session", filePath);
-      expect(served).toEqual(overlay(undoResult.details.servedRows));
-      if (JSON.stringify(served) !== JSON.stringify(originalHashes)) {
-        expect(served).toHaveLength(originalHashes.length);
-      } else {
-        expect(served).toEqual(originalHashes);
-      }
+      expect(served).toEqual(originalHashes);
 
       const unchanged = [originalHashes[0]!, originalHashes[2]!];
       const restored = loadLeases(store, "test-session", filePath).filter((lease) =>

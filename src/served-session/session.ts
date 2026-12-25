@@ -30,8 +30,15 @@ import {
   prepareSnapshotLineage,
   snapshotLineageLineIdsPresentIn,
   validatedSnapshotLineageMatches,
+  snapshotLineageAnchorsMatch,
   type ValidatedSnapshotLineage,
 } from "../snapshot-lineage.js";
+import {
+  decodeMirrorPayload,
+  dedupServedAnchors,
+  encodeSpansPayload,
+  type ServedMirrorMode,
+} from "./mirror-codec.js";
 
 export function sessionKeyFor(ctx?: { sessionManager?: { getSessionId(): string } }): string {
   const fromSession = ctx?.sessionManager?.getSessionId();
@@ -42,8 +49,26 @@ export function sessionKeyFor(ctx?: { sessionManager?: { getSessionId(): string 
 }
 
 interface ServedStmts {
-  metaGetHashes: (sessionKey: string, path: string) => { hashes: string | null } | undefined;
-  metaUpsertHashes: (sessionKey: string, path: string, hashes: string, updatedAt: number) => void;
+  metaGetHashes: (
+    sessionKey: string,
+    path: string,
+  ) =>
+    | {
+        hashes: string | null;
+        mirror_mode: string | null;
+        mirror_snapshot_id: number | null;
+        mirror_snapshot_hash: string | null;
+      }
+    | undefined;
+  metaUpsertMirror: (
+    sessionKey: string,
+    path: string,
+    mode: ServedMirrorMode | null,
+    snapshotId: number | null,
+    snapshotHash: string | null,
+    payload: string | null,
+    updatedAt: number,
+  ) => void;
   metaGetBlocked: (
     sessionKey: string,
     path: string,
@@ -60,6 +85,7 @@ interface ServedStmts {
   metaExpiredHashesExist: (updatedBefore: number) => boolean;
   snapshotByHash: (path: string, snapshotHash: string) => LeaseSnapshot | undefined;
   lineageAnchorsOf: (snapshotId: number) => LeaseLineageRow[];
+  snapshotAnchorsMatch: (snapshotId: number, anchors: readonly string[]) => boolean;
   /**
    * The lineage rows for exactly these line numbers (docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md): decodes only the
    * requested line numbers from the snapshot's single packed lineage BLOB (the BLOB is selected whole;
@@ -149,6 +175,7 @@ interface LeaseGrant {
 interface LeaseSnapshot {
   snapshot_id: number;
   snapshot_hash: string;
+  line_count: number;
 }
 
 interface LeaseLineageRow {
@@ -212,8 +239,8 @@ interface CachedServedMirror {
 }
 
 /**
- * Hits are validated against the exact stored raw string, which determines both JSON.parse and
- * isValidServedList, so a hit is valid by construction across turns, connections and processes.
+ * Hits are validated against the exact stored raw payload (or, for a dense row, its bound
+ * snapshot identity), which determines the mirror decode, so a hit is valid by construction.
  * Every hashes-column write clears this bounded map as well.
  */
 const SERVED_MIRROR_CACHE_MAX_ENTRIES = 8;
@@ -233,11 +260,11 @@ function invalidateServedMirrorCache(db: DatabaseSync): void {
 
 function buildStmts(db: DatabaseSync): ServedStmts {
   const metaGetHashesStmt = db.prepare(
-    "SELECT hashes FROM served_session_meta WHERE session_id = ? AND file_path = ?",
+    "SELECT hashes, mirror_mode, mirror_snapshot_id, mirror_snapshot_hash FROM served_session_meta WHERE session_id = ? AND file_path = ?",
   );
-  const metaUpsertHashesStmt = db.prepare(
-    "INSERT INTO served_session_meta (session_id, file_path, hashes, updated_at) VALUES (?, ?, ?, ?) " +
-      "ON CONFLICT(session_id, file_path) DO UPDATE SET hashes = excluded.hashes, updated_at = excluded.updated_at",
+  const metaUpsertMirrorStmt = db.prepare(
+    "INSERT INTO served_session_meta (session_id, file_path, hashes, mirror_mode, mirror_snapshot_id, mirror_snapshot_hash, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) " +
+      "ON CONFLICT(session_id, file_path) DO UPDATE SET hashes = excluded.hashes, mirror_mode = excluded.mirror_mode, mirror_snapshot_id = excluded.mirror_snapshot_id, mirror_snapshot_hash = excluded.mirror_snapshot_hash, updated_at = excluded.updated_at",
   );
   const metaGetBlockedStmt = db.prepare(
     "SELECT blocked_hashes FROM served_session_meta WHERE session_id = ? AND file_path = ?",
@@ -257,10 +284,10 @@ function buildStmts(db: DatabaseSync): ServedStmts {
       "ON CONFLICT(session_id, file_path) DO UPDATE SET epoch_id = excluded.epoch_id, updated_at = excluded.updated_at",
   );
   const metaPruneHashesOlderThanStmt = db.prepare(
-    "UPDATE served_session_meta SET hashes = NULL WHERE hashes IS NOT NULL AND updated_at < ?",
+    "UPDATE served_session_meta SET hashes = NULL, mirror_mode = NULL, mirror_snapshot_id = NULL, mirror_snapshot_hash = NULL WHERE (hashes IS NOT NULL OR mirror_mode IS NOT NULL) AND updated_at < ?",
   );
   const metaExpiredHashesExistStmt = db.prepare(
-    "SELECT 1 AS one FROM served_session_meta WHERE hashes IS NOT NULL AND updated_at < ? LIMIT 1",
+    "SELECT 1 AS one FROM served_session_meta WHERE (hashes IS NOT NULL OR mirror_mode IS NOT NULL) AND updated_at < ? LIMIT 1",
   );
   const lineageBySnapshotStmt = db.prepare(
     "SELECT snapshot_id, snapshot_hash, lineage, line_count FROM file_snapshots WHERE snapshot_id = ?",
@@ -309,7 +336,7 @@ function buildStmts(db: DatabaseSync): ServedStmts {
     "SELECT anchor, canon_hash FROM served_leases WHERE session_id = ? AND file_path = ?",
   );
   const snapshotByHashStmt = db.prepare(
-    "SELECT snapshot_id, snapshot_hash FROM file_snapshots " +
+    "SELECT snapshot_id, snapshot_hash, line_count FROM file_snapshots " +
       "WHERE path = ? AND snapshot_hash = ? AND committed = 1 AND anchor_generation = ?",
   );
   const leaseGetStmt = db.prepare(
@@ -428,11 +455,26 @@ function buildStmts(db: DatabaseSync): ServedStmts {
   return {
     // SAFETY: `node:sqlite` returns untyped rows; the SELECT above lists exactly `hashes`.
     metaGetHashes: (...params) =>
-      metaGetHashesStmt.get(...params) as { hashes: string | null } | undefined,
-    metaUpsertHashes: (sessionKey, path, hashes, updatedAt) => {
+      metaGetHashesStmt.get(...params) as
+        | {
+            hashes: string | null;
+            mirror_mode: string | null;
+            mirror_snapshot_id: number | null;
+            mirror_snapshot_hash: string | null;
+          }
+        | undefined,
+    metaUpsertMirror: (sessionKey, path, mode, snapshotId, snapshotHash, payload, updatedAt) => {
       try {
         withBusyRetry(() => {
-          metaUpsertHashesStmt.run(sessionKey, path, hashes, updatedAt);
+          metaUpsertMirrorStmt.run(
+            sessionKey,
+            path,
+            payload,
+            mode,
+            snapshotId,
+            snapshotHash,
+            updatedAt,
+          );
         });
       } finally {
         invalidateServedMirrorCache(db);
@@ -475,6 +517,10 @@ function buildStmts(db: DatabaseSync): ServedStmts {
       snapshotByHashStmt.get(path, snapshotHash, ANCHOR_GENERATION) as LeaseSnapshot | undefined,
     lineageForLines,
     lineageAnchorsOf,
+    snapshotAnchorsMatch: (snapshotId, anchors) => {
+      const row = lineageRowOf(snapshotId);
+      return row !== undefined && snapshotLineageAnchorsMatch(row.lineage, anchors);
+    },
     leaseUpsertMany: (sessionKey, path, snapshotHash, updatedAt, grants) => {
       if (grants.length === 0) return false;
       return withBusyRetry(() => {
@@ -628,10 +674,29 @@ export function ensureServedSchema(db: DatabaseSync): void {
       "hashes TEXT, " +
       "blocked_hashes TEXT, " +
       "epoch_id TEXT, " +
+      "mirror_mode TEXT, " +
+      "mirror_snapshot_id INTEGER, " +
+      "mirror_snapshot_hash TEXT, " +
       "updated_at INTEGER NOT NULL, " +
       "PRIMARY KEY (session_id, file_path)" +
       ")",
   );
+  // SAFETY: node:sqlite returns untyped rows; the PRAGMA lists exactly `name`.
+  const columns = new Set(
+    (db.prepare("PRAGMA table_info(served_session_meta)").all() as { name: string }[]).map(
+      (row) => row.name,
+    ),
+  );
+  const additions: readonly (readonly [string, string])[] = [
+    ["mirror_mode", "TEXT"],
+    ["mirror_snapshot_id", "INTEGER"],
+    ["mirror_snapshot_hash", "TEXT"],
+  ];
+  for (const [column, definition] of additions) {
+    if (columns.has(column)) continue;
+    // pi-lens-ignore: sql-injection -- column/definition come from the closed literal list above
+    db.exec(`ALTER TABLE served_session_meta ADD COLUMN ${column} ${definition}`);
+  }
 }
 
 /**
@@ -671,15 +736,6 @@ onStoreOpen((db) => {
   pruneExpiredMirrorRows(db);
   vacuumSnapshots(db);
 });
-
-function isValidServedList(value: unknown): value is (string | null)[] {
-  if (!Array.isArray(value)) return false;
-  for (const entry of value) {
-    if (entry === null) continue;
-    if (!isAnchorSpelling(entry)) return false;
-  }
-  return true;
-}
 
 function isValidHashList(value: unknown): value is string[] {
   if (!Array.isArray(value)) return false;
@@ -874,36 +930,151 @@ function rememberServedMirror(
   }
 }
 
+interface MirrorRowView {
+  readonly values: readonly (string | null)[];
+  readonly mode: string | null;
+  readonly snapshotId: number | null;
+  readonly snapshotHash: string | null;
+}
+
+const EMPTY_MIRROR_VIEW: MirrorRowView = {
+  values: EMPTY_SERVED_MIRROR,
+  mode: null,
+  snapshotId: null,
+  snapshotHash: null,
+};
+
 /**
- * Validated served mirror for internal readers as a frozen view. Callers that hand an array
- * outside the module use `getServedInner`, which returns a fresh copy.
+ * SAFETY: the stored mirror row as a frozen view plus its representation binding. A dense row is
+ * derived from its bound committed snapshot — re-verified by path, hash and id on every read, so a
+ * missing, mismatched or corrupt binding drops the served state instead of serving wrong anchors.
+ * Payload rows (legacy array or spans) decode by sniffed form. Callers that hand an array outside
+ * the module use `getServedInner`, which returns a fresh copy.
  */
+function readMirrorRow(store: HashStore, sessionKey: string, path: string): MirrorRowView {
+  const stmts = servedStmts(store.db);
+  const row = stmts.metaGetHashes(sessionKey, path);
+  if (!row) return EMPTY_MIRROR_VIEW;
+  if (row.mirror_mode === "dense") {
+    const { mirror_snapshot_id: snapshotId, mirror_snapshot_hash: snapshotHash } = row;
+    // Ref: https://github.com/Rianico/pi-better-edit/issues/455 — dense rows carry no payload; non-NULL hashes fails closed as corrupt.
+    if (row.hashes !== null) {
+      dropServedState(store, sessionKey, path);
+      return EMPTY_MIRROR_VIEW;
+    }
+    if (snapshotId === null || snapshotHash === null) {
+      dropServedState(store, sessionKey, path);
+      return EMPTY_MIRROR_VIEW;
+    }
+    const bound = stmts.snapshotByHash(path, snapshotHash);
+    if (!bound || bound.snapshot_id !== snapshotId) {
+      dropServedState(store, sessionKey, path);
+      return EMPTY_MIRROR_VIEW;
+    }
+    const raw = `dense:${snapshotId}:${snapshotHash}`;
+    const cached = cachedServedMirror(store.db, sessionKey, path, raw);
+    if (cached !== undefined) {
+      return { values: cached, mode: "dense", snapshotId, snapshotHash };
+    }
+    const anchors = stmts.lineageAnchorsOf(snapshotId).map((entry) => entry.anchor);
+    if (anchors.length !== bound.line_count) {
+      dropServedState(store, sessionKey, path);
+      return EMPTY_MIRROR_VIEW;
+    }
+    const values = Object.freeze(dedupServedAnchors(anchors));
+    rememberServedMirror(store.db, sessionKey, path, raw, values);
+    return { values, mode: "dense", snapshotId, snapshotHash };
+  }
+  if (row.hashes === null) return EMPTY_MIRROR_VIEW;
+  const cached = cachedServedMirror(store.db, sessionKey, path, row.hashes);
+  if (cached !== undefined) {
+    return { values: cached, mode: row.mirror_mode, snapshotId: null, snapshotHash: null };
+  }
+  const parsed = decodeMirrorPayload(row.hashes);
+  if (parsed !== undefined) {
+    const values = Object.freeze(parsed);
+    rememberServedMirror(store.db, sessionKey, path, row.hashes, values);
+    return { values, mode: row.mirror_mode, snapshotId: null, snapshotHash: null };
+  }
+  dropServedState(store, sessionKey, path);
+  return EMPTY_MIRROR_VIEW;
+}
+
 function readServedMirror(
   store: HashStore,
   sessionKey: string,
   path: string,
 ): readonly (string | null)[] {
-  const row = servedStmts(store.db).metaGetHashes(sessionKey, path);
-  if (!row || row.hashes === null) return EMPTY_SERVED_MIRROR;
-  const cached = cachedServedMirror(store.db, sessionKey, path, row.hashes);
-  if (cached !== undefined) return cached;
-  try {
-    const parsed: unknown = JSON.parse(row.hashes);
-    if (isValidServedList(parsed)) {
-      const values = Object.freeze(parsed);
-      rememberServedMirror(store.db, sessionKey, path, row.hashes, values);
-      return values;
-    }
-    dropServedState(store, sessionKey, path);
-    return EMPTY_SERVED_MIRROR;
-  } catch {
-    dropServedState(store, sessionKey, path);
-    return EMPTY_SERVED_MIRROR;
-  }
+  return readMirrorRow(store, sessionKey, path).values;
 }
 
 function getServedInner(store: HashStore, sessionKey: string, path: string): (string | null)[] {
   return [...readServedMirror(store, sessionKey, path)];
+}
+
+function upsertMirrorSpans(
+  store: HashStore,
+  sessionKey: string,
+  path: string,
+  values: readonly (string | null)[],
+): void {
+  servedStmts(store.db).metaUpsertMirror(
+    sessionKey,
+    path,
+    "spans",
+    null,
+    null,
+    encodeSpansPayload(values),
+    Date.now(),
+  );
+}
+
+function upsertMirrorDense(
+  store: HashStore,
+  sessionKey: string,
+  path: string,
+  snapshotId: number,
+  snapshotHash: string,
+): void {
+  servedStmts(store.db).metaUpsertMirror(
+    sessionKey,
+    path,
+    "dense",
+    snapshotId,
+    snapshotHash,
+    null,
+    Date.now(),
+  );
+}
+
+/**
+ * SAFETY: store a materialized mirror in its cheapest exact form: dense-bound to `contentHash`'s
+ * committed snapshot when the values are exactly that snapshot's duplicate-resolved lineage,
+ * spans otherwise. The equality check is elementwise over the already-materialized values, so
+ * binding can never change what a later load returns.
+ */
+function upsertMirrorValues(
+  store: HashStore,
+  sessionKey: string,
+  path: string,
+  values: readonly (string | null)[],
+  contentHash?: string,
+): void {
+  if (contentHash !== undefined && values.length > 0) {
+    const stmts = servedStmts(store.db);
+    const snapshot = stmts.snapshotByHash(path, contentHash);
+    if (snapshot && snapshot.line_count === values.length) {
+      const anchors = stmts.lineageAnchorsOf(snapshot.snapshot_id).map((entry) => entry.anchor);
+      if (anchors.length === values.length) {
+        const deduped = dedupServedAnchors(anchors);
+        if (deduped.every((value, index) => value === values[index])) {
+          upsertMirrorDense(store, sessionKey, path, snapshot.snapshot_id, snapshot.snapshot_hash);
+          return;
+        }
+      }
+    }
+  }
+  upsertMirrorSpans(store, sessionKey, path, values);
 }
 
 function upsertServedInner(
@@ -915,7 +1086,7 @@ function upsertServedInner(
   if (entries.length === 0) return;
   withStore(() => {
     const updated = patchServed([...readServedMirror(store, sessionKey, path)], entries);
-    servedStmts(store.db).metaUpsertHashes(sessionKey, path, JSON.stringify(updated), Date.now());
+    upsertMirrorSpans(store, sessionKey, path, updated);
   });
   grantLeasesForRows(store, sessionKey, path, entries);
 }
@@ -927,7 +1098,7 @@ interface TruncatedServeShape {
 
 type ServedMirrorWrite =
   | { rows: ReadonlyArray<{ position: number; hash: string | null }>; denseHashes?: never }
-  | { denseHashes: readonly string[]; rows?: never };
+  | { denseHashes: readonly string[]; rows?: never; snapshotHash?: string };
 
 /** Clamp (`lineCount`) and clear (`clearFrom`) a served mirror, leaving the caller's copy intact. */
 function shapeMirror(
@@ -941,11 +1112,35 @@ function shapeMirror(
 }
 
 /**
- * The shared transaction body of every serve-mirror write (CAND-3): read the current mirror,
- * apply the truncated-serve `shape` and the served `rows`, upsert unless the result is a no-op,
- * and add any displaced anchors to the legacy retired set. Runs inside the caller's already-open
- * transaction; an early return on a no-op unshaped mirror skips both the upsert and the
- * displacement retirement. Empty-row filtering stays at the callers, whose contracts differ.
+ * SAFETY: the snapshot binding a dense write may take (#455): the named snapshot is committed for
+ * this path, its line count is the hashes length, its packed lineage anchors equal the hashes
+ * byte-for-byte, and the legacy patch would have taken its pure-dense branch (shaped length not
+ * beyond the hashes). Anything else returns null and the caller materializes via the legacy patch.
+ */
+function denseMirrorBinding(
+  store: HashStore,
+  path: string,
+  hashes: readonly string[],
+  snapshotHash: string | undefined,
+  shape: TruncatedServeShape | undefined,
+  beforeLength: number,
+): { snapshotId: number; snapshotHash: string } | null {
+  if (snapshotHash === undefined) return null;
+  if (shape !== undefined ? shape.lineCount !== hashes.length : beforeLength > hashes.length) {
+    return null;
+  }
+  const stmts = servedStmts(store.db);
+  const snapshot = stmts.snapshotByHash(path, snapshotHash);
+  if (!snapshot || snapshot.line_count !== hashes.length) return null;
+  if (!stmts.snapshotAnchorsMatch(snapshot.snapshot_id, hashes)) return null;
+  return { snapshotId: snapshot.snapshot_id, snapshotHash: snapshot.snapshot_hash };
+}
+
+/**
+ * SAFETY: the shared transaction body of every serve-mirror write (CAND-3): read the current
+ * mirror, apply the truncated-serve `shape` and the served rows (or bind a dense write to its
+ * snapshot), upsert unless the result is a no-op, and retire displaced anchors. Runs inside the
+ * caller's already-open transaction; a no-op unshaped mirror skips upsert and retirement alike.
  */
 function writeServeMirrorInner(
   store: HashStore,
@@ -954,14 +1149,40 @@ function writeServeMirrorInner(
   write: ServedMirrorWrite,
   shape?: TruncatedServeShape,
 ): void {
-  const before = readServedMirror(store, sessionKey, path);
-  const updated =
-    write.rows !== undefined
-      ? patchServed(shape ? shapeMirror(before, shape) : [...before], write.rows)
-      : patchServedDenseHashes(before, write.denseHashes, shape);
+  const beforeRow = readMirrorRow(store, sessionKey, path);
+  const before = beforeRow.values;
+  if (write.rows !== undefined) {
+    const updated = patchServed(shape ? shapeMirror(before, shape) : [...before], write.rows);
+    const isNoOp = before.length === updated.length && before.every((v, i) => v === updated[i]);
+    if (!isNoOp) {
+      upsertMirrorSpans(store, sessionKey, path, updated);
+    } else if (!shape) {
+      return;
+    }
+    const disp = displacedHashes(before, updated);
+    if (disp.size > 0) addRetiredAnchors(store, sessionKey, path, disp);
+    return;
+  }
+  const hashes = write.denseHashes;
+  const binding = denseMirrorBinding(store, path, hashes, write.snapshotHash, shape, before.length);
+  if (binding !== null) {
+    const alreadyBound =
+      beforeRow.mode === "dense" &&
+      beforeRow.snapshotId === binding.snapshotId &&
+      beforeRow.snapshotHash === binding.snapshotHash;
+    if (!alreadyBound) {
+      upsertMirrorDense(store, sessionKey, path, binding.snapshotId, binding.snapshotHash);
+    } else if (!shape) {
+      return;
+    }
+    const disp = displacedHashes(before, hashes);
+    if (disp.size > 0) addRetiredAnchors(store, sessionKey, path, disp);
+    return;
+  }
+  const updated = patchServedDenseHashes(before, hashes, shape);
   const isNoOp = before.length === updated.length && before.every((v, i) => v === updated[i]);
   if (!isNoOp) {
-    servedStmts(store.db).metaUpsertHashes(sessionKey, path, JSON.stringify(updated), Date.now());
+    upsertMirrorSpans(store, sessionKey, path, updated);
   } else if (!shape) {
     return;
   }
@@ -1051,21 +1272,27 @@ function grantLeasesForRows(
  * In-transaction half: it runs on the caller's already-open `BEGIN IMMEDIATE` and deliberately propagates instead of swallowing, so
  * a failed re-serve rolls back the adoption and retirement it shares a transaction with (the undo restore is one transaction).
  */
-export function grantLeasesInTransaction(
+interface GrantLiveSource {
+  readonly liveCount: number;
+  /** 1-based line numbers to decode, or null to decode the whole bound lineage. */
+  readonly lineNumbers: readonly number[] | null;
+  visit(visitLive: (position: number, hash: string) => void): void;
+}
+
+function grantLeasesCore(
   db: DatabaseSync,
   sessionKey: string,
   path: string,
-  rows: ReadonlyArray<{ position: number; hash: string | null }>,
   contentHash: string,
-  options?: { refreshRemaining?: boolean; validatedLineage?: ValidatedSnapshotLineage | null },
+  options: { refreshRemaining?: boolean; validatedLineage?: ValidatedSnapshotLineage | null },
+  live: GrantLiveSource,
 ): "refresh" | "upsert" | "none" {
-  const live = rows.filter((row) => row.hash !== null);
-  const refreshRemaining = options?.refreshRemaining === true;
-  if (live.length === 0 && !refreshRemaining) return "none";
+  const refreshRemaining = options.refreshRemaining === true;
+  if (live.liveCount === 0 && !refreshRemaining) return "none";
   const stmts = servedStmts(db);
   const snapshot = stmts.snapshotByHash(path, contentHash);
   if (!snapshot) return "none";
-  const validatedOption = options?.validatedLineage;
+  const validatedOption = options.validatedLineage;
   let boundLineage: ValidatedSnapshotLineage | undefined;
   if (validatedOption !== undefined) {
     if (
@@ -1082,15 +1309,13 @@ export function grantLeasesInTransaction(
   }
   const now = Date.now();
   let strategy: "refresh" | "upsert" | "none" = "none";
-  if (live.length > 0) {
+  if (live.liveCount > 0) {
     // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md
+    const lineNumbers = live.lineNumbers;
     const entries =
       boundLineage !== undefined
-        ? live.length <= GRANT_PAGE_MAX
-          ? decodeSnapshotLineageLinesIn(
-              boundLineage,
-              live.map((row) => row.position + 1),
-            ).map((row) => ({
+        ? lineNumbers !== null
+          ? decodeSnapshotLineageLinesIn(boundLineage, lineNumbers).map((row) => ({
               anchor: row.anchor,
               line_id: row.lineId,
               canon_hash: String(row.canonHash),
@@ -1100,24 +1325,21 @@ export function grantLeasesInTransaction(
               line_id: row.lineId,
               canon_hash: String(row.canonHash),
             }))
-        : live.length <= GRANT_PAGE_MAX
-          ? stmts.lineageForLines(
-              snapshot.snapshot_id,
-              live.map((row) => row.position + 1),
-            )
+        : lineNumbers !== null
+          ? stmts.lineageForLines(snapshot.snapshot_id, lineNumbers)
           : stmts.lineageAnchorsOf(snapshot.snapshot_id);
     const byAnchor = new Map(entries.map((entry) => [entry.anchor, entry]));
     const grants = new Map<string, LeaseGrant>();
-    for (const row of live) {
-      const lineage = byAnchor.get(row.hash!);
-      if (!lineage) continue;
-      grants.set(row.hash!, {
-        anchor: row.hash!,
+    live.visit((position, hash) => {
+      const lineage = byAnchor.get(hash);
+      if (!lineage) return;
+      grants.set(hash, {
+        anchor: hash,
         lineId: lineage.line_id,
         canonHash: lineage.canon_hash,
-        lineNumber: row.position + 1,
+        lineNumber: position + 1,
       });
-    }
+    });
     const refreshed = stmts.leaseUpsertMany(sessionKey, path, snapshot.snapshot_hash, now, [
       ...grants.values(),
     ]);
@@ -1128,6 +1350,45 @@ export function grantLeasesInTransaction(
     strategy = strategy === "none" ? "refresh" : strategy;
   }
   return strategy;
+}
+
+export function grantLeasesInTransaction(
+  db: DatabaseSync,
+  sessionKey: string,
+  path: string,
+  rows: ReadonlyArray<{ position: number; hash: string | null }>,
+  contentHash: string,
+  options?: { refreshRemaining?: boolean; validatedLineage?: ValidatedSnapshotLineage | null },
+): "refresh" | "upsert" | "none" {
+  const live = rows.filter((row) => row.hash !== null);
+  return grantLeasesCore(db, sessionKey, path, contentHash, options ?? {}, {
+    liveCount: live.length,
+    lineNumbers: live.length <= GRANT_PAGE_MAX ? live.map((row) => row.position + 1) : null,
+    visit: (visitLive) => {
+      for (const row of live) visitLive(row.position, row.hash!);
+    },
+  });
+}
+
+/**
+ * SAFETY: the dense twin of `grantLeasesInTransaction` (#455): every hash is live at its index,
+ * so the grant iterates the hashes directly — no per-line row objects are materialized.
+ */
+export function grantDenseLeasesInTransaction(
+  db: DatabaseSync,
+  sessionKey: string,
+  path: string,
+  hashes: readonly string[],
+  contentHash: string,
+  options?: { refreshRemaining?: boolean; validatedLineage?: ValidatedSnapshotLineage | null },
+): "refresh" | "upsert" | "none" {
+  return grantLeasesCore(db, sessionKey, path, contentHash, options ?? {}, {
+    liveCount: hashes.length,
+    lineNumbers: hashes.length <= GRANT_PAGE_MAX ? hashes.map((_, index) => index + 1) : null,
+    visit: (visitLive) => {
+      for (let index = 0; index < hashes.length; index++) visitLive(index, hashes[index]!);
+    },
+  });
 }
 
 /**
@@ -1517,12 +1778,7 @@ export function createSessionHandle(
         if (changed || input.rows.length > 0) {
           if (updated.length === 0 && input.rows.length === 0) {
           } else {
-            servedStmts(store.db).metaUpsertHashes(
-              sessionKey,
-              path,
-              JSON.stringify(updated),
-              Date.now(),
-            );
+            upsertMirrorValues(store, sessionKey, path, updated, input.contentHash);
           }
         }
         if (isFullRead) {

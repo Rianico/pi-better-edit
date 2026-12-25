@@ -8,7 +8,12 @@ import {
   anchorRows,
 } from "../support/fixtures";
 import { snapshotLineageRowsByPathHash } from "../support/lineage-fixture";
-import { loadBlockedHashes, loadLeases, sessionKeyFor } from "../../src/served-session/session.js";
+import {
+  getServed,
+  loadBlockedHashes,
+  loadLeases,
+  sessionKeyFor,
+} from "../../src/served-session/session.js";
 import { loadHashStore } from "../../src/hash-store.js";
 import { defaultHashIdentity } from "../../src/hashline/hash-identity.js";
 import { snapshotHashFor, upsertSnapshotFor } from "../../src/snapshot-store";
@@ -664,10 +669,12 @@ function alpha() {
       );
       expect(await readFile(path, "utf-8")).toBe(original);
 
-      const servedRows = undoRes.details?.servedRows;
-      expect(servedRows).toBeDefined();
-      expect(servedRows.length).toBeGreaterThan(0);
-      const restoredLine2Hash = servedRows[1]?.hash;
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/455 — no per-line rows in undo details; restored anchors live in the dense-bound mirror.
+      const store = await loadHashStore();
+      expect(undoRes.details?.servedRows).toBeUndefined();
+      const served = getServed(store, sessionKeyFor(ctx), path);
+      expect(served).toHaveLength(3);
+      const restoredLine2Hash = served[1] ?? undefined;
       expect(restoredLine2Hash).toBeDefined();
 
       const edit2Res = await editTool.execute(

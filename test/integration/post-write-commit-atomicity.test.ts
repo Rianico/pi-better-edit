@@ -9,7 +9,12 @@ import {
 } from "../support/fixtures";
 import { loadHashStore, type HashStore } from "../../src/hash-store";
 import { snapshotHashFor } from "../../src/snapshot-store";
-import { loadLeases, sessionKeyFor, type ServedLease } from "../../src/served-session/session";
+import {
+  getServed,
+  loadLeases,
+  sessionKeyFor,
+  type ServedLease,
+} from "../../src/served-session/session";
 
 const writeAtomicGate = vi.hoisted(() => ({ failNext: false }));
 vi.mock("../../src/fs-write.js", async (importOriginal) => {
@@ -39,12 +44,10 @@ vi.mock("../../src/fs-write.js", async (importOriginal) => {
 const ORIGINAL = "alpha\nbravo\ncharlie\n";
 const EDITED = "alpha\nbravo edited\ncharlie\n";
 
-/** The raw served-mirror JSON for one (session, path), read from `served_session_meta.hashes`. */
-function mirrorHashes(store: HashStore, sessionKey: string, path: string): string | undefined {
-  const row = store.db
-    .prepare("SELECT hashes FROM served_session_meta WHERE session_id = ? AND file_path = ?")
-    .get(sessionKey, path) as { hashes: string | null } | undefined;
-  return row?.hashes ?? undefined;
+/** The served mirror for one (session, path) as JSON, via the public reader (#455: the stored
+ * form may be dense-bound or spans, so raw column bytes are no longer the mirror). */
+function mirrorHashes(store: HashStore, sessionKey: string, path: string): string {
+  return JSON.stringify(getServed(store, sessionKey, path));
 }
 
 /** The blocked-hash set JSON for one (session, path), read from `served_session_meta`. */

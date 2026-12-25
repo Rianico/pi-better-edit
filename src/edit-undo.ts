@@ -43,8 +43,27 @@ import { endingName } from "./eol-config.js";
 async function restoreHashes(content: string, path: string): Promise<string[]> {
   return lineHashes(content, path, undefined, snapshotIOFor(await loadHashStore()));
 }
+
+/**
+ * SAFETY: anchors the edit added that the restore displaced (#455): current anchors absent from
+ * the restored set, first-occurrence order, duplicates collapsed — the exact set the former
+ * `curSet`/`restoredSet` filter produced, with one membership set instead of two.
+ */
+function displacedAnchorsOf(
+  currentHashes: readonly string[],
+  restoredHashes: readonly string[],
+): string[] {
+  const restored = new Set(restoredHashes);
+  const displaced: string[] = [];
+  const seen = new Set<string>();
+  for (const hash of currentHashes) {
+    if (restored.has(hash) || seen.has(hash)) continue;
+    seen.add(hash);
+    displaced.push(hash);
+  }
+  return displaced;
+}
 import { changedRange } from "./hashline/apply.js";
-import { denseServeRows, type ServedRow } from "./served-session/serve-render.js";
 import { reportDiagnostic } from "./diagnostics.js";
 export interface UndoEntry {
   content: string;
@@ -310,7 +329,6 @@ async function undoCorrelatedTransaction(
         diff: string;
         addedByEdit: number;
         removedByEdit: number;
-        servedRows: ServedRow[];
         restoredContentHash: string;
         restoredLineCount: number;
         restoredHashes: string[];
@@ -363,10 +381,7 @@ async function undoCorrelatedTransaction(
           newContentHashes: restoredHashes,
           oldContentHashes: currentHashes,
         });
-        const undoDenseRows = denseServeRows(restoredHashes);
-        const curSet = new Set(currentHashes);
-        const restoredSet = new Set(restoredHashes);
-        const displacedAnchors: string[] = [...curSet].filter((h) => !restoredSet.has(h));
+        const displacedAnchors = displacedAnchorsOf(currentHashes, restoredHashes);
         const restoreBytes =
           member.rawPre !== null && member.rawPre !== undefined
             ? Buffer.from(member.rawPre, "utf-8")
@@ -377,7 +392,6 @@ async function undoCorrelatedTransaction(
           diff: undoDiffResult.diff,
           addedByEdit: linesAddedByEdit,
           removedByEdit: linesRemovedByEdit,
-          servedRows: undoDenseRows,
           restoredContentHash,
           restoredLineCount,
           restoredHashes,
@@ -440,7 +454,6 @@ async function undoCorrelatedTransaction(
         addedByEdit: number;
         removedByEdit: number;
       }[] = [];
-      const allServedRows: ServedRow[] = [];
       const deferredSyncWarnings: string[] = [];
       let requestedContentHash = "";
       let requestedLineCount = 0;
@@ -458,10 +471,10 @@ async function undoCorrelatedTransaction(
             },
             {
               retireLeases: true,
-              leases: { sessionKey, rows: plan.servedRows },
+              leases: { sessionKey, denseHashes: plan.restoredHashes },
               servedMirror: {
                 sessionKey,
-                rows: plan.servedRows,
+                denseHashes: plan.restoredHashes,
                 shape: { lineCount: plan.restoredLineCount, clearFrom: 0 },
                 retireAnchors: plan.displacedAnchors,
               },
@@ -484,7 +497,6 @@ async function undoCorrelatedTransaction(
           addedByEdit: plan.addedByEdit,
           removedByEdit: plan.removedByEdit,
         });
-        allServedRows.push(...plan.servedRows);
       }
 
       await clearUndoTransaction(txnId, sessionKey);
@@ -521,7 +533,6 @@ async function undoCorrelatedTransaction(
           ? { lastChangedLine: requestedRange.lastChangedLine }
           : {}),
         resultLineCount: requestedLineCount,
-        servedRows: allServedRows,
         contentHash: requestedContentHash,
         ...(deferredSyncWarnings.length > 0 ? { warnings: deferredSyncWarnings } : {}),
         metrics: buildMetrics({
@@ -714,10 +725,7 @@ export function regEditUndo(pi: ExtensionAPI): void {
               oldContentHashes: currentHashes,
             });
             const undoDiff = undoDiffResult.diff;
-            const undoDenseRows = denseServeRows(restoredHashes);
-            const curSet = new Set(currentHashes);
-            const restoredSet = new Set(restoredHashes);
-            const displacedAnchors: string[] = [...curSet].filter((h) => !restoredSet.has(h));
+            const displacedAnchors = displacedAnchorsOf(currentHashes, restoredHashes);
 
             const deferredSyncWarnings: string[] = [];
 
@@ -737,10 +745,10 @@ export function regEditUndo(pi: ExtensionAPI): void {
                 },
                 {
                   retireLeases: true,
-                  leases: { sessionKey, rows: undoDenseRows },
+                  leases: { sessionKey, denseHashes: restoredHashes },
                   servedMirror: {
                     sessionKey,
-                    rows: undoDenseRows,
+                    denseHashes: restoredHashes,
                     shape: { lineCount: restoredLineCount, clearFrom: 0 },
                     retireAnchors: displacedAnchors,
                   },
@@ -784,7 +792,6 @@ export function regEditUndo(pi: ExtensionAPI): void {
               ...(firstChangedLine !== undefined ? { firstChangedLine } : {}),
               ...(lastChangedLine !== undefined ? { lastChangedLine } : {}),
               resultLineCount: visLines(undo.content).length,
-              servedRows: undoDenseRows,
               contentHash: restoredContentHash,
               ...(deferredSyncWarnings.length > 0 ? { warnings: deferredSyncWarnings } : {}),
               metrics: buildMetrics({

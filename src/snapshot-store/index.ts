@@ -45,6 +45,7 @@ import { deleteUndoForPath } from "../undo-store.js";
 import {
   deleteServedByPath,
   grantLeasesInTransaction,
+  grantDenseLeasesInTransaction,
   recordServedMirrorInTransaction,
   retireAbsentLeases,
 } from "../served-session/session.js";
@@ -740,7 +741,8 @@ export function upsertSnapshot(
  */
 interface LeaseGrant {
   sessionKey: string;
-  rows: ReadonlyArray<{ position: number; hash: string | null }>;
+  rows?: ReadonlyArray<{ position: number; hash: string | null }>;
+  denseHashes?: readonly string[];
   refreshRemaining?: boolean;
 }
 
@@ -968,7 +970,7 @@ export async function adoptStatSnapshotFor(
         adoption.snapshotHash,
         validatedLineage,
       );
-      recordMaterializedMirror(store.db, plan.servedMirror, adoption.path);
+      recordMaterializedMirror(store.db, plan.servedMirror, adoption.path, adoption.snapshotHash);
       store.db.exec("COMMIT");
       return true;
     } catch (error) {
@@ -1117,10 +1119,16 @@ function recordMaterializedMirror(
   db: DatabaseSync,
   mirror: HashSnapshotUpsertOptions["servedMirror"],
   path: string,
+  snapshotHash?: string,
 ): void {
   if (!mirror) return;
   const write =
-    mirror.rows !== undefined ? { rows: mirror.rows } : { denseHashes: mirror.denseHashes };
+    mirror.rows !== undefined
+      ? { rows: mirror.rows }
+      : {
+          denseHashes: mirror.denseHashes,
+          ...(snapshotHash !== undefined ? { snapshotHash } : {}),
+        };
   recordServedMirrorInTransaction(db, mirror.sessionKey, path, write, {
     ...(mirror.shape !== undefined ? { shape: mirror.shape } : {}),
     ...(mirror.retireAnchors !== undefined ? { retireAnchors: mirror.retireAnchors } : {}),
@@ -1141,21 +1149,33 @@ function grantMaterializedLeases(
   validatedLineage?: ValidatedSnapshotLineage | null,
 ): void {
   if (!leases) return;
-  const strategy = grantLeasesInTransaction(
-    db,
-    leases.sessionKey,
-    path,
-    leases.rows,
-    snapshotHash,
-    {
-      ...(leases.refreshRemaining === true ? { refreshRemaining: true } : {}),
-      ...(validatedLineage !== undefined ? { validatedLineage } : {}),
-    },
-  );
-  if (strategy === "none" && leases.rows.length > 0) {
+  const grantOptions = {
+    ...(leases.refreshRemaining === true ? { refreshRemaining: true } : {}),
+    ...(validatedLineage !== undefined ? { validatedLineage } : {}),
+  };
+  const strategy =
+    leases.denseHashes !== undefined
+      ? grantDenseLeasesInTransaction(
+          db,
+          leases.sessionKey,
+          path,
+          leases.denseHashes,
+          snapshotHash,
+          grantOptions,
+        )
+      : grantLeasesInTransaction(
+          db,
+          leases.sessionKey,
+          path,
+          leases.rows ?? [],
+          snapshotHash,
+          grantOptions,
+        );
+  const liveCount = leases.denseHashes?.length ?? leases.rows?.length ?? 0;
+  if (strategy === "none" && liveCount > 0) {
     reportDiagnostic(
       "snapshot-store",
-      `[snapshot-store] lease grant skipped (no matching snapshot or lineage): path=${path} rows=${leases.rows.length}`,
+      `[snapshot-store] lease grant skipped (no matching snapshot or lineage): path=${path} rows=${liveCount}`,
     );
   }
 }
@@ -1275,7 +1295,7 @@ function materializeSnapshotInTxn(
         retireAbsentLeases(store.db, path, existing.snapshot_id, Date.now(), existingLineage);
       }
       grantMaterializedLeases(store.db, leases, path, snapshotHash, existingLineage);
-      recordMaterializedMirror(store.db, servedMirror, path);
+      recordMaterializedMirror(store.db, servedMirror, path, snapshotHash);
       // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md
       if (statKey !== undefined) stmts.setSnapshotStatKey(existing.snapshot_id, statKey);
       return { snapshotId: existing.snapshot_id, inserted: false };
@@ -1436,7 +1456,7 @@ function materializeSnapshotInTxn(
     retireAbsentLeases(store.db, path, committedId, Date.now(), insertedLineage);
   }
   grantMaterializedLeases(store.db, leases, path, snapshotHash, insertedLineage);
-  recordMaterializedMirror(store.db, servedMirror, path);
+  recordMaterializedMirror(store.db, servedMirror, path, snapshotHash);
   return { snapshotId: committedId, inserted: true };
 }
 /**
