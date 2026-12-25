@@ -15,7 +15,7 @@
   <a href="https://www.npmjs.com/package/pi-better-edit"><img src="https://img.shields.io/npm/v/pi-better-edit?color=crimson" alt="npm version"></a>
   <a href="https://www.npmjs.com/package/pi-better-edit"><img src="https://img.shields.io/npm/dm/pi-better-edit?color=blue" alt="npm downloads"></a>
   <a href="docs/reference/benchmarks.md"><img src="https://img.shields.io/endpoint?url=https://huggingface.co/datasets/alexshpunt/explicit-edit-benchmark/resolve/main/badges/pi-better-edit.json&style=flat" alt="Explicit Edit Benchmark (98.6%)"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="MIT License"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.1-red.svg" alt="MITNC-1.1 License"></a>
 </p>
 
 <p align="center">
@@ -434,7 +434,7 @@ See **[Benchmarks & Edge-Case Evaluation](docs/reference/benchmarks.md)** for be
 
 ## License
 
-[MIT](LICENSE)
+[MITNC-1.1 (MIT + No Capture)](LICENSE) — source-available, not OSI open source. `NC` means No Capture (not NonCommercial): commercial use is free for everyone except Excluded Parties as defined in Section 2(a) of the license.
 
 ## Acknowledgments
 

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+* **license:** change the project licence from MIT to MITNC-1.1 (MIT + No Capture, `LicenseRef-MITNC-1.1`): source-available terms that keep commercial use free for everyone except the Excluded Parties defined in Section 2(a), with RimuruW, Yugimob, and Rianico credited as copyright holders in `LICENSE`.
+
 ### Bug Fixes
 
 * **edit:** bound the model-facing diff text for `edit`, `undo_last_edit` and batch results to 400 lines and 80 KiB with an exact truncation hint, while `details.diff`, served rows and persisted bytes stay raw. (#444)
