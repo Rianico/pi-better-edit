@@ -2,7 +2,7 @@ import { open as fsOpen, stat as fsStat } from "node:fs/promises";
 import { fileTypeFromBuffer } from "file-type";
 import { MAX_BYTES, SNIFF_BYTES } from "../constants.js";
 import { DomainError } from "../domain-errors.js";
-import { walkLines } from "./line-walker.js";
+import { mergeRanges, walkLines } from "./line-walker.js";
 
 const IMG_TYPES = new Set<string>(["image/jpeg", "image/png", "image/gif", "image/webp"]);
 /**
@@ -94,14 +94,18 @@ export interface LoadFileOptions {
   maxLines?: number;
   displayPath?: string;
   /**
+  /**
    * Read raw bytes without decoding (`text` is `""`); the caller decodes via
    * `decodeUtf8RawBytes`/`decodeRawWindows`. Binary/directory verdicts are unchanged.
    */
   rawOnly?: boolean;
   /**
-   * Merged 0-based line ranges whose byte spans a `rawOnly` load retains during its scan
+   * Line ranges whose byte spans a `rawOnly` load retains during its scan
    * (#454 round-2), bounded by the ranges' size rather than the whole file. Ends may exceed
-   * the file's line count; spans past EOF are simply absent.
+   * the file's line count; spans past EOF are simply absent. Ranges are normalized at this
+   * boundary (sorted/merged, ends clamped to the line cap when known) and captured bytes are
+   * capped at the raw-retention ceiling: capture past the budget stops and flags
+   * `captureTruncated` on the scan instead of silently returning a partial window.
    */
   windowRanges?: readonly { start: number; end: number }[];
 }
@@ -179,6 +183,17 @@ export async function loadFileKindAndText(
       description: `file exceeds ${MAX_BYTES} byte limit`,
     };
   }
+  // Ref: docs/spec/search-and-read-evolution.md — loader-boundary normalization (#454 round-3): capture assumes ascending merged ranges, and an unclamped end (e.g. MAX_SAFE_INTEGER from an open-ended offset read) must not drive unbounded capture.
+  const windowRanges =
+    options?.windowRanges !== undefined
+      ? mergeRanges(options.windowRanges)
+          .map((range) =>
+            options.maxLines !== undefined
+              ? { start: range.start, end: Math.min(range.end, options.maxLines + 1) }
+              : range,
+          )
+          .filter((range) => range.end > range.start)
+      : undefined;
 
   const fileHandle = await fsOpen(filePath, "r");
   try {
@@ -186,7 +201,7 @@ export async function loadFileKindAndText(
     const { bytesRead } = await fileHandle.read(buffer, 0, SNIFF_BYTES, 0);
     if (bytesRead === 0) {
       const emptySpans = new Map<number, Uint8Array>();
-      if (options?.windowRanges?.some((range) => range.start <= 0 && range.end > 0)) {
+      if (windowRanges?.some((range) => range.start <= 0 && range.end > 0)) {
         emptySpans.set(0, new Uint8Array(0));
       }
       return {
@@ -197,7 +212,7 @@ export async function loadFileKindAndText(
           ? {
               rawBytes: new Uint8Array(0),
               newlineCount: 0,
-              ...(options.windowRanges !== undefined
+              ...(windowRanges !== undefined
                 ? {
                     windowCapture: {
                       spans: emptySpans,
@@ -238,12 +253,15 @@ export async function loadFileKindAndText(
       const retainedParts: Uint8Array[] = retaining ? [sample] : [];
       let retainedBytes = retaining ? sample.byteLength : 0;
       // Ref: docs/spec/search-and-read-evolution.md — window span capture (#454 round-2): retain only the requested lines' bytes during the same scan.
-      const captureRanges = options.windowRanges ?? [];
+      const captureRanges = windowRanges ?? [];
       const captureSpans = new Map<number, Uint8Array>();
       let captureLine = 0;
       let captureRangeIdx = 0;
       let captureParts: Uint8Array[] = [];
+      let captureBytes = 0;
+      let captureTruncated = false;
       const capturingLine = (): boolean => {
+        if (captureTruncated) return false;
         while (
           captureRangeIdx < captureRanges.length &&
           captureLine >= captureRanges[captureRangeIdx]!.end
@@ -266,6 +284,18 @@ export async function loadFileKindAndText(
         );
         captureParts = [];
       };
+      // Ref: docs/spec/search-and-read-evolution.md — capture budget (#454 round-3): captured bytes are capped at RAW_RETAIN_MAX_BYTES; past the budget capture stops and flags the scan truncated so a partial window is never served as complete.
+      const pushCapture = (bytes: Uint8Array): void => {
+        if (captureTruncated) return;
+        if (captureBytes + bytes.byteLength > RAW_RETAIN_MAX_BYTES) {
+          captureTruncated = true;
+          capturing = false;
+          captureParts = [];
+          return;
+        }
+        captureBytes += bytes.byteLength;
+        captureParts.push(Buffer.from(bytes));
+      };
       const feedCapture = (chunk: Uint8Array): void => {
         if (captureRanges.length === 0) return;
         let segStart = 0;
@@ -275,21 +305,21 @@ export async function loadFileKindAndText(
           lfAt = chunk.indexOf(0x0a, segStart)
         ) {
           if (capturing) {
-            if (lfAt > segStart) captureParts.push(Buffer.from(chunk.subarray(segStart, lfAt)));
-            flushCaptureLine();
+            if (lfAt > segStart) pushCapture(chunk.subarray(segStart, lfAt));
+            if (!captureTruncated) flushCaptureLine();
           }
           captureLine++;
           segStart = lfAt + 1;
           capturing = capturingLine();
         }
         if (capturing && chunk.length > segStart) {
-          captureParts.push(Buffer.from(chunk.subarray(segStart)));
+          pushCapture(chunk.subarray(segStart));
         }
       };
       const scanChunk = (chunk: Uint8Array): void => {
         validator.feed(chunk);
         newlineCount += countNewlineBytes(chunk);
-        if (captureRanges.length > 0) crCount += countCrBytes(chunk);
+        crCount += countCrBytes(chunk);
         if (chunk.length > 0) lastByte = chunk[chunk.length - 1]!;
         totalBytes += chunk.length;
         feedCapture(chunk);
@@ -331,7 +361,7 @@ export async function loadFileKindAndText(
       const splitCount = totalBytes === 0 ? 1 : lastByte === 0x0a ? newlineCount : newlineCount + 1;
       if (capturing && captureLine < splitCount) flushCaptureLine();
       const windowCapture: RawWindowCapture | undefined =
-        options.windowRanges !== undefined
+        windowRanges !== undefined
           ? {
               spans: captureSpans,
               scan: {
@@ -344,6 +374,7 @@ export async function loadFileKindAndText(
                   sample[1] === 0xbb &&
                   sample[2] === 0xbf,
                 hadUtf8DecodeErrors,
+                ...(captureTruncated ? { captureTruncated: true as const } : {}),
               },
             }
           : undefined;
@@ -456,6 +487,8 @@ export interface RawLineScan {
   hasBom: boolean;
   /** File-level exact UTF-8 validity over ALL raw bytes, window or not (#454 round-1). */
   hadUtf8DecodeErrors: boolean;
+  /** Window capture stopped at the byte budget (#454 round-3): spans are partial and the window decode must not be trusted. Absent when capture completed or no capture ran. */
+  captureTruncated?: boolean;
 }
 
 /** Window spans + scan captured during a `rawOnly` load (#454 round-2): `spans` maps 0-based line numbers to their LF-free bytes. */
@@ -493,6 +526,8 @@ export interface RawWindowDecode {
   splitCount: number;
   hasBom: boolean;
   hadUtf8DecodeErrors: boolean;
+  /** Capture stopped at the byte budget (#454 round-3): `lineTexts` is partial and the decode must not be served as the complete window. Absent when capture completed. */
+  captureTruncated?: boolean;
 }
 
 function emitRawWindowDecode(
@@ -529,6 +564,7 @@ function emitRawWindowDecode(
     splitCount: scan.splitCount,
     hasBom: scan.hasBom,
     hadUtf8DecodeErrors: scan.hadUtf8DecodeErrors,
+    ...(scan.captureTruncated === true ? { captureTruncated: true as const } : {}),
   };
 }
 
@@ -538,8 +574,15 @@ export function decodeRawWindows(
   scanOverride?: RawLineScan,
 ): RawWindowDecode {
   const scan = scanOverride ?? scanRawLineBytes(raw);
-  const wantedStarts = new Set(ranges.map((range) => range.start));
-  const wantedEnds = new Set(ranges.map((range) => range.end - 1));
+  // Ref: docs/spec/search-and-read-evolution.md — clamp at entry (#454 round-3): an end past EOF yields the available tail lines instead of an all-empty window.
+  const clampedRanges = mergeRanges(
+    ranges.map((range) => ({
+      start: range.start,
+      end: Math.min(range.end, scan.splitCount),
+    })),
+  );
+  const wantedStarts = new Set(clampedRanges.map((range) => range.start));
+  const wantedEnds = new Set(clampedRanges.map((range) => range.end - 1));
   const starts = new Map<number, number>();
   const ends = new Map<number, number>();
   if (wantedStarts.has(0)) starts.set(0, 0);
@@ -550,12 +593,12 @@ export function decodeRawWindows(
     line++;
     if (wantedStarts.has(line)) starts.set(line, i + 1);
   }
-  if (wantedStarts.has(line)) starts.set(line, raw.length);
+  if (wantedStarts.has(line) && !starts.has(line)) starts.set(line, raw.length);
   if (wantedEnds.has(line)) ends.set(line, raw.length);
   if (raw.length === 0 && wantedStarts.has(0)) ends.set(0, 0);
   // Ref: docs/spec/search-and-read-evolution.md — per-line spans derived from the segment offsets above; decodeRawWindowSpans reuses the same emitter for load-captured spans.
   const lineSpans = new Map<number, Uint8Array>();
-  for (const range of ranges) {
+  for (const range of clampedRanges) {
     const startOff = starts.get(range.start);
     const endOff = ends.get(range.end - 1);
     if (startOff === undefined || endOff === undefined || range.end <= range.start) continue;
@@ -570,7 +613,7 @@ export function decodeRawWindows(
       segStart = segEnd + 1;
     }
   }
-  return emitRawWindowDecode(lineSpans, ranges, scan);
+  return emitRawWindowDecode(lineSpans, clampedRanges, scan);
 }
 
 export function decodeRawWindowSpans(

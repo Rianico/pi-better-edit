@@ -20,9 +20,11 @@ import { SNIFF_BYTES } from "../../src/constants.js";
 import { fmtReadPreview, prepareFile } from "../../src/file-content/index.js";
 import {
   decodeRawWindows,
+  decodeRawWindowSpans,
   decodeUtf8RawBytes,
   loadFileKindAndText,
   scanRawLineBytes,
+  type FileStats,
 } from "../../src/file-content/detection.js";
 import { walkLines } from "../../src/file-content/line-walker.js";
 
@@ -104,7 +106,6 @@ describe("decodeRawWindows (#454 unit)", () => {
     const preEof = decodeRawWindows(Buffer.from("a\nb\nc\nd\n"), [{ start: 1, end: 2 }]);
     expect(preEof.syntheticText).toBe("\nb\n\n\n");
     expect(walkLines(preEof.syntheticText).total).toBe(4);
-    expect(walkLines(preEof.syntheticText).total).toBe(4);
   });
 
   it("appends the synthetic terminator for a no-trailing-LF pre-EOF window", () => {
@@ -113,6 +114,105 @@ describe("decodeRawWindows (#454 unit)", () => {
     expect(decoded.syntheticText).toBe("a\n\n\n");
     expect(walkLines(decoded.syntheticText).total).toBe(3);
     expect(decoded.lineTexts.get(1)).toBe("a");
+  });
+
+  it("decodes a window ending at EOF with no trailing LF, and clamps ends past EOF (#454 round-3)", () => {
+    const atEof = decodeRawWindows(Buffer.from("a\nb\nc"), [{ start: 2, end: 3 }]);
+    expect(atEof.splitCount).toBe(3);
+    expect(atEof.lineTexts.get(3)).toBe("c");
+    expect(atEof.syntheticText).toBe("\n\nc");
+    expect(walkLines(atEof.syntheticText).total).toBe(3);
+    const pastEof = decodeRawWindows(Buffer.from("a\nb\nc"), [{ start: 2, end: 99 }]);
+    expect(pastEof.splitCount).toBe(3);
+    expect(pastEof.lineTexts.get(3)).toBe("c");
+    expect(pastEof.syntheticText).toBe("\n\nc");
+    expect(walkLines(pastEof.syntheticText).total).toBe(3);
+  });
+
+  it("normalizes unmerged window ranges at the loader boundary (#454 round-3)", async () => {
+    await withTempFile("ranges-454.txt", "a\r\nb\r\nc\r\nd\r\n", async ({ path }) => {
+      const loaded = await loadFileKindAndText(path, {
+        rawOnly: true,
+        windowRanges: [
+          { start: 2, end: 3 },
+          { start: 0, end: 1 },
+          { start: 1, end: 2 },
+        ],
+      });
+      expect(loaded.kind).toBe("text");
+      if (loaded.kind !== "text") return;
+      const spans = loaded.windowCapture?.spans;
+      expect(Buffer.from(spans?.get(0) ?? []).toString()).toBe("a\r");
+      expect(Buffer.from(spans?.get(1) ?? []).toString()).toBe("b\r");
+      expect(Buffer.from(spans?.get(2) ?? []).toString()).toBe("c\r");
+      expect(loaded.windowCapture?.scan.captureTruncated).toBeUndefined();
+    });
+  });
+
+  it("counts CRs in the raw scan even with no window ranges (#454 round-3)", async () => {
+    await withTempFile("ranges-empty-454.txt", "a\r\nb\r\nc\r\nd\r\n", async ({ path }) => {
+      const loaded = await loadFileKindAndText(path, { rawOnly: true, windowRanges: [] });
+      expect(loaded.kind).toBe("text");
+      if (loaded.kind !== "text") return;
+      expect(loaded.windowCapture?.scan.crCount).toBe(4);
+      expect(loaded.windowCapture?.scan.lfCount).toBe(4);
+    });
+  });
+
+  it("caps captured window bytes at the retention budget and flags truncation (#454 round-3)", async () => {
+    await withTempFile("capture-budget-454.txt", "placeholder\n", async ({ path }) => {
+      const lines = Array.from(
+        { length: 40_000 },
+        (_, i) => `line-${String(i).padStart(6, "0")}-xxxxxxxxxxxxxxxxxxxx`,
+      );
+      await writeFile(path, lines.join("\n") + "\n");
+      const loaded = await loadFileKindAndText(path, {
+        rawOnly: true,
+        windowRanges: [{ start: 0, end: Number.MAX_SAFE_INTEGER }],
+      });
+      expect(loaded.kind).toBe("text");
+      if (loaded.kind !== "text" || loaded.windowCapture === undefined) return;
+      let captured = 0;
+      for (const span of loaded.windowCapture.spans.values()) captured += span.byteLength;
+      expect(captured).toBeLessThanOrEqual(1024 * 1024);
+      expect(loaded.windowCapture.scan.captureTruncated).toBe(true);
+      const decoded = decodeRawWindowSpans(loaded.windowCapture, [{ start: 0, end: 3 }]);
+      expect(decoded.captureTruncated).toBe(true);
+    });
+  });
+
+  it("captures disjoint deep windows past the sniff and across the stream-chunk boundary (#454 round-3)", async () => {
+    await withTempFile("deep-windows-454.txt", "placeholder\n", async ({ path }) => {
+      const lineCount = 40_000;
+      const lines = Array.from(
+        { length: lineCount },
+        (_, i) => `line-${String(i).padStart(6, "0")}-xxxxxxxxxxxxxxxxxxxx`,
+      );
+      await writeFile(path, lines.join("\n") + "\n");
+      // Ref: docs/spec/search-and-read-evolution.md — 33 bytes/line: the sniff boundary falls near line 248 and the first stream boundary (SNIFF_BYTES + 256KiB) near line 8192, so window A straddles it.
+      const windowA = { start: 8191, end: 8194 };
+      const windowB = { start: 39990, end: 39993 };
+      const loaded = await loadFileKindAndText(path, {
+        rawOnly: true,
+        windowRanges: [windowB, windowA],
+      });
+      expect(loaded.kind).toBe("text");
+      if (loaded.kind !== "text" || loaded.windowCapture === undefined) return;
+      const spans = loaded.windowCapture.spans;
+      expect(spans.size).toBe(6);
+      for (const line of [8191, 8192, 8193, 39990, 39991, 39992]) {
+        expect(Buffer.from(spans.get(line) ?? []).toString()).toBe(lines[line]);
+      }
+      const decoded = decodeRawWindowSpans(loaded.windowCapture, [windowA, windowB]);
+      expect(decoded.captureTruncated).toBeUndefined();
+      expect(decoded.lineTexts.get(8192)).toBe(lines[8191]);
+      expect(decoded.lineTexts.get(39991)).toBe(lines[39990]);
+      const syntheticLines = decoded.syntheticText.split("\n");
+      expect(syntheticLines[8191]).toBe(lines[8191]);
+      expect(syntheticLines[8193]).toBe(lines[8193]);
+      expect(syntheticLines[39992]).toBe(lines[39992]);
+      expect(walkLines(decoded.syntheticText).total).toBe(lineCount);
+    });
   });
 });
 
@@ -474,5 +574,162 @@ describe("stat-hit window decode (#454 integration)", () => {
         }
       },
     );
+  });
+
+  it("reads a cold >1MiB windowed file in a single pass (#454 round-3)", async () => {
+    await withTempFile("stat-window-cold.txt", "placeholder\n", async ({ cwd, path }) => {
+      const lineCount = 40_000;
+      const lines = Array.from(
+        { length: lineCount },
+        (_, i) => `line-${String(i).padStart(6, "0")}-xxxxxxxxxxxxxxxxxxxx`,
+      );
+      const content = lines.join("\n") + "\n";
+      expect(Buffer.byteLength(content)).toBeGreaterThan(1024 * 1024);
+      await writeFile(path, content);
+      setupIntegrationTest(cwd);
+      clearServedSpanObserversForTests();
+      loadSpy.mockClear();
+      const store = await loadHashStore();
+      const prepared = await prepareFile(path, cwd, {
+        store,
+        noPersist: true,
+        render: "served",
+        offset: 2,
+        limit: 2,
+      });
+      expect(loadSpy).toHaveBeenCalledTimes(1);
+      expect(prepared.windowDecodedOnly).toBeUndefined();
+      expect(prepared.statAdoption).toBeUndefined();
+      expect(prepared.normalized).toBe(content);
+      expect(prepared.lineTotals.split).toBe(lineCount);
+      expect(prepared.preview).toContain("line-000001");
+      expect(prepared.preview).toContain("line-000002");
+    });
+  });
+
+  it("delivers full content to a full-interest observer over a >1MiB windowed read, slices without a re-read (#454 round-3)", async () => {
+    await withTempFile("stat-window-full-interest.txt", "placeholder\n", async ({ cwd, path }) => {
+      const lines = Array.from(
+        { length: 40_000 },
+        (_, i) => `line-${String(i).padStart(6, "0")}-xxxxxxxxxxxxxxxxxxxx`,
+      );
+      const content = lines.join("\n") + "\n";
+      await writeFile(path, content);
+      const { ctx, readTool } = setupIntegrationTest(cwd);
+      await readTool.execute(
+        "r0",
+        { file: "stat-window-full-interest.txt" },
+        undefined,
+        undefined,
+        ctx,
+      );
+      clearServedSpanObserversForTests();
+      const notifications: ServedSpanNotification[] = [];
+      const detachFull = addServedSpanObserver((n) => notifications.push(n));
+      // Ref: docs/spec/search-and-read-evolution.md — the selection-range note preload would bypass the stat-window fast path under test; env-off keeps the windowed prepare genuine.
+      vi.stubEnv("PI_BETTER_EDIT_READ_SELECTION_RANGE", "off");
+      try {
+        loadSpy.mockClear();
+        await readTool.execute(
+          "r1",
+          { file: "stat-window-full-interest.txt", windows: [{ offset: 2, limit: 2 }] },
+          undefined,
+          undefined,
+          ctx,
+        );
+        const withContent = notifications.find((n) => n.content !== undefined);
+        expect(withContent?.content).toBe(content);
+        // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md — the prepare load plus the fail-closed whole-file re-read that derives full content above the retention ceiling.
+        expect(loadSpy).toHaveBeenCalledTimes(2);
+      } finally {
+        detachFull();
+        vi.unstubAllEnvs();
+      }
+      notifications.length = 0;
+      const detachSlices = addServedSpanObserver((n) => notifications.push(n), {
+        contentInterest: "slices",
+      });
+      try {
+        vi.stubEnv("PI_BETTER_EDIT_READ_SELECTION_RANGE", "off");
+        loadSpy.mockClear();
+        await readTool.execute(
+          "r2",
+          { file: "stat-window-full-interest.txt", windows: [{ offset: 2, limit: 2 }] },
+          undefined,
+          undefined,
+          ctx,
+        );
+        expect(loadSpy).toHaveBeenCalledTimes(1);
+        const sliced = notifications.find((n) => n.spanTexts !== undefined);
+        expect(sliced?.content).toBeUndefined();
+        expect(sliced?.spanTexts).toEqual([`${lines[1]}\n${lines[2]}`]);
+      } finally {
+        detachSlices();
+        vi.unstubAllEnvs();
+        clearServedSpanObserversForTests();
+      }
+    });
+  });
+
+  it("fails closed when the whole-file re-read is non-text or line-mismatched (#454 round-3)", async () => {
+    await withTempFile("stat-window-reread.txt", "placeholder\n", async ({ cwd, path }) => {
+      const lines = Array.from(
+        { length: 40_000 },
+        (_, i) => `line-${String(i).padStart(6, "0")}-xxxxxxxxxxxxxxxxxxxx`,
+      );
+      await writeFile(path, lines.join("\n") + "\n");
+      const { ctx, readTool } = setupIntegrationTest(cwd);
+      await readTool.execute("r0", { file: "stat-window-reread.txt" }, undefined, undefined, ctx);
+      clearServedSpanObserversForTests();
+      const detachFull = addServedSpanObserver(() => {});
+      const realLoad = loadSpy.getMockImplementation();
+      let calls = 0;
+      let firstStats: FileStats | undefined;
+      let stub: "binary" | "mismatch" = "binary";
+      loadSpy.mockImplementation(async (...args: Parameters<typeof loadFileKindAndText>) => {
+        calls += 1;
+        if (calls === 1 && realLoad !== undefined) {
+          const loaded = await realLoad(...args);
+          if (loaded.kind === "text") firstStats = loaded.stats;
+          return loaded;
+        }
+        return stub === "binary"
+          ? { kind: "binary" as const, description: "stubbed non-text" }
+          : {
+              kind: "text" as const,
+              text: "only\none\n",
+              ...(firstStats !== undefined ? { stats: firstStats } : {}),
+            };
+      });
+      // Ref: docs/spec/search-and-read-evolution.md — the selection-range note preload would bypass the stat-window fast path under test; env-off keeps the windowed prepare genuine.
+      vi.stubEnv("PI_BETTER_EDIT_READ_SELECTION_RANGE", "off");
+      try {
+        await expect(
+          readTool.execute(
+            "r1",
+            { file: "stat-window-reread.txt", windows: [{ offset: 2, limit: 2 }] },
+            undefined,
+            undefined,
+            ctx,
+          ),
+        ).rejects.toThrow(/E_INTERNAL_INVARIANT/);
+        calls = 0;
+        stub = "mismatch";
+        await expect(
+          readTool.execute(
+            "r2",
+            { file: "stat-window-reread.txt", windows: [{ offset: 2, limit: 2 }] },
+            undefined,
+            undefined,
+            ctx,
+          ),
+        ).rejects.toThrow(/has 2 lines/);
+      } finally {
+        if (realLoad !== undefined) loadSpy.mockImplementation(realLoad);
+        detachFull();
+        clearServedSpanObserversForTests();
+        vi.unstubAllEnvs();
+      }
+    });
   });
 });

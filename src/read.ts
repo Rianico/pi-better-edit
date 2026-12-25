@@ -17,6 +17,7 @@ import {
   decodeUtf8RawBytes,
   loadFileKindAndText,
   prepareFile,
+  statKeyOf,
   type LFile,
   type NormText,
   type PrepareResult,
@@ -233,23 +234,12 @@ interface PreparedTarget {
   readWarning?: string;
 }
 
-/** The one snapshot hash for a prepared page's content (#453): the stat hash only after a committed stat adoption; a failed/unmatched adoption keys on the content hash so enrolled hashes never land under a stale stat snapshot key. */
 /**
- * The full LF text behind a prepared page (#454): a stat-hit window page carries
- * only its synthetic window text in `normalized`, so fallbacks that must hash or
- * enroll the WHOLE file re-decode the retained raw bytes (LF-only by the fast
- * path's gate, so the decode is the exact normalized text).
- */
-function fullTextOf(prepared: PrepareResult): string {
-  return prepared.windowDecodedOnly === true && prepared.rawBytes !== undefined
-    ? decodeUtf8RawBytes(prepared.rawBytes).text
-    : prepared.normalized;
-}
-
-/**
- * Full text on demand (#454 round-2): a window-only page above the retention ceiling holds only
+ * Full text on demand (#454 round-2/3): a window-only page above the retention ceiling holds only
  * its window spans, so the rare whole-file fallback re-reads through the streaming load. The
- * fast path gated on no-BOM/no-CR, so the raw decode here equals the normalized text.
+ * fast path gated on no-BOM/no-CR, so the raw decode here equals the normalized text. The re-read
+ * is verified fail-closed against the page (stat identity + split line count): a non-text or
+ * mismatched re-read throws instead of substituting the synthetic window text as the whole file.
  */
 async function fullTextOfAsync(entry: PreparedTarget): Promise<string> {
   const prepared = entry.prepared;
@@ -257,17 +247,32 @@ async function fullTextOfAsync(entry: PreparedTarget): Promise<string> {
   if (prepared.rawBytes !== undefined) return decodeUtf8RawBytes(prepared.rawBytes).text;
   entry.fullTextPromise ??= (async (): Promise<string> => {
     const loaded = await loadFileKindAndText(prepared.absolutePath);
-    return loaded.kind === "text" ? loaded.text : prepared.normalized;
+    if (loaded.kind !== "text") {
+      throw new DomainError("E_INTERNAL_INVARIANT", {
+        message: `Whole-file re-read of ${prepared.absolutePath} returned ${loaded.kind} for a window-decoded page; refusing to substitute its synthetic window text.`,
+      });
+    }
+    if (
+      loaded.stats !== undefined &&
+      prepared.stats !== undefined &&
+      statKeyOf(loaded.stats) !== statKeyOf(prepared.stats)
+    ) {
+      throw new DomainError("E_INTERNAL_INVARIANT", {
+        message: `Whole-file re-read of ${prepared.absolutePath} does not match the stat identity of its window-decoded page; refusing to substitute its synthetic window text.`,
+      });
+    }
+    const splitCount = walkLines(loaded.text).total;
+    if (splitCount !== prepared.lineTotals.split) {
+      throw new DomainError("E_INTERNAL_INVARIANT", {
+        message: `Whole-file re-read of ${prepared.absolutePath} has ${splitCount} lines, expected ${prepared.lineTotals.split} from its window-decoded page; refusing to substitute its synthetic window text.`,
+      });
+    }
+    return loaded.text;
   })();
   return entry.fullTextPromise;
 }
 
-/** Observer content (#454 round-2): full text derived on demand from retained raw bytes; a window-only page that holds no bytes omits content (coverage-only, per the served-spans contract). */
-function observerContentOf(prepared: PrepareResult): string | undefined {
-  if (prepared.windowDecodedOnly === true && prepared.rawBytes === undefined) return undefined;
-  return fullTextOf(prepared);
-}
-
+/** The one snapshot hash for a prepared page's content (#453): the stat hash only after a committed stat adoption; a failed/unmatched adoption keys on the content hash so enrolled hashes never land under a stale stat snapshot key. */
 async function preparedSnapshotHash(entry: PreparedTarget): Promise<string> {
   if (entry.snapshotHashCache !== undefined) return entry.snapshotHashCache;
   const adopted = entry.prepared.statAdoption;
@@ -954,10 +959,10 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
                 .sort((a, b) => a - b);
               await session.recordOutlineFolds(outlineFoldRanges(servedLines));
             }
-            // Ref: docs/spec/search-and-read-evolution.md — #454: full content (a window-only page's retained-bytes re-decode) derives ONLY for a full-interest observer; slices-only observers receive spanTexts from already-held served lines, so a stat-hit warm read never pays the full re-decode.
+            // Ref: docs/spec/search-and-read-evolution.md — #454 round-3: full content derives ONLY for a full-interest observer (a window-only page above the retention ceiling re-reads fail-closed via fullTextOfAsync); slices-only observers receive spanTexts from already-held served lines, so a stat-hit warm read never pays the full re-decode.
             const servedSpans = servedRowsToSpans(entry.prepared.served);
             const observerContent = hasFullContentObservers()
-              ? observerContentOf(entry.prepared)
+              ? await fullTextOfAsync(entry)
               : undefined;
             const spanTexts =
               observerContent === undefined && hasSlicesContentObservers()

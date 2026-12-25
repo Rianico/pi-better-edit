@@ -9,6 +9,7 @@
  */
 
 import { constants } from "node:fs";
+import { stat as fsStat } from "node:fs/promises";
 import { AUTO_READ_MAX, SERVED_MAX_LINES } from "../constants.js";
 import { resolveTarget } from "../fs-write.js";
 import { toCwd } from "../paths.js";
@@ -244,19 +245,41 @@ export async function prepareFile(
     options?.precomputedSnapshotHash === undefined &&
     (options?.windows !== undefined ||
       options?.offset !== undefined ||
-      options?.limit !== undefined) &&
-    (options?.windows !== undefined ||
-      options?.offset !== undefined ||
       options?.limit !== undefined);
   // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md — ranges threaded into the raw load (#454 round-2) so only the requested window spans are retained, above the whole-file retention ceiling too.
   const preloadRanges = statWindowCandidate ? requestedStatWindowRanges(options) : undefined;
+  // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md — snapshot lookup before the load (#454 round-3): a cold windowed read (no stat match) loads full text in ONE pass instead of raw-scanning then re-reading to decode; a failed prelim falls back to the raw-only candidate load below, which surfaces the real error.
+  let prelimMatched: Awaited<ReturnType<typeof findStatSnapshotFor>> | undefined;
+  let prelimStatKey: string | undefined;
+  let prelimResolved = false;
+  if (statWindowCandidate) {
+    try {
+      const prelimPath = await resolveTarget(absolutePath);
+      const prelimStats = await fsStat(prelimPath);
+      if (prelimStats.isFile()) {
+        prelimStatKey = statKeyOf({
+          ino: prelimStats.ino,
+          size: prelimStats.size,
+          mtimeMs: prelimStats.mtimeMs,
+          ctimeMs: prelimStats.ctimeMs,
+        });
+        prelimMatched = await findStatSnapshotFor(prelimPath, prelimStatKey);
+        prelimResolved = true;
+      }
+    } catch {
+      prelimMatched = undefined;
+      prelimStatKey = undefined;
+      prelimResolved = false;
+    }
+  }
+  const useRawOnly = statWindowCandidate && (!prelimResolved || prelimMatched !== undefined);
   const file =
     options?.preloadedFile ??
     (await loadFileKindAndText(absolutePath, {
       ...(maxLines === undefined ? {} : { maxLines }),
       displayPath: path,
-      ...(statWindowCandidate ? { rawOnly: true } : {}),
-      ...(preloadRanges !== undefined ? { windowRanges: preloadRanges } : {}),
+      ...(useRawOnly ? { rawOnly: true } : {}),
+      ...(useRawOnly && preloadRanges !== undefined ? { windowRanges: preloadRanges } : {}),
     }));
   if (file.kind !== "text") {
     const resolved = await resolveTarget(absolutePath).catch(() => absolutePath);
@@ -309,7 +332,9 @@ export async function prepareFile(
       : undefined;
   const matched =
     statKey !== undefined && file.stats !== undefined
-      ? await findStatSnapshotFor(resolvedPath, statKey)
+      ? prelimResolved && prelimStatKey === statKey
+        ? prelimMatched
+        : await findStatSnapshotFor(resolvedPath, statKey)
       : undefined;
   // Ref: docs/spec/search-and-read-evolution.md — lazy full decode (#454 round-1): the stat-hit fast path below never needs the whole-file text, so `decodeUtf8RawBytes` runs only when a fallback actually asks for it, at most once. A raw-only load that retained no bytes (over the retention ceiling) yields `undefined`, and the decode re-reads through the streaming path instead.
   let fullFileCache: LFile | undefined;
@@ -317,7 +342,7 @@ export async function prepareFile(
   const fullFile = (): LFile | undefined => {
     if (!fullFileResolved) {
       fullFileResolved = true;
-      if (!statWindowCandidate || file.kind !== "text") {
+      if (!useRawOnly || file.kind !== "text") {
         fullFileCache = file;
       } else if (file.rawBytes !== undefined) {
         const decodedFull = decodeUtf8RawBytes(file.rawBytes);
@@ -350,6 +375,7 @@ export async function prepareFile(
         !decodedWin.hasBom &&
         decodedWin.crCount === 0 &&
         decodedWin.splitCount === matched.lineCount &&
+        decodedWin.captureTruncated !== true &&
         (maxLines === undefined || decodedWin.splitCount <= maxLines)
       ) {
         fastWindow = decodedWin;

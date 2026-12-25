@@ -154,7 +154,6 @@ function recordCoverageReads(
   }
 }
 /** Record one served-span notification: caller slices when present, else one coverage batch. */
-/** Record one served-span notification: caller slices when present, else one coverage batch. */
 function recordServedSpans(bridge: IOBridge, notification: ServedSpanNotification): void {
   // Ref: docs/spec/content-addressed-line-identity-mvcc.md — #454: producer spanTexts are used as-is (slicing whole-file content here would re-impose the full materialization the slices interest avoids); a misaligned spanTexts array falls through to content/coverage.
   const spanTexts = notification.spanTexts;
@@ -209,7 +208,8 @@ export function attachIOBridgeAdapter(options?: { getCwd?: () => string }): () =
       }
       recordMutated(bridge, notification);
     } catch {
-      // Ref: docs/spec/search-and-read-evolution.md — silence is the contract (module doc): a broken bridge degrades to "no I/O mirrored", never a failed tool call.
+      dropCount += 1;
+      // Ref: docs/spec/search-and-read-evolution.md — silence is the contract (module doc): a broken bridge degrades to "no I/O mirrored", never a failed tool call; the drop is counted above.
     }
   });
   const detachServed = addServedSpanObserver(
@@ -225,7 +225,8 @@ export function attachIOBridgeAdapter(options?: { getCwd?: () => string }): () =
         }
         recordServedSpans(bridge, notification);
       } catch {
-        // Ref: docs/spec/search-and-read-evolution.md — silence is the contract (module doc): a broken bridge degrades to "no I/O mirrored", never a failed tool call.
+        dropCount += 1;
+        // Ref: docs/spec/search-and-read-evolution.md — silence is the contract (module doc): a broken bridge degrades to "no I/O mirrored", never a failed tool call; the drop is counted above.
       }
     },
     // Ref: docs/spec/search-and-read-evolution.md — #454: slices-only interest; this handler consumes per-span texts/ranges and slicing whole-file content would defeat the window fast path. Full-interest observers still force content derivation.
