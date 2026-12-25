@@ -11,7 +11,8 @@ import { visibleLineTotal } from "./line-walker.js";
 import { decodeTextPass, decodeTextPassCounts } from "./decode.js";
 import { loadHashStore, type HashStore } from "../hash-store.js";
 import type { AnchorWalk } from "../hashline/hash-identity.js";
-import { snapshotHashFor, snapshotIOFor } from "../snapshot-store";
+import { cacheKey, snapshotIOFor } from "../snapshot-store";
+import { snapshotChecksumForHolder, type SnapshotChecksumHolder } from "../hashline/hasher.js";
 import type { NormFile, NormText } from "./types.js";
 
 export type { NormFile, NormText } from "./types.js";
@@ -230,7 +231,8 @@ export async function readNormFile(
   const norm = await decodeNormText(path, cwd, options);
   const hashStore = options?.store ?? (await loadHashStore());
   const retired = new Set<string>();
-  const snapshotHash = snapshotHashFor(norm.normalized);
+  // Ref: docs/spec/content-addressed-line-identity-mvcc.md — mint the holder token here, at the decode site that computed the hash from `norm`'s own content, so downstream verification is a lookup.
+  const snapshotHash = cacheKey(snapshotChecksumForHolder(norm, norm.normalized));
   const viewOut: { view?: import("../snapshot-lineage.js").LoadedSnapshotView } = {};
   const digestsOut: { canonHashes?: Uint32Array; rawHashes?: Uint32Array } = {};
   const lineIdsOut: { lineIds?: (number | null)[] } = {};
@@ -241,6 +243,7 @@ export async function readNormFile(
     retireLeases: true,
     retiredHashes: retired,
     snapshotHash,
+    snapshotHashHolder: norm,
     snapshotViewOut: viewOut,
     digestsOut,
     lineIdsOut,
@@ -264,6 +267,7 @@ export async function anchorWalkFor(
   options?: ReadNormOptions & {
     lines?: readonly string[];
     snapshotHash?: string;
+    snapshotHashHolder?: SnapshotChecksumHolder;
     snapshotViewOut?: { view?: import("../snapshot-lineage.js").LoadedSnapshotView };
     digestsOut?: { canonHashes?: Uint32Array; rawHashes?: Uint32Array };
   },
@@ -274,6 +278,9 @@ export async function anchorWalkFor(
     persist: options?.noPersist !== true,
     snapshotIO: snapshotIOFor(hashStore),
     ...(options?.snapshotHash !== undefined ? { snapshotHash: options.snapshotHash } : {}),
+    ...(options?.snapshotHashHolder !== undefined
+      ? { snapshotHashHolder: options.snapshotHashHolder }
+      : {}),
     ...(options?.snapshotViewOut !== undefined ? { snapshotViewOut: options.snapshotViewOut } : {}),
     ...(options?.digestsOut !== undefined ? { digestsOut: options.digestsOut } : {}),
     ...(options?.lines !== undefined ? { lines: options.lines } : {}),

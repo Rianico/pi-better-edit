@@ -1,6 +1,10 @@
 import { stat } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
-import { contentChecksum } from "../hashline/hasher.js";
+import {
+  contentChecksum,
+  verifiedSnapshotChecksum,
+  type SnapshotChecksumHolder,
+} from "../hashline/hasher.js";
 import { isValidHashList } from "../hashline/alphabet.js";
 import {
   CANON_VERSION,
@@ -16,6 +20,7 @@ import {
   decodeSnapshotLineageRange,
   encodeAndBindCheckedSnapshotLineageColumns,
   prepareSnapshotLineage,
+  snapshotLineageAnchorsMatch,
   validateSnapshotLineageBlob,
   makeLoadedSnapshotViewFromRow,
   rowBoundLoadedViewMeta,
@@ -378,8 +383,15 @@ function lookupSnapshotRow(
   path: string,
   content: string,
   precomputedSnapshotHash: string | undefined,
+  holder?: SnapshotChecksumHolder,
 ): SnapshotRef | undefined {
-  const computed = cacheKey(contentChecksum(content));
+  // Ref: docs/spec/content-addressed-line-identity-mvcc.md — token fast path: a holder minted from this very content string verifies by registry lookup, not recompute; every other key recomputes once below.
+  const tokenChecksum =
+    precomputedSnapshotHash !== undefined && isCurrentSnapshotEpoch(precomputedSnapshotHash)
+      ? verifiedSnapshotChecksum(holder, content, precomputedSnapshotHash)
+      : undefined;
+  const computed =
+    tokenChecksum !== undefined ? precomputedSnapshotHash! : cacheKey(contentChecksum(content));
   const key =
     precomputedSnapshotHash !== undefined &&
     isCurrentSnapshotEpoch(precomputedSnapshotHash) &&
@@ -398,8 +410,9 @@ function committedLineIdRows(
   path: string,
   content: string,
   precomputedSnapshotHash?: string,
+  holder?: SnapshotChecksumHolder,
 ): { line_number: number; line_id: number }[] | undefined {
-  const row = lookupSnapshotRow(stmts, path, content, precomputedSnapshotHash);
+  const row = lookupSnapshotRow(stmts, path, content, precomputedSnapshotHash, holder);
   if (!row || row.anchor_generation !== ANCHOR_GENERATION) return undefined;
   return stmts.lineageLineIds(row.snapshot_id);
 }
@@ -418,6 +431,7 @@ export function positionsByIdentity(
   content: string,
   precomputedSnapshotHash?: string,
   snapshotView?: LoadedSnapshotView,
+  holder?: SnapshotChecksumHolder,
 ): Map<number, number> {
   const map = new Map<number, number>();
   const trustedView = trustedLoadedView(
@@ -436,6 +450,7 @@ export function positionsByIdentity(
     path,
     content,
     precomputedSnapshotHash,
+    holder,
   );
   if (committed !== undefined) {
     for (const entry of committed) map.set(entry.line_id, entry.line_number);
@@ -460,6 +475,7 @@ export function lineIdsByLine(
   precomputedLines?: readonly string[],
   precomputedSnapshotHash?: string,
   snapshotView?: LoadedSnapshotView,
+  holder?: SnapshotChecksumHolder,
 ): (number | null)[] {
   const lines = precomputedLines ?? splitLines(content);
   const ids: (number | null)[] = Array.from<number | null>({ length: lines.length }).fill(null);
@@ -474,6 +490,7 @@ export function lineIdsByLine(
     path,
     content,
     precomputedSnapshotHash,
+    holder,
   );
   if (committed !== undefined) {
     for (const entry of committed) {
@@ -536,8 +553,15 @@ export function getSnapshot(
   content: string,
   corruptPolicy: "delete" | "keep" = "delete",
   precomputedSnapshotHash?: string,
+  holder?: SnapshotChecksumHolder,
 ): string[] | undefined {
-  const row = lookupSnapshotRow(snapshotStmts(store.db), path, content, precomputedSnapshotHash);
+  const row = lookupSnapshotRow(
+    snapshotStmts(store.db),
+    path,
+    content,
+    precomputedSnapshotHash,
+    holder,
+  );
   if (!row) return undefined;
   if (row.anchor_generation !== ANCHOR_GENERATION) {
     if (corruptPolicy === "delete") {
@@ -579,8 +603,15 @@ export function getSnapshotView(
   content: string,
   corruptPolicy: "delete" | "keep" = "delete",
   precomputedSnapshotHash?: string,
+  holder?: SnapshotChecksumHolder,
 ): LoadedSnapshotView | undefined {
-  const row = lookupSnapshotRow(snapshotStmts(store.db), path, content, precomputedSnapshotHash);
+  const row = lookupSnapshotRow(
+    snapshotStmts(store.db),
+    path,
+    content,
+    precomputedSnapshotHash,
+    holder,
+  );
   if (!row) return undefined;
   const refuse = (): undefined => {
     if (corruptPolicy === "delete") {
@@ -1180,10 +1211,7 @@ function materializeSnapshotInTxn(
     const existingAdoptable =
       existingLineage !== null &&
       existing.line_count === lineCount &&
-      decodeSnapshotLineageAnchors(existing.lineage).length === hashes.length &&
-      decodeSnapshotLineageAnchors(existing.lineage).every(
-        (anchor, index) => anchor === hashes[index],
-      );
+      snapshotLineageAnchorsMatch(existing.lineage, hashes);
     if (existingAdoptable) {
       if (retireLeases) {
         retireAbsentLeases(store.db, path, existing.snapshot_id, Date.now(), existingLineage);

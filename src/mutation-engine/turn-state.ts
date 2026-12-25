@@ -90,6 +90,38 @@ function validatedSuppliedDigests(
   }
   return undefined;
 }
+/** Elementwise equality for two same-length digest words (#453 round-3 follow-up: the cheap view-vs-supplied compare that replaces a second whole-file digest fill). */
+function digestWordsEqual(a: Uint32Array, b: Uint32Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let index = 0; index < a.length; index++) if (a[index] !== b[index]) return false;
+  return true;
+}
+
+/**
+ * The decoded view digests when already-validated supplied digests bound them (#453 round-3
+ * follow-up): supplied digests are a deterministic function of `lines`, so a view whose
+ * digests equal the validated supplied words matches `lines` too — no second fill. Shapes
+ * the supplied words cannot bound (raw-only supplied, or a raw-bearing view under canon-only
+ * supplied) drop the view conservatively; the no-supplied path still fills and compares.
+ */
+function viewDigestsBoundBySupplied(
+  decoded: { canonHashes: Uint32Array; rawHashes: Uint32Array | undefined },
+  supplied: { canonHashes?: Uint32Array; rawHashes?: Uint32Array },
+): { canonHashes: Uint32Array; rawHashes: Uint32Array | undefined } | undefined {
+  if (supplied.canonHashes !== undefined && supplied.rawHashes !== undefined) {
+    return digestWordsEqual(decoded.canonHashes, supplied.canonHashes) &&
+      (decoded.rawHashes === undefined || digestWordsEqual(decoded.rawHashes, supplied.rawHashes))
+      ? decoded
+      : undefined;
+  }
+  if (supplied.canonHashes !== undefined) {
+    return decoded.rawHashes === undefined &&
+      digestWordsEqual(decoded.canonHashes, supplied.canonHashes)
+      ? decoded
+      : undefined;
+  }
+  return undefined;
+}
 export class TurnFileState {
   readonly store: HashStore;
   readonly sessionKey: string;
@@ -138,11 +170,19 @@ export class TurnFileState {
       view.lineCount === lines.length &&
       isCurrentSnapshotEpoch(view.snapshotHash);
     const decodedViewDigests = viewIdentityValid ? view!.digests() : undefined;
+    // Ref: docs/spec/content-addressed-line-identity-mvcc.md — at most one whole-file digest fill validates this turn's seeds: validated supplied digests bound the view by comparison; with no supplied digests the view itself is filled-and-compared, exactly as round-3.
     const viewDigests =
-      decodedViewDigests !== undefined &&
-      viewDigestsMatchLines(lines, decodedViewDigests.canonHashes, decodedViewDigests.rawHashes)
-        ? decodedViewDigests
-        : undefined;
+      decodedViewDigests === undefined
+        ? undefined
+        : suppliedDigests !== undefined
+          ? viewDigestsBoundBySupplied(decodedViewDigests, suppliedDigests)
+          : viewDigestsMatchLines(
+                lines,
+                decodedViewDigests.canonHashes,
+                decodedViewDigests.rawHashes,
+              )
+            ? decodedViewDigests
+            : undefined;
     this.snapshotView = viewDigests !== undefined ? view : undefined;
     const lineIds =
       input.lineIds ??

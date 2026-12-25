@@ -105,6 +105,7 @@ export async function finalizeMutation(input: FinalizeInput): Promise<ProcessedE
         result,
         isPreview ? "keep" : "delete",
         resultSnapshotHash,
+        baseTable,
       );
     if (committedView !== undefined && committedView.lineCount === resultHashes.length) {
       resultHashes = committedView.anchors();

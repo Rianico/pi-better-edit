@@ -3,7 +3,8 @@
  * position views, plus the used-anchor bits and allocation state a span-local splice clones.
  */
 import { DomainError } from "../domain-errors.js";
-import { snapshotHashFor } from "../snapshot-store";
+import { cacheKey } from "../snapshot-store";
+import { snapshotChecksumForHolder } from "./hasher.js";
 import { splitLines } from "../utils.js";
 import {
   HASH_PROBE_STRIDE,
@@ -209,7 +210,8 @@ export class LineTable {
   }
 
   snapshotHash(): string {
-    this.snapshotHashCache ??= snapshotHashFor(this.content);
+    // Ref: docs/spec/content-addressed-line-identity-mvcc.md — mint this table's holder token from its own content so finalize's committed lookup verifies by lookup.
+    this.snapshotHashCache ??= cacheKey(snapshotChecksumForHolder(this, this.content));
     return this.snapshotHashCache;
   }
 

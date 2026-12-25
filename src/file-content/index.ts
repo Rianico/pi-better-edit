@@ -36,7 +36,18 @@ import {
   type RenderAnchors,
   type ShownRange,
 } from "./preview.js";
-import { findStatSnapshotFor, snapshotHashFor } from "../snapshot-store";
+import {
+  cacheKey,
+  findStatSnapshotFor,
+  isCurrentSnapshotEpoch,
+  snapshotHashFor,
+} from "../snapshot-store";
+import {
+  parseSnapshotEpochShape,
+  registerSnapshotChecksum,
+  snapshotChecksumForHolder,
+  verifiedSnapshotChecksum,
+} from "../hashline/hasher.js";
 import type { ServedRow } from "../served-session/serve-render.js";
 import type { TruncationResult } from "@earendil-works/pi-coding-agent";
 import type { LineEndingCounts } from "../edit-diff.js";
@@ -274,23 +285,35 @@ export async function prepareFile(
   let retiredHashes: string[] | undefined;
   let alignedLineIds: (number | null)[] | undefined;
   let resolvedLines: string[] | undefined;
-  // Ref: docs/spec/content-addressed-line-identity-mvcc.md — supplied precomputed hash honored only when equal to the hash recomputed from this call's decoded norm (one checksum at this boundary); stale keys are ignored and recomputed below.
-  let pageSnapshotHash: string | undefined =
-    options?.precomputedSnapshotHash !== undefined &&
-    options.precomputedSnapshotHash === snapshotHashFor(norm.normalized)
-      ? options.precomputedSnapshotHash
-      : undefined;
+  // Ref: docs/spec/content-addressed-line-identity-mvcc.md — supplied precomputed hash honored only when equal to the hash of this call's decoded norm: by holder-token lookup when `norm` minted it, else by one recompute at this boundary (the separate-decode legacy path); stale keys are ignored and recomputed below.
+  let pageSnapshotHash: string | undefined;
+  if (options?.precomputedSnapshotHash !== undefined) {
+    const suppliedHash = options.precomputedSnapshotHash;
+    const tokenVerified =
+      isCurrentSnapshotEpoch(suppliedHash) &&
+      verifiedSnapshotChecksum(norm, norm.normalized, suppliedHash) !== undefined;
+    if (tokenVerified) {
+      pageSnapshotHash = suppliedHash;
+    } else {
+      const computedHash = snapshotHashFor(norm.normalized);
+      const computedChecksum = parseSnapshotEpochShape(computedHash)?.checksum;
+      if (computedChecksum !== undefined)
+        registerSnapshotChecksum(norm, norm.normalized, computedChecksum);
+      pageSnapshotHash = suppliedHash === computedHash ? suppliedHash : undefined;
+    }
+  }
   if (statAdoption !== undefined) pageSnapshotHash = statAdoption.snapshotHash;
   if (preview === undefined) {
     let anchors: RenderAnchors = [];
     if (!verbatim) {
       resolvedLines = norm.lines;
-      pageSnapshotHash ??= snapshotHashFor(norm.normalized);
+      pageSnapshotHash ??= cacheKey(snapshotChecksumForHolder(norm, norm.normalized));
       const plan = await anchorWalkFor(norm.normalized, norm.absolutePath, {
         ...(options?.store !== undefined ? { store: options.store } : {}),
         ...(options?.noPersist !== undefined ? { noPersist: options.noPersist } : {}),
         ...(resolvedLines !== undefined ? { lines: resolvedLines } : {}),
         snapshotHash: pageSnapshotHash,
+        snapshotHashHolder: norm,
       });
       anchors = plan;
       retiredHashes = plan.retired;

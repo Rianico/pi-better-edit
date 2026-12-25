@@ -7,7 +7,15 @@ import type {
   SnapshotLineageLine,
 } from "../snapshot-store";
 import { pairLineage, type LineageLine } from "./patience-pairing.js";
-import { xxh32, contentChecksum, initHasher, parseSnapshotEpochShape } from "./hasher.js";
+import {
+  xxh32,
+  contentChecksum,
+  initHasher,
+  parseSnapshotEpochShape,
+  registerSnapshotChecksum,
+  verifiedSnapshotChecksum,
+  type SnapshotChecksumHolder,
+} from "./hasher.js";
 import { HASH_LEN, ALPHA, ALPHA_RE, HASH_CLASS } from "./alphabet.js";
 import { reportDiagnostic } from "../diagnostics.js";
 
@@ -51,6 +59,13 @@ export interface HashOptions {
    * never reuse its checksum — a stale key with no matching row is recomputed, never trusted.
    */
   snapshotHash?: string;
+  /**
+   * Decoded-content holder the snapshot hash was minted from (#453 round-3 follow-up):
+   * when the store lookup's token registry binds this holder to this `content` string and
+   * the supplied hash, verification is a lookup instead of a recompute. Absent on
+   * external/legacy paths, which recompute once at the boundary as before.
+   */
+  snapshotHashHolder?: SnapshotChecksumHolder;
   /** OUT-param: on a store cache hit reached through `HashSnapshotIO.getView`, the byte-backed view (#453). */
   snapshotViewOut?: { view?: import("../snapshot-lineage.js").LoadedSnapshotView };
   /** OUT-param: digests decoded from a cache-hit view, single pass (#453). */
@@ -1041,7 +1056,13 @@ export class HashIdentity {
       try {
         const precomputed = currentEpochSnapshotHash(options?.snapshotHash);
         if (options?.snapshotViewOut !== undefined && snapshotIO.getView !== undefined) {
-          const view = await snapshotIO.getView(path, content, persist, precomputed);
+          const view = await snapshotIO.getView(
+            path,
+            content,
+            persist,
+            precomputed,
+            options?.snapshotHashHolder,
+          );
           if (view !== undefined) {
             cached = view.anchors();
             options.snapshotViewOut.view = view;
@@ -1052,7 +1073,13 @@ export class HashIdentity {
             }
           }
         } else {
-          cached = await snapshotIO.get(path, content, persist, precomputed);
+          cached = await snapshotIO.get(
+            path,
+            content,
+            persist,
+            precomputed,
+            options?.snapshotHashHolder,
+          );
         }
       } catch (error) {
         reportDiagnostic("hashline", "Failed to read hash store snapshot:", error);
@@ -1108,9 +1135,18 @@ export class HashIdentity {
     const persist = options?.persist ?? true;
     const snapshotIO = options?.snapshotIO;
     const precomputedHash = currentEpochSnapshotHash(options?.snapshotHash);
-    let checksumCache: string | undefined;
+    const snapshotHashHolder = options?.snapshotHashHolder;
+    // Ref: docs/spec/content-addressed-line-identity-mvcc.md — verified token checksum reused for the upsert key only because the registry binds it to this holder's exact content string.
+    let checksumCache: string | undefined =
+      precomputedHash !== undefined
+        ? verifiedSnapshotChecksum(snapshotHashHolder, content, precomputedHash)
+        : undefined;
     const checksumFor = (): string => {
-      checksumCache ??= contentChecksum(content);
+      if (checksumCache === undefined) {
+        checksumCache = contentChecksum(content);
+        if (snapshotHashHolder !== undefined)
+          registerSnapshotChecksum(snapshotHashHolder, content, checksumCache);
+      }
       return checksumCache;
     };
     const lineCount = (): number =>
@@ -1151,7 +1187,13 @@ export class HashIdentity {
     if (snapshotIO) {
       try {
         if (options?.snapshotViewOut !== undefined && snapshotIO.getView !== undefined) {
-          const view = await snapshotIO.getView(path, content, persist, precomputedHash);
+          const view = await snapshotIO.getView(
+            path,
+            content,
+            persist,
+            precomputedHash,
+            snapshotHashHolder,
+          );
           hitView = view;
           if (view !== undefined) {
             checksumCache = parseSnapshotEpochShape(view.snapshotHash)?.checksum;
@@ -1164,7 +1206,13 @@ export class HashIdentity {
             }
           }
         } else {
-          cached = await snapshotIO.get(path, content, persist, precomputedHash);
+          cached = await snapshotIO.get(
+            path,
+            content,
+            persist,
+            precomputedHash,
+            snapshotHashHolder,
+          );
         }
       } catch (error) {
         reportDiagnostic("hashline", "Failed to read hash store snapshot:", error);

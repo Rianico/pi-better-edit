@@ -774,6 +774,32 @@ export function decodeSnapshotLineageAnchors(
   return anchors;
 }
 
+/**
+ * True when `blob`'s packed anchors equal `anchors` record-for-record, compared byte-wise
+ * (first byte masked like `decodeSnapshotLineageAnchors`) instead of decoding every anchor
+ * string to compare them (#453 round-3 follow-up: materialize adoption).
+ */
+export function snapshotLineageAnchorsMatch(
+  blob: Uint8Array | ArrayBuffer | null | undefined,
+  anchors: readonly string[],
+): boolean {
+  const bytes = asBytes(blob);
+  if (bytes.byteLength !== anchors.length * SNAPSHOT_LINEAGE_BYTES_PER_LINE) return false;
+  for (let index = 0; index < anchors.length; index++) {
+    const anchor = anchors[index]!;
+    if (anchor.length !== 4) return false;
+    const offset = index * SNAPSHOT_LINEAGE_BYTES_PER_LINE + ANCHOR_OFFSET;
+    if (
+      (bytes[offset]! & ANCHOR_MASK) !== anchor.charCodeAt(0) ||
+      bytes[offset + 1]! !== anchor.charCodeAt(1) ||
+      bytes[offset + 2]! !== anchor.charCodeAt(2) ||
+      bytes[offset + 3]! !== anchor.charCodeAt(3)
+    )
+      return false;
+  }
+  return true;
+}
+
 export function decodeSnapshotLineageIds(
   blob: Uint8Array | ArrayBuffer | null | undefined,
 ): DecodedSnapshotLineageId[] {

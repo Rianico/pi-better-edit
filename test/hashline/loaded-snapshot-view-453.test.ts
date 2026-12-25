@@ -55,6 +55,7 @@ import {
   loadedSnapshotViewFromBlob,
   rowBoundLoadedViewMeta,
   makeLoadedSnapshotViewFromRow,
+  snapshotLineageAnchorsMatch,
 } from "../../src/snapshot-lineage.js";
 import { loadHashStore, shutdownHashStore } from "../../src/hash-store.js";
 import {
@@ -808,6 +809,41 @@ describe("clean-hit upsert skip provenance (#453 round-1 M3)", () => {
     });
   });
 
+  it("a holder token minted for one content never validates another content (#453 round-3 follow-up)", async () => {
+    await withTempHome(async (store) => {
+      const tokenPath = "/token-bound.ts";
+      const right = "alpha\nbravo\n";
+      const wrong = "gamma\ndelta\n";
+      upsertSnapshot(store, {
+        path: tokenPath,
+        snapshotHash: snapshotHashFor(wrong),
+        lineCount: 2,
+        hashes: ["WWWW", "XXXX"],
+        content: wrong,
+      });
+      upsertSnapshot(store, {
+        path: tokenPath,
+        snapshotHash: snapshotHashFor(right),
+        lineCount: 2,
+        hashes: ["AAAA", "BBBB"],
+        content: right,
+      });
+      const holderTable = LineTable.fromContent(wrong, ["WWWW", "XXXX"]);
+      const wrongHash = holderTable.snapshotHash();
+      checksumCalls.length = 0;
+      expect(
+        getSnapshotView(store, tokenPath, wrong, "delete", wrongHash, holderTable)?.anchors(),
+      ).toEqual(["WWWW", "XXXX"]);
+      expect(checksumCalls.length).toBe(0);
+      // Ref: docs/spec/content-addressed-line-identity-mvcc.md — same holder and hash against different content must recompute and find that content's row.
+      expect(getSnapshot(store, tokenPath, right, "delete", wrongHash, holderTable)).toEqual([
+        "AAAA",
+        "BBBB",
+      ]);
+      expect(checksumCalls.length).toBeGreaterThan(0);
+    });
+  });
+
   it("hashesFor with a stale supplied key and no row upserts under the computed hash, never the stale key", async () => {
     await withTempHome(async (store) => {
       const stalePath = "/precomputed-stale-upsert.ts";
@@ -827,6 +863,20 @@ describe("clean-hit upsert skip provenance (#453 round-1 M3)", () => {
         .all(stalePath) as unknown as Array<{ snapshot_hash: string }>;
       expect(rows.map((row) => row.snapshot_hash)).toEqual([snapshotHashFor(content)]);
     });
+  });
+
+  it("snapshotLineageAnchorsMatch compares packed anchors byte-wise, legacy no-raw included (#453 round-3 follow-up)", () => {
+    const anchors = ["AAAA", "BBBB"];
+    const ids = Uint32Array.from([31, 32]);
+    const canon = Uint32Array.from(anchors, (_, index) => 100 + index);
+    const raw = Uint32Array.from([7, 8]);
+    const withRaw = encodeSnapshotLineageColumns(anchors, ids, canon, raw);
+    expect(snapshotLineageAnchorsMatch(withRaw, anchors)).toBe(true);
+    expect(snapshotLineageAnchorsMatch(withRaw, ["AAAA", "BBBC"])).toBe(false);
+    expect(snapshotLineageAnchorsMatch(withRaw, ["AAAA"])).toBe(false);
+    expect(snapshotLineageAnchorsMatch(withRaw, ["AAAA", "BB"])).toBe(false);
+    const legacy = encodeSnapshotLineageColumns(anchors, ids, canon, null);
+    expect(snapshotLineageAnchorsMatch(legacy, anchors)).toBe(true);
   });
 
   it("existing-row adoption requires matching anchors, otherwise the row is rebuilt", async () => {
@@ -1157,6 +1207,52 @@ describe("legacy raw-missing view + TurnFileState seeding (#453 round-2)", () =>
     });
   });
 
+  it("retains a row-bound view whose digests equal the validated supplied digests, with one fill (#453 round-3 follow-up)", async () => {
+    const bothLines = ["alpha", "bravo"];
+    const bothAnchors = [anchorAt(500), anchorAt(501)];
+    const bothCanon = Uint32Array.from(bothLines, (line) => canonDigestU32(line));
+    const bothRaw = Uint32Array.from(bothLines, (line) => rawDigestU32(line));
+    const bytes = encodeSnapshotLineageColumns(
+      bothAnchors,
+      Uint32Array.from([31, 32]),
+      bothCanon,
+      bothRaw,
+    );
+    const content = "alpha\nbravo\n";
+    const view = makeLoadedSnapshotViewFromRow({
+      path: "/both-digests.ts",
+      snapshotId: 9,
+      snapshotHash: snapshotHashFor(content),
+      lineCount: 2,
+      lineage: bytes,
+    })!;
+    const suppliedCanon = Uint32Array.from(view.digests().canonHashes);
+    const suppliedRaw = Uint32Array.from(view.digests().rawHashes!);
+    await withTempHome(async (store) => {
+      xxh32Calls.length = 0;
+      const turn = new TurnFileState({
+        store,
+        sessionKey: "s-both",
+        absolutePath: "/both-digests.ts",
+        content,
+        lines: bothLines,
+        anchors: bothAnchors,
+        served: [],
+        canonDigests: [],
+        snapshotHash: snapshotHashFor(content),
+        snapshotView: view,
+        canonHashes: suppliedCanon,
+        rawHashes: suppliedRaw,
+      });
+      // Ref: docs/spec/content-addressed-line-identity-mvcc.md — one validation fill (one xxh32 per line) bounds both the supplied seed and the retained view.
+      expect(xxh32Calls.length).toBeLessThanOrEqual(bothLines.length + 1);
+      expect(turn.snapshotView).toBe(view);
+      expect(Array.from(turn.lineTable.digests().canonHashes)).toEqual(Array.from(bothCanon));
+      expect(Array.from(turn.lineTable.digests().rawHashes)).toEqual(Array.from(bothRaw));
+      expect(turn.lineTable.lineIds).toEqual([31, 32]);
+    });
+  });
+
   it("drops supplied turn digests that disagree with the lines instead of seeding them", async () => {
     const content = "alpha\nbravo\n";
     await withTempHome(async (store) => {
@@ -1197,6 +1293,18 @@ describe("edit-load readNormFile checksum bound (#453 round-2)", () => {
       expect(second.fileHashes).toEqual(first.fileHashes);
       expect(second.snapshotView).toBeDefined();
       expect(checksumCalls.length).toBeLessThanOrEqual(2);
+    });
+  });
+
+  it("bounds a warm edit load to the loader mint alone, lookup verified by holder token (#453 round-3 follow-up)", async () => {
+    await withTempHome(async (store) => {
+      const filePath = join(process.env.HOME!, "edit-load-token-453.txt");
+      await writeFile(filePath, "alpha\nbravo\n");
+      await readNormFile(filePath, join(process.env.HOME!, ""), { store });
+      checksumCalls.length = 0;
+      const warm = await readNormFile(filePath, join(process.env.HOME!, ""), { store });
+      expect(warm.snapshotView).toBeDefined();
+      expect(checksumCalls.length).toBeLessThanOrEqual(1);
     });
   });
 });

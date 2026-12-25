@@ -11,6 +11,7 @@
  * (or `persist: false` when they only derive anchors); nothing installs a process-wide IO.
  */
 import type { HashStore } from "../hash-store.js";
+import type { SnapshotChecksumHolder } from "../hashline/hasher.js";
 import {
   cacheKey,
   getSnapshot,
@@ -119,6 +120,7 @@ export interface HashSnapshotIO {
     content: string,
     deleteCorrupt: boolean,
     precomputedSnapshotHash?: string,
+    holder?: SnapshotChecksumHolder,
   ): Promise<string[] | undefined>;
   /** Byte-backed cache-hit view (#453): same corrupt policy as `get`, decoded once and threaded by callers. */
   getView?(
@@ -126,6 +128,7 @@ export interface HashSnapshotIO {
     content: string,
     deleteCorrupt: boolean,
     precomputedSnapshotHash?: string,
+    holder?: SnapshotChecksumHolder,
   ): Promise<LoadedSnapshotView | undefined>;
   upsert(
     path: string,
@@ -146,22 +149,24 @@ export interface HashSnapshotIO {
 /** Binds the snapshot store's read/write entry points to one store, as an identity's persistence seam. */
 export function snapshotIOFor(store: HashStore): HashSnapshotIO {
   return {
-    async get(path, content, deleteCorrupt, precomputedSnapshotHash) {
+    async get(path, content, deleteCorrupt, precomputedSnapshotHash, holder) {
       return getSnapshot(
         store,
         path,
         content,
         deleteCorrupt ? "delete" : "keep",
         precomputedSnapshotHash,
+        holder,
       );
     },
-    async getView(path, content, deleteCorrupt, precomputedSnapshotHash) {
+    async getView(path, content, deleteCorrupt, precomputedSnapshotHash, holder) {
       return getSnapshotView(
         store,
         path,
         content,
         deleteCorrupt ? "delete" : "keep",
         precomputedSnapshotHash,
+        holder,
       );
     },
     async upsert(path, checksum, lineCount, hashes, content, options, lineIds) {

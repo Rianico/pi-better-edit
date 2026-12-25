@@ -129,3 +129,51 @@ export function xxh32(input: string, seed = 0): number {
 export function contentChecksum(content: string): string {
   return getH().h64ToString(content);
 }
+
+/** Identity-only holder for a snapshot-checksum token: any object whose identity the registry keys on; shape is deliberately irrelevant. */
+export type SnapshotChecksumHolder = object;
+
+/**
+ * Content-bound snapshot-checksum tokens by holder identity (#453 round-3 follow-up): a
+ * module-private `WeakMap` keyed by the decoded-content HOLDER object (never the content
+ * string), minted only at internal sites that computed the checksum from that holder's own
+ * content (`loader.readNormFile`, `prepareFile`, `LineTable.snapshotHash`). The mint
+ * functions are not re-exported from `snapshot-store`, so public-seam callers cannot mint.
+ * Verification also requires the stored content string to be the very string presented
+ * (`===`), so a token never validates different content; holder-less keys recompute once
+ * at the boundary (round-3 stale-key semantics unchanged). Module-boundary provenance only.
+ */
+const snapshotChecksumTokens = new WeakMap<object, { content: string; checksum: string }>();
+
+/** Mint (or overwrite) the token binding `holder` to `checksum(content)`; internal mint sites only. */
+export function registerSnapshotChecksum<T extends object>(
+  holder: T,
+  content: string,
+  checksum: string,
+): void {
+  snapshotChecksumTokens.set(holder, { content, checksum });
+}
+
+/** Compute `content`'s checksum, mint its holder token, and return the checksum (loader/prepareFile/LineTable mint sites). */
+export function snapshotChecksumForHolder<T extends object>(holder: T, content: string): string {
+  const checksum = contentChecksum(content);
+  registerSnapshotChecksum(holder, content, checksum);
+  return checksum;
+}
+
+/**
+ * The token's checksum when `holder` was minted from this exact `content` string and the
+ * supplied snapshot hash names that checksum; otherwise `undefined` (caller recomputes).
+ */
+export function verifiedSnapshotChecksum(
+  holder: SnapshotChecksumHolder | undefined,
+  content: string,
+  snapshotHash: string | undefined,
+): string | undefined {
+  if (holder === undefined || snapshotHash === undefined) return undefined;
+  const entry = snapshotChecksumTokens.get(holder);
+  if (entry === undefined || entry.content !== content) return undefined;
+  return parseSnapshotEpochShape(snapshotHash)?.checksum === entry.checksum
+    ? entry.checksum
+    : undefined;
+}
