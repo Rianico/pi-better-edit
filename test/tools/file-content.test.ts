@@ -3,7 +3,14 @@ import { join } from "node:path";
 import { loadHashStore } from "../../src/hash-store.js";
 import { prepareFile } from "../../src/file-content/index.js";
 import { contentChecksum } from "../../src/hashline/hasher.js";
-import { snapshotHashFor, snapshotIOFor } from "../../src/snapshot-store";
+import {
+  getSnapshot,
+  getSnapshotView,
+  lineIdsByLine,
+  snapshotHashFor,
+  snapshotIOFor,
+  upsertSnapshot,
+} from "../../src/snapshot-store";
 import { withTempFile } from "../support/fixtures.js";
 
 describe("FileContent — deep seam", () => {
@@ -97,6 +104,47 @@ describe("FileContent — deep seam", () => {
         .prepare("SELECT COUNT(*) AS n FROM file_snapshots WHERE path = ? AND snapshot_hash = ?")
         .get(path, snapshotHashFor(drifted)) as { n: number };
       expect(committed.n).toBe(0);
+    });
+  });
+
+  it("reads an empty file whose only snapshot row is a legacy 0-line row, rebuilding its walk anchor", async () => {
+    await withTempFile("empty-legacy.txt", "", async ({ cwd }) => {
+      const store = await loadHashStore();
+      upsertSnapshot(store, {
+        path: join(cwd, "empty-legacy.txt"),
+        snapshotHash: snapshotHashFor(""),
+        lineCount: 0,
+        hashes: [],
+        content: "",
+      });
+      const res = await prepareFile("empty-legacy.txt", cwd, { store });
+      expect(res.kind).toBe("text");
+      expect(res.fileHashes).toHaveLength(1);
+      expect(res.preview).toContain("[File is empty");
+    });
+  });
+
+  it("hits the read-created 1-line empty snapshot on a second read, resolving its identity", async () => {
+    await withTempFile("empty.txt", "", async ({ cwd }) => {
+      const store = await loadHashStore();
+      const path = join(cwd, "empty.txt");
+      upsertSnapshot(store, {
+        path,
+        snapshotHash: snapshotHashFor(""),
+        lineCount: 1,
+        hashes: ["AAAA"],
+        content: "",
+        lineIds: [41],
+      });
+      // Ref: docs/spec/content-addressed-line-identity-mvcc.md — the 1-line empty row is a lookup hit, not an alignment miss.
+      expect(getSnapshot(store, path, "")).toEqual(["AAAA"]);
+      expect(getSnapshotView(store, path, "")?.anchors()).toEqual(["AAAA"]);
+      expect(lineIdsByLine(store, path, "")).toEqual([41]);
+      const res = await prepareFile("empty.txt", cwd, { store });
+      expect(res.kind).toBe("text");
+      expect(res.fileHashes).toEqual(["AAAA"]);
+      expect(res.preview).toContain("AAAA");
+      expect(res.preview).toContain("[File is empty");
     });
   });
 });

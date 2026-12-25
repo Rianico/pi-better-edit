@@ -318,7 +318,7 @@ describe("finalize stage (CAND-15)", () => {
       const plan = await finalizeMutation(finalizeInput(state, store, cwd, { isPreview: true }));
 
       expect(plan.resultHashes).toEqual(committedAnchors);
-      expect(plan.resultLineIds).toEqual([]);
+      expect(plan.resultLineIds).toEqual([null, null]);
     });
   });
 
@@ -443,7 +443,7 @@ describe("finalize stage (CAND-15)", () => {
         ),
       );
       expect(secondSpy).toHaveBeenCalledTimes(1);
-      expect(plan.resultLineTable?.canonHashes()).toBe(produced);
+      expect(plan.resultLineTable?.canonHashes()).toEqual(produced);
       expect(secondSpy).toHaveBeenCalledTimes(1);
     });
   });
@@ -492,7 +492,7 @@ describe("finalize stage (CAND-15)", () => {
       expect(scanDrift).not.toHaveBeenCalled();
       expect(previewPlan.appliedCount).toBe(0);
       expect(previewPlan.resultHashes).toEqual(["zz11"]);
-      expect(previewPlan.resultLineIds).toEqual([]);
+      expect(previewPlan.resultLineIds).toEqual([null, null]);
 
       const liveState = loopState({
         union: { startLine: Infinity, endLine: -Infinity, startHash: "", endHash: "" },

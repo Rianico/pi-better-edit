@@ -6,6 +6,10 @@
 
 * **store:** cache guarded SQLite handle and statement wrappers with shared lazy `OwnOverrideBinding` slots, skip busy-budget allocations on the contention-free `withBusyRetry` happy path, share `build-dist` `EXTERNALS` with `bench-large-edit`, and harden the `build-dist` entry guard against aliased/unresolvable invocations. (#457)
 
+* **hashline:** add a pure-JS ASCII xxh32 fast path bit-exact with xxhash-wasm, fuse canon/raw line digests into one pass, and bind checked snapshot lineage zero-copy after encode-time anchor validation. (#458)
+
+* **edit:** promote byte-backed `LoadedSnapshotView` with content-bound validation and single-pass line-ID decoding, thread precomputed `snapshotHash` across read and edit seams, splice cached `canonHashes`/`rawHashes` in `LineTable.splice()`, skip redundant lineage BLOB copies on lease-free edit cache hits, replace the 1.85 MB `UsedBits` clone with sparse index-preserving used-anchor accounting, and keep empty-file snapshot line count aligned with `walkLines`/`splitLines`. (#460)
+
 ## [2.25.0] - 2026-12-25
 
 ### Features

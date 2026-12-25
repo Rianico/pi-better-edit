@@ -10,7 +10,6 @@ import type { ServedRow } from "./served-session/serve-render.js";
 import { loadHashStore, type HashStore } from "./hash-store.js";
 import { scopedTool } from "./store-lifecycle.js";
 import { sessionFromContext, sessionKeyFor } from "./served-session/index.js";
-import { contentChecksum } from "./hashline/hasher.js";
 import { abortIf } from "./utils.js";
 import { loadP, loadGuide } from "./prompts.js";
 import {
@@ -41,11 +40,12 @@ import { recordAnchorLine } from "./served-session/anchor-line-map.js";
 import { fileSnap } from "./file-reader.js";
 import {
   adoptStatSnapshotFor,
+  parseEpoch,
   snapshotHashFor,
   snapshotIOFor,
   upsertSnapshotsFor,
 } from "./snapshot-store";
-import { lineHashes } from "./hashline/hash-identity.js";
+import { defaultHashIdentity } from "./hashline/hash-identity.js";
 import { reportDiagnostic, reportWarning } from "./diagnostics.js";
 import { endingName, resolveEffectiveEolFromCounts, terminatorKindsUsed } from "./eol-config.js";
 import { formatReadWarning } from "./domain-errors.js";
@@ -212,6 +212,10 @@ interface PreparedTarget {
   truncation?: TruncationResult;
   nextOffset?: number;
   snapshotId?: string | undefined;
+  /** Precomputed snapshot cache key for this page's content (#453), computed at most once. */
+  snapshotHashCache?: string;
+  /** Whether `adoptStatSnapshotFor` committed this entry's stat adoption (#453 round-1 P2): only then may the stat hash key its descriptor/anchor recording. */
+  statAdoptionCommitted?: boolean;
   /** The finished selection-range clause this page's header carries, absent when it has none. */
   noteClause?: string;
   /**
@@ -219,6 +223,24 @@ interface PreparedTarget {
    * write will apply. Chrome, never a served row, not counted in `N lines total`.
    */
   readWarning?: string;
+}
+
+/** The one snapshot hash for a prepared page's content (#453): the stat hash only after a committed stat adoption; a failed/unmatched adoption keys on the content hash so enrolled hashes never land under a stale stat snapshot key. */
+function preparedSnapshotHash(entry: PreparedTarget): string {
+  if (entry.snapshotHashCache !== undefined) return entry.snapshotHashCache;
+  const adopted = entry.prepared.statAdoption;
+  // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md — the stat snapshot hash keys this entry only after adoption committed; undefined/false commitment keys on the decoded content hash (#453 round-2).
+  entry.snapshotHashCache =
+    adopted !== undefined && entry.statAdoptionCommitted === true
+      ? adopted.snapshotHash
+      : snapshotHashFor(entry.prepared.normalized);
+  return entry.snapshotHashCache;
+}
+
+/** The checksum component of `preparedSnapshotHash(entry)` — the epoch suffix `fileSnap` reports. */
+function preparedChecksum(entry: PreparedTarget): string {
+  const hash = preparedSnapshotHash(entry);
+  return parseEpoch(hash)?.checksum ?? hash;
 }
 
 /** The `E_UNSUPPORTED_FILE` a non-text file owes, shaped exactly like the single-file read's. */
@@ -393,13 +415,13 @@ async function fullHashesFor(
   const prepared = entry.prepared;
   if (prepared.fileHashes.length === prepared.lineTotals.split) return prepared.fileHashes;
   const hashStore = store ?? (await loadHashStore());
-  return lineHashes(
-    prepared.normalized,
-    prepared.absolutePath,
-    undefined,
-    snapshotIOFor(hashStore),
-    false,
-  );
+  return defaultHashIdentity.hashesFor(prepared.normalized, {
+    path: prepared.absolutePath,
+    persist: false,
+    snapshotIO: snapshotIOFor(hashStore),
+    snapshotHash: preparedSnapshotHash(entry),
+    ...(prepared.lines !== undefined ? { lines: prepared.lines } : {}),
+  });
 }
 
 /** One page's prepare outcome: the builtin routes an image, everything else assembles an entry. */
@@ -424,6 +446,9 @@ interface ReadPageInput {
   readonly outlineRowByLine: ReadonlyMap<number, OutlineSymbol> | undefined;
   readonly store: HashStore | undefined;
   readonly signal: AbortSignal | undefined;
+  readonly precomputedSnapshotHash?: string;
+  /** The file body already read for the resolver/note (#453 round-2): threaded into `prepareFile` so the page decode binds to the same bytes the precomputed hash was derived from, instead of a second disk read. */
+  readonly preloadedFile?: LFile;
 }
 
 async function prepareReadPage(input: ReadPageInput): Promise<ReadPageOutcome> {
@@ -466,6 +491,10 @@ async function prepareReadPage(input: ReadPageInput): Promise<ReadPageOutcome> {
     noPersist: true,
     render: plan.mode === "verbatim" ? "verbatim" : "served",
     ...(plan.derivedOutlineWindows ? { derivedWindows: true } : {}),
+    ...(input.precomputedSnapshotHash !== undefined
+      ? { precomputedSnapshotHash: input.precomputedSnapshotHash }
+      : {}),
+    ...(input.preloadedFile !== undefined ? { preloadedFile: input.preloadedFile } : {}),
   });
   if (prepared.kind === "image") return { kind: "image", absolutePath: prepared.absolutePath };
   if (prepared.kind !== "text") throw unsupportedFile(request, prepared);
@@ -480,6 +509,9 @@ async function prepareReadPage(input: ReadPageInput): Promise<ReadPageOutcome> {
         ? { noteClause: input.note.clauses[0] }
         : {}),
       prepared,
+      ...(prepared.snapshotHash !== undefined && prepared.statAdoption === undefined
+        ? { snapshotHashCache: prepared.snapshotHash }
+        : {}),
       ...(readWarning !== undefined ? { readWarning } : {}),
       ...(plan.windows.omittedAll
         ? {}
@@ -607,12 +639,15 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
             });
           }
           let resolver: AnchorResolver | undefined;
+          let preloadedSnapshotHash: string | undefined;
           if (store !== undefined && resolvedText !== undefined) {
+            preloadedSnapshotHash = snapshotHashFor(resolvedText.normalized);
             resolver = {
               sessionKey: sessionFromContext(sessionCtx, resolvedText.absolutePath).sessionKey,
               absolutePath: resolvedText.absolutePath,
               normalized: resolvedText.normalized,
               store,
+              snapshotHash: preloadedSnapshotHash,
             };
           }
           const plan = planRead({
@@ -681,6 +716,10 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
             outlineRowByLine: outlineRowsByLine(outlineSymbols),
             store,
             signal,
+            ...(preloadedSnapshotHash !== undefined
+              ? { precomputedSnapshotHash: preloadedSnapshotHash }
+              : {}),
+            ...(preloaded !== undefined ? { preloadedFile: preloaded } : {}),
           });
           if (page.kind === "image") {
             const imageResult = await readImageViaBuiltin(page.absolutePath);
@@ -697,15 +736,14 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
             if (entry.mode === "verbatim" || entry.plan.omittedAll) continue;
             const adopted = entry.prepared.statAdoption;
             if (adopted !== undefined) {
-              // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md
-              entry.snapshotId = adopted.snapshotId;
+              // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md — snapshotId is assigned only after adoptStatSnapshotFor commits below, never on speculation.
               continue;
             }
             try {
               entry.snapshotId = (
                 await fileSnap(
                   entry.prepared.absolutePath,
-                  contentChecksum(entry.prepared.normalized),
+                  preparedChecksum(entry),
                   entry.prepared.stats,
                 )
               ).snapshotId;
@@ -783,7 +821,14 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
                 },
                 { retireLeases: true, leases: { sessionKey, rows: servedRowsOf(entry) } },
               );
-              if (!committed) unmatched.push(entry);
+              entry.statAdoptionCommitted = committed;
+              if (committed) {
+                entry.snapshotId = adopted.snapshotId;
+              } else {
+                delete entry.snapshotHashCache;
+                entry.snapshotId = undefined;
+                unmatched.push(entry);
+              }
             }
             if (unmatched.length > 0) {
               const enrollments = await Promise.all(
@@ -793,7 +838,7 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
                   return {
                     descriptor: {
                       path: prepared.absolutePath,
-                      snapshotHash: snapshotHashFor(prepared.normalized),
+                      snapshotHash: preparedSnapshotHash(entry),
                       lineCount: prepared.lineTotals.split,
                       hashes,
                       content: prepared.normalized,
@@ -814,6 +859,9 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
               await upsertSnapshotsFor(enrollments);
             }
           } catch (error) {
+            for (const entry of servedEntries) {
+              if (entry.statAdoptionCommitted !== true) entry.snapshotId = undefined;
+            }
             reportDiagnostic("read", "Failed to commit read-path snapshot materialization:", error);
           }
           for (const entry of servedEntries) {
@@ -832,7 +880,7 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
                 ? { blockedHashes: entry.prepared.retiredHashes }
                 : {}),
             });
-            const snapshot = snapshotHashFor(entry.prepared.normalized);
+            const snapshot = preparedSnapshotHash(entry);
             for (const row of servedRowsOf(entry)) {
               if (row.hash !== null) {
                 recordAnchorLine(
