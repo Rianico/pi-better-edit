@@ -14,6 +14,8 @@
 
 * **edit:** promote byte-backed `LoadedSnapshotView` with content-bound validation and single-pass line-ID decoding, thread precomputed `snapshotHash` across read and edit seams, splice cached `canonHashes`/`rawHashes` in `LineTable.splice()`, skip redundant lineage BLOB copies on lease-free edit cache hits, replace the 1.85 MB `UsedBits` clone with sparse index-preserving used-anchor accounting, and keep empty-file snapshot line count aligned with `walkLines`/`splitLines`. (#460)
 
+* **read:** add O(window) stat-hit warm-read scanning with fail-closed `line_count` validation, a 1 MiB capture budget with fallback decode, and slices-only observer seams (preserving full content for full-interest observers and accounting bridge drops via `dropCount`); collapse `pairLineage` to a single sort/assert pass reusing `forcedBoundaryRun` frequency maps; and pass `oldLines`/`newLines` directly into `genDiff` to eliminate double full-content splits and prefix/suffix joins. (#463)
+
 ## [2.25.0] - 2026-12-25
 
 ### Features
