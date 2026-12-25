@@ -852,6 +852,7 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
             servedEntries[0]!.prepared.absolutePath,
           ).sessionKey;
           // Ref: docs/spec/content-addressed-line-identity-mvcc.md
+          const materializedPaths = new Set<string>();
           try {
             // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md
             const unmatched: PreparedTarget[] = [];
@@ -874,6 +875,7 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
               entry.statAdoptionCommitted = committed;
               if (committed) {
                 entry.snapshotId = adopted.snapshotId;
+                materializedPaths.add(entry.prepared.absolutePath);
               } else {
                 delete entry.snapshotHashCache;
                 entry.snapshotId = undefined;
@@ -907,6 +909,8 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
                 }),
               );
               await upsertSnapshotsFor(enrollments);
+              for (const enrolled of unmatched)
+                materializedPaths.add(enrolled.prepared.absolutePath);
             }
           } catch (error) {
             for (const entry of servedEntries) {
@@ -924,6 +928,8 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
               // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md
               ...(isFullRead ? { fullReadHashes: entry.prepared.fileHashes } : {}),
               ...(contentHash !== undefined ? { contentHash } : {}),
+              // Ref: https://github.com/Rianico/pi-better-edit/issues/455 — materialization above already granted these leases; recordEpoch only binds the mirror (contentHash on full reads) and must not re-grant.
+              ...(materializedPaths.has(entry.prepared.absolutePath) ? { mirrorOnly: true } : {}),
               ...(isFullRead && entry.snapshotId !== undefined
                 ? { snapshotId: entry.snapshotId }
                 : {}),

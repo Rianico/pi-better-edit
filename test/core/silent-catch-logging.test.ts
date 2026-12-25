@@ -96,7 +96,8 @@ describe("issue #121 — silent catches log with context and stay best-effort", 
     await withTempFile("undo-anchor-121.txt", original, async ({ cwd }) => {
       const { ctx, readTool, editTool, getTool } = setupIntegrationTest(cwd);
       const undoTool = getTool("undo_last_edit");
-      vi.spyOn(snapshotStore, "anchorsForSnapshotHash").mockRejectedValue(
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/455 — undo now loads anchors+words in one lookup; the spy targets that seam (same log-and-fallback contract).
+      vi.spyOn(snapshotStore, "anchorsAndAnchorWordsForSnapshotHash").mockRejectedValue(
         new Error("anchor lookup boom"),
       );
 

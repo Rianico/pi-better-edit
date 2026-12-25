@@ -516,9 +516,11 @@ function ensureSnapshotCommittedBytesCounter(db: DatabaseSync): void {
 /**
  * Create the line-identity tables, then run the open-time generation sweep.
  * The sweep deletes foreign-generation snapshots, orphan lineage rows and dangling leases; a
- * current-generation row survives, and the served mirror is never swept at all — its `snapshotId` is
- * a load-epoch string (`v2|<path>|<ino>|...`), not a `file_snapshots` id, so no generation predicate
- * can judge it and an absent mirror costs one fresh serve.
+ * current-generation row survives. The served mirror's dense rows are bound by
+ * `mirror_snapshot_id` — a `file_snapshots.snapshot_id` — re-verified against the bound
+ * snapshot's path, hash and `anchor_generation` on every mirror read (#455), so a mirror
+ * whose snapshot the sweep (or vacuum) removed drops fail-closed on that read instead of
+ * serving wrong anchors; the mirror row itself is not swept here.
  * The four deletes commit as one `BEGIN IMMEDIATE` unit. The fast-path gate lives HERE because both
  * sweep call sites — `buildStore` and the snapshot-store hook's `ensureSnapshotSchema` — reach the
  * sweep through this function; `openStamp` settles the same decision during an open's hook phase.

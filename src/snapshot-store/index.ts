@@ -22,6 +22,7 @@ import {
   prepareSnapshotLineage,
   snapshotLineageAnchorsMatch,
   validateSnapshotLineageBlob,
+  snapshotLineageAnchorWords,
   makeLoadedSnapshotViewFromRow,
   rowBoundLoadedViewMeta,
   validatedLineageForLoadedView,
@@ -676,6 +677,29 @@ export async function anchorsForSnapshotHash(
   const anchors = decodeSnapshotLineageAnchors(bytes);
   if (!isValidHashList(anchors)) return undefined;
   return anchors;
+}
+
+/**
+ * `anchorsForSnapshotHash` plus the packed anchor-word set of the same validated lineage,
+ * in one row read: undo's displaced scan membership-tests current anchors by word against
+ * this set instead of building a full `Set<string>` of the restored anchors (#455 round-2).
+ * `undefined` under exactly the conditions `anchorsForSnapshotHash` returns `undefined`.
+ */
+export async function anchorsAndAnchorWordsForSnapshotHash(
+  path: string,
+  snapshotHash: string,
+): Promise<{ anchors: string[]; words: Set<number> } | undefined> {
+  if (!isCurrentRawAnchorGeneration(parseEpoch(snapshotHash)?.anchorGeneration)) return undefined;
+  const store = await loadHashStore();
+  const row = snapshotStmts(store.db).findSnapshot(path, snapshotHash);
+  if (!row || row.anchor_generation !== ANCHOR_GENERATION) return undefined;
+  const bytes = validateSnapshotLineageBlob(row.lineage, row.line_count);
+  if (bytes === null) return undefined;
+  const anchors = decodeSnapshotLineageAnchors(bytes);
+  if (!isValidHashList(anchors)) return undefined;
+  const words = snapshotLineageAnchorWords(bytes);
+  if (words === null) return undefined;
+  return { anchors, words };
 }
 
 /**

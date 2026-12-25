@@ -56,6 +56,7 @@ async function handleEdit(
       });
       await commitServe({
         contentHash: entry.contentHash,
+        mirrorOnly: true,
         sessionKey: deps.sessionKeyFor(ctx),
         path: resolvedPath,
         servedRows: entry.servedRows,
@@ -94,6 +95,7 @@ async function handleEdit(
       await commitServe({
         ...(details.contentHash !== undefined ? { contentHash: details.contentHash } : {}),
         sessionKey: deps.sessionKeyFor(ctx),
+        mirrorOnly: true,
         path: resolvedPath,
         servedRows,
         // Ref: https://github.com/Rianico/pi-better-edit/issues/395 — materialization granted the leases; mirror-only.

@@ -4,7 +4,7 @@
  * retirement — all with exact dense-vs-row parity.
  */
 import { describe, expect, it, vi, beforeAll } from "vitest";
-import { mkdtemp, rm } from "fs/promises";
+import { mkdtemp, mkdir, rm } from "fs/promises";
 import { join } from "path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -14,7 +14,7 @@ import { createSessionHandle } from "../../src/served-session/session.js";
 import { upsertSnapshot, snapshotHashFor } from "../../src/snapshot-store";
 import { initHasher } from "../../src/hashline/hasher";
 import { denseServeRows } from "../../src/served-session/serve-render.js";
-import { SERVED_MAX_LINES, SERVED_TTL_MS } from "../../src/constants.js";
+import { SERVED_MAX_LINES, SERVED_TTL_MS, DENSE_MIRROR_REFRESH_MS } from "../../src/constants.js";
 import { getWritableTempRoot } from "../support/fixtures";
 
 let tmpHome: string;
@@ -395,7 +395,9 @@ describe("served mirror — compact forms (#455)", () => {
       const handle = createSessionHandle("edit-session", path, store);
       const changes = totalChanges(store.db);
       await handle.recordDiff(denseServeRows(hashes2), {
+        // Ref: https://github.com/Rianico/pi-better-edit/issues/455 — the post-write hook is mirror-only: materialization already granted.
         contentHash: snapshotHashFor(content2),
+        mirrorOnly: true,
         resultLineCount: 30000,
         firstChangedLine: 15001,
         lastChangedLine: 15001,
@@ -547,6 +549,306 @@ describe("served mirror — compact forms (#455)", () => {
       expect(row?.mirror_mode).toBeNull();
       expect(row?.mirror_snapshot_id).toBeNull();
       expect(row?.mirror_snapshot_hash).toBeNull();
+    });
+  });
+
+  it("post-write mirror-only recordDiff grants no leases over a sparse pipeline grant", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const path = "/sparse-edit.ts";
+      const sessionKey = "sparse-session";
+      const content1 = "a\nb\nc\n";
+      const hashes1 = ["AAAA", "BBBB", "CCCC"];
+      upsertSnapshot(
+        store,
+        {
+          path,
+          snapshotHash: snapshotHashFor(content1),
+          lineCount: 3,
+          hashes: hashes1,
+          content: content1,
+        },
+        {
+          servedMirror: { sessionKey, denseHashes: hashes1, shape: { lineCount: 3, clearFrom: 0 } },
+        },
+      );
+      const content2 = "a\nx\nc\n";
+      const hashes2 = ["AAAA", "ZZZZ", "CCCC"];
+      const hash2 = snapshotHashFor(content2);
+      upsertSnapshot(
+        store,
+        { path, snapshotHash: hash2, lineCount: 3, hashes: hashes2, content: content2 },
+        {
+          retireLeases: true,
+          leases: { sessionKey, rows: [{ position: 1, hash: "ZZZZ" }] },
+          servedMirror: { sessionKey, denseHashes: hashes2, shape: { lineCount: 3, clearFrom: 0 } },
+        },
+      );
+      const activeLeases = (): string[] =>
+        (
+          store.db
+            .prepare(
+              "SELECT anchor FROM served_leases WHERE session_id = ? AND file_path = ? AND retired_at IS NULL ORDER BY anchor",
+            )
+            .all(sessionKey, path) as Array<{ anchor: string }>
+        ).map((row) => row.anchor);
+      expect(activeLeases()).toEqual(["ZZZZ"]);
+      const before = mirrorRow(store.db, sessionKey, path);
+      expect(before?.mirror_mode).toBe("dense");
+      const changes = totalChanges(store.db);
+      const handle = createSessionHandle(sessionKey, path, store);
+      await handle.recordDiff(denseServeRows(hashes2), {
+        contentHash: hash2,
+        mirrorOnly: true,
+        resultLineCount: 3,
+        firstChangedLine: 2,
+        lastChangedLine: 2,
+      });
+      expect(totalChanges(store.db)).toBe(changes);
+      expect(activeLeases()).toEqual(["ZZZZ"]);
+      const after = mirrorRow(store.db, sessionKey, path);
+      expect(after?.mirror_mode).toBe("dense");
+      expect(after?.mirror_snapshot_hash).toBe(hash2);
+      expect(after?.updated_at).toBe(before!.updated_at);
+    });
+  });
+
+  it("keeps a dense mirror intact through a windowed partial read with zero writes", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const path = "/windowed-dense.ts";
+      const content = "a\nb\na\n";
+      const hashes = ["AAAA", "BBBB", "AAAA"];
+      const contentHash = snapshotHashFor(content);
+      upsertSnapshot(
+        store,
+        { path, snapshotHash: contentHash, lineCount: 3, hashes, content },
+        {
+          servedMirror: {
+            sessionKey: "window-session",
+            denseHashes: hashes,
+            shape: { lineCount: 3, clearFrom: 0 },
+          },
+        },
+      );
+      const handle = createSessionHandle("window-session", path, store);
+      expect(await handle.load()).toEqual([null, "BBBB", "AAAA"]);
+      const before = mirrorRow(store.db, "window-session", path);
+      const changes = totalChanges(store.db);
+      await handle.recordEpoch({
+        rows: [
+          { position: 1, hash: "BBBB" },
+          { position: 2, hash: "AAAA" },
+        ],
+        lineCount: 3,
+        isFullRead: false,
+        mirrorOnly: true,
+      });
+      expect(totalChanges(store.db)).toBe(changes);
+      const after = mirrorRow(store.db, "window-session", path);
+      expect(after?.mirror_mode).toBe("dense");
+      expect(after?.hashes).toBeNull();
+      expect(after?.mirror_snapshot_hash).toBe(contentHash);
+      expect(after?.updated_at).toBe(before!.updated_at);
+      expect(await handle.load()).toEqual([null, "BBBB", "AAAA"]);
+    });
+  });
+
+  it("refreshes an aged unchanged dense mirror's updated_at only, inside the interval not at all", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const path = "/ttl-refresh.ts";
+      const content = "a\nb\n";
+      const hashes = ["AAAA", "BBBB"];
+      const contentHash = snapshotHashFor(content);
+      upsertSnapshot(store, { path, snapshotHash: contentHash, lineCount: 2, hashes, content });
+      const handle = createSessionHandle("ttl-refresh-session", path, store);
+      const rows = hashes.map((hash, position) => ({ position, hash }));
+      await handle.recordEpoch({
+        rows,
+        fullReadHashes: hashes,
+        contentHash,
+        isFullRead: true,
+        mirrorOnly: true,
+      });
+      expect(mirrorRow(store.db, "ttl-refresh-session", path)?.mirror_mode).toBe("dense");
+      const age = (msAgo: number): void => {
+        store.db
+          .prepare(
+            "UPDATE served_session_meta SET updated_at = ? WHERE session_id = ? AND file_path = ?",
+          )
+          .run(Date.now() - msAgo, "ttl-refresh-session", path);
+      };
+      age(1_000);
+      const freshStamp = mirrorRow(store.db, "ttl-refresh-session", path)!.updated_at;
+      const changesFresh = totalChanges(store.db);
+      await handle.recordEpoch({
+        rows,
+        fullReadHashes: hashes,
+        contentHash,
+        isFullRead: true,
+        mirrorOnly: true,
+      });
+      expect(totalChanges(store.db)).toBe(changesFresh);
+      expect(mirrorRow(store.db, "ttl-refresh-session", path)?.updated_at).toBe(freshStamp);
+      age(DENSE_MIRROR_REFRESH_MS + 1_000);
+      const staleStamp = mirrorRow(store.db, "ttl-refresh-session", path)!.updated_at;
+      const changesStale = totalChanges(store.db);
+      await handle.recordEpoch({
+        rows,
+        fullReadHashes: hashes,
+        contentHash,
+        isFullRead: true,
+        mirrorOnly: true,
+      });
+      const refreshed = mirrorRow(store.db, "ttl-refresh-session", path)!;
+      expect(refreshed.mirror_mode).toBe("dense");
+      expect(refreshed.hashes).toBeNull();
+      expect(refreshed.mirror_snapshot_hash).toBe(contentHash);
+      expect(refreshed.updated_at).toBeGreaterThan(staleStamp);
+      expect(totalChanges(store.db)).toBe(changesStale + 1);
+    });
+  });
+
+  it("retires anchors displaced by a dense-to-dense rebind from packed lineage", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const path = "/dense-rebind.ts";
+      const content1 = "a\nb\nc\n";
+      const hashes1 = ["AAAA", "BBBB", "CCCC"];
+      upsertSnapshot(
+        store,
+        {
+          path,
+          snapshotHash: snapshotHashFor(content1),
+          lineCount: 3,
+          hashes: hashes1,
+          content: content1,
+        },
+        {
+          servedMirror: {
+            sessionKey: "rebind-session",
+            denseHashes: hashes1,
+            shape: { lineCount: 3, clearFrom: 0 },
+          },
+        },
+      );
+      const content2 = "a\nx\nc\n";
+      const hashes2 = ["AAAA", "ZZZZ", "CCCC"];
+      upsertSnapshot(
+        store,
+        {
+          path,
+          snapshotHash: snapshotHashFor(content2),
+          lineCount: 3,
+          hashes: hashes2,
+          content: content2,
+        },
+        {
+          servedMirror: {
+            sessionKey: "rebind-session",
+            denseHashes: hashes2,
+            shape: { lineCount: 3, clearFrom: 0 },
+          },
+        },
+      );
+      const row = mirrorRow(store.db, "rebind-session", path);
+      expect(row?.mirror_mode).toBe("dense");
+      expect(row?.mirror_snapshot_hash).toBe(snapshotHashFor(content2));
+      const blocked = await createSessionHandle("rebind-session", path, store).loadBlockedHashes();
+      expect(blocked.has("BBBB")).toBe(true);
+      expect(blocked.has("AAAA")).toBe(false);
+      expect(blocked.has("ZZZZ")).toBe(false);
+    });
+  });
+
+  it("fails closed on a corrupt bound lineage when re-binding dense, retiring no garbage", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const path = "/dense-corrupt-rebind.ts";
+      const content1 = "a\nb\n";
+      const hashes1 = ["AAAA", "BBBB"];
+      const hash1 = snapshotHashFor(content1);
+      upsertSnapshot(
+        store,
+        { path, snapshotHash: hash1, lineCount: 2, hashes: hashes1, content: content1 },
+        {
+          servedMirror: {
+            sessionKey: "corrupt-rebind-session",
+            denseHashes: hashes1,
+            shape: { lineCount: 2, clearFrom: 0 },
+          },
+        },
+      );
+      const id1 = (
+        store.db
+          .prepare("SELECT snapshot_id FROM file_snapshots WHERE path = ? AND snapshot_hash = ?")
+          .get(path, hash1) as { snapshot_id: number }
+      ).snapshot_id;
+      store.db
+        .prepare("UPDATE file_snapshots SET lineage = zeroblob(4) WHERE snapshot_id = ?")
+        .run(id1);
+      const content2 = "a\nx\n";
+      const hashes2 = ["AAAA", "ZZZZ"];
+      const hash2 = snapshotHashFor(content2);
+      upsertSnapshot(
+        store,
+        { path, snapshotHash: hash2, lineCount: 2, hashes: hashes2, content: content2 },
+        {
+          servedMirror: {
+            sessionKey: "corrupt-rebind-session",
+            denseHashes: hashes2,
+            shape: { lineCount: 2, clearFrom: 0 },
+          },
+        },
+      );
+      const row = mirrorRow(store.db, "corrupt-rebind-session", path);
+      expect(row?.mirror_mode).toBe("dense");
+      expect(row?.mirror_snapshot_hash).toBe(hash2);
+      const blocked = await createSessionHandle(
+        "corrupt-rebind-session",
+        path,
+        store,
+      ).loadBlockedHashes();
+      expect(blocked.size).toBe(0);
+      expect(getServed(store, "corrupt-rebind-session", path)).toEqual(hashes2);
+    });
+  });
+
+  it("migrates a true pre-#455 store (no mirror_* columns) end-to-end on open", async () => {
+    await withTempHome(async (dir) => {
+      const dbPath = sqlitePath(dir);
+      await mkdir(join(dir, ".local", "state", "pi-better-edit"), { recursive: true });
+      const raw = new DatabaseSync(dbPath, { defensive: false } as any);
+      raw.exec("PRAGMA user_version = 16");
+      raw.exec("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)");
+      raw.prepare("INSERT INTO meta (key, value) VALUES ('version', '16')").run();
+      raw.exec(
+        "CREATE TABLE served_session_meta (" +
+          "session_id TEXT NOT NULL, file_path TEXT NOT NULL, reported TEXT, outline_folds TEXT, " +
+          "hashes TEXT, blocked_hashes TEXT, epoch_id TEXT, updated_at INTEGER NOT NULL, " +
+          "PRIMARY KEY (session_id, file_path))",
+      );
+      raw
+        .prepare(
+          "INSERT INTO served_session_meta (session_id, file_path, hashes, updated_at) VALUES (?, ?, ?, ?)",
+        )
+        .run(
+          "legacy-session",
+          "/pre455.ts",
+          JSON.stringify(["AAAA", ...Array(18).fill(null), "CCCC"]),
+          Date.now(),
+        );
+      raw.close();
+      const store = await loadHashStore();
+      expect(getServed(store, "legacy-session", "/pre455.ts")).toEqual([
+        "AAAA",
+        ...Array(18).fill(null),
+        "CCCC",
+      ]);
+      const row = mirrorRow(store.db, "legacy-session", "/pre455.ts");
+      expect(row?.mirror_mode).toBe("spans");
+      expect(JSON.parse(row!.hashes!)).toEqual({ len: 20, at: { "0": "AAAA", "19": "CCCC" } });
     });
   });
 });

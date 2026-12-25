@@ -890,6 +890,46 @@ export function snapshotLineageDisplacedAnchors(
 }
 
 /**
+ * The packed anchor word of one anchor spelling (first byte masked like the decoders), or
+ * `null` for a malformed spelling. Lets a caller membership-test packed lineage words
+ * without building a `Set` of anchor strings (#455 round-2).
+ */
+export function anchorWordOf(anchor: string): number | null {
+  if (anchor.length !== 4) return null;
+  return (
+    ((anchor.charCodeAt(0) & ANCHOR_MASK) |
+      (anchor.charCodeAt(1) << 8) |
+      (anchor.charCodeAt(2) << 16) |
+      (anchor.charCodeAt(3) << 24)) >>>
+    0
+  );
+}
+
+/**
+ * SAFETY: the packed anchor words of a VALIDATED `blob`, or `null` when it is not a
+ * well-formed lineage at all — never a partial/garbage scan. Lets undo compute its
+ * displaced set (`current \ restored`) by word membership over the current anchors it
+ * already holds, without a full `Set<string>` of the restored side (#455 round-2).
+ */
+export function snapshotLineageAnchorWords(
+  blob: Uint8Array | ArrayBuffer | null | undefined,
+): Set<number> | null {
+  const bytes = asBytes(blob);
+  if (bytes.byteLength % SNAPSHOT_LINEAGE_BYTES_PER_LINE !== 0) return null;
+  const count = bytes.byteLength / SNAPSHOT_LINEAGE_BYTES_PER_LINE;
+  if (validateSnapshotLineageBlob(bytes, count) === null) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const words = new Set<number>();
+  for (let index = 0; index < count; index++) {
+    words.add(
+      view.getUint32(index * SNAPSHOT_LINEAGE_BYTES_PER_LINE + ANCHOR_OFFSET, true) &
+        ~NO_RAW_HASH_BIT,
+    );
+  }
+  return words;
+}
+
+/**
  * Streams a validated lineage record-by-record (#455): the caller folds records into its own
  * index (e.g. last row per anchor for lease grants) instead of allocating the full decoded
  * row-object array first. Records arrive in line order; `anchor` is built per record.
