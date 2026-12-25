@@ -4,7 +4,7 @@
 
 ### Features
 
-* **license:** change the project licence from MIT to MITNC-1.1 (MIT + No Capture, `LicenseRef-MITNC-1.1`): source-available terms that keep commercial use free for everyone except the Excluded Parties defined in Section 2(a), with RimuruW, Yugimob, and Rianico credited as copyright holders in `LICENSE`.
+* **license:** change the project licence from MIT to MITNC-1.1 (MIT + No Capture, `LicenseRef-MITNC-1.1`): source-available terms that keep commercial use free for everyone except the Excluded Parties defined in Section 2(a), with RimuruW, Yugimob, and Rianico credited as copyright holders in `LICENSE`. (#449)
 
 ### Bug Fixes
 
