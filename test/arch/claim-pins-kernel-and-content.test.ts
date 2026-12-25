@@ -253,12 +253,13 @@ describe("UTF-8 decoding: suspicion versus byte comparison (M3 #10-#11)", () => 
 
     byteReads.count = 0;
     const literalFile = await loadFileKindAndText(literal);
-    expect(byteReads.count).toBe(1);
+    // Ref: docs/spec/search-and-read-evolution.md — #454: the suspect verdict needs no re-read (round-trip byte length), so no readBytes call happens on either suspect path.
+    expect(byteReads.count).toBe(0);
     expect(hasDecodeErrors(literalFile)).toBe(false);
 
     byteReads.count = 0;
     const invalidFile = await loadFileKindAndText(invalid);
-    expect(byteReads.count).toBe(1);
+    expect(byteReads.count).toBe(0);
     expect(hasDecodeErrors(invalidFile)).toBe(true);
   });
 
@@ -268,7 +269,7 @@ describe("UTF-8 decoding: suspicion versus byte comparison (M3 #10-#11)", () => 
 
     byteReads.count = 0;
     const file = await loadFileKindAndText(path);
-    expect(byteReads.count).toBe(1);
+    expect(byteReads.count).toBe(0);
     expect(hasDecodeErrors(file)).toBe(false);
     expect((file as { text?: string }).text?.startsWith("\uFEFF")).toBe(true);
   });

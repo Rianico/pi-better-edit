@@ -428,6 +428,9 @@ export interface RowBoundLoadedViewMeta {
 }
 
 const rowBoundLoadedViewMetas = new WeakMap<object, RowBoundLoadedViewMeta>();
+/** Private provenance record for every genuine loaded view (#454): only
+ * `makeLoadedSnapshotView` registers here, so a structural spoof cannot pass. */
+const loadedViewRecords = new WeakMap<object, BoundSnapshotLineage>();
 
 /**
  * The row-bound meta for a view minted from a committed store row, or `null` for every other
@@ -521,8 +524,33 @@ function makeLoadedSnapshotView(
     entries: () => decodeAllLinesInBytes(bytes, lineCount),
   };
   Object.freeze(loaded);
+  loadedViewRecords.set(loaded, record);
   if (rowMeta !== undefined) rowBoundLoadedViewMetas.set(loaded, Object.freeze({ ...rowMeta }));
   return loaded;
+}
+/**
+ * The checked `ValidatedSnapshotLineage` twin of a genuine loaded view (#454):
+ * brand-verified against the private registry (object identity + frozen + field
+ * match, mirroring `boundLineageOf`), then bound over the view's OWN validated
+ * internal bytes — zero re-validation, zero copy. A caller-forged or blob-minted
+ * view whose identity does not match its registry record yields `null`.
+ */
+export function validatedLineageForLoadedView(
+  view: LoadedSnapshotView | undefined | null,
+): ValidatedSnapshotLineage | null {
+  if (typeof view !== "object" || view === null) return null;
+  if (rowBoundLoadedViewMetas.get(view) === undefined) return null;
+  const record = loadedViewRecords.get(view);
+  if (record === undefined) return null;
+  if (!Object.isFrozen(view)) return null;
+  if (
+    view.snapshotId !== record.snapshotId ||
+    view.snapshotHash !== record.snapshotHash ||
+    view.lineCount !== record.lineCount
+  ) {
+    return null;
+  }
+  return makeBoundLineage(record.bytes, record.lineCount, record.snapshotId, record.snapshotHash);
 }
 
 /**

@@ -29,6 +29,7 @@ export interface FinalizeInput {
   path: string;
   absolutePath: string;
   originalNormalized: string;
+  originalLines?: readonly string[];
   originalHashes: string[];
   bom: string;
   originalEnding: LineEnding;
@@ -183,6 +184,7 @@ export async function finalizeMutation(input: FinalizeInput): Promise<ProcessedE
     literalDeclarations: state.literalDeclarations,
     foreignCuts,
     resultLineTable: resultTable,
+    ...(input.originalLines !== undefined ? { originalLines: input.originalLines } : {}),
     ...(snapshotView !== undefined ? { snapshotView } : {}),
     ...(spanMode === "hint" ? { served } : {}),
   };

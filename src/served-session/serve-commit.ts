@@ -1,4 +1,7 @@
 import {
+  hasFullContentObservers,
+  hasSlicesContentObservers,
+  spanTextsForLines,
   notifyServedSpans,
   servedRowsToSpans,
   type ServedSpan,
@@ -6,7 +9,7 @@ import {
 } from "../served-spans.js";
 import { reportDiagnostic } from "../diagnostics.js";
 import type { ServedRow } from "./serve-render.js";
-import { recordAnchorLine } from "./anchor-line-map.js";
+import { recordAnchorLine, sliceServedLines } from "./anchor-line-map.js";
 import { createSessionHandle } from "./session.js";
 
 /**
@@ -99,6 +102,10 @@ export async function commitServe(input: ServeCommitInput): Promise<void> {
     try {
       await recordServe(input);
       if (input.content !== undefined && input.contentHash !== undefined) {
+        const slices = sliceServedLines(
+          input.content,
+          input.servedRows.map((row) => row.position + 1),
+        );
         for (const row of input.servedRows) {
           if (row.hash !== null) {
             recordAnchorLine(
@@ -107,7 +114,7 @@ export async function commitServe(input: ServeCommitInput): Promise<void> {
               row.hash,
               row.position + 1,
               input.contentHash,
-              input.content,
+              slices.get(row.position + 1),
             );
           }
         }
@@ -117,10 +124,25 @@ export async function commitServe(input: ServeCommitInput): Promise<void> {
       reportDiagnostic("served-session", "Failed to record served rows:", error);
     }
   }
+  const notifySpans = spansFor(input.spans, input.servedRows);
+  const attachContent = input.content !== undefined && hasFullContentObservers();
+  const notifySpanTexts =
+    input.content !== undefined && !attachContent && hasSlicesContentObservers()
+      ? spanTextsForLines(
+          notifySpans,
+          sliceServedLines(
+            input.content,
+            notifySpans.flatMap((span) =>
+              Array.from({ length: span.lineCount }, (_, index) => span.startLine + index),
+            ),
+          ),
+        )
+      : undefined;
   notifyServedSpans({
     filePath: input.path,
-    spans: spansFor(input.spans, input.servedRows),
+    spans: notifySpans,
     source: input.source,
-    ...(input.content !== undefined ? { content: input.content } : {}),
+    ...(attachContent ? { content: input.content } : {}),
+    ...(notifySpanTexts !== undefined ? { spanTexts: notifySpanTexts } : {}),
   });
 }

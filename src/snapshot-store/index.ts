@@ -24,6 +24,7 @@ import {
   validateSnapshotLineageBlob,
   makeLoadedSnapshotViewFromRow,
   rowBoundLoadedViewMeta,
+  validatedLineageForLoadedView,
   type LoadedSnapshotView,
   type ValidatedSnapshotLineage,
 } from "../snapshot-lineage.js";
@@ -798,6 +799,13 @@ export interface StatMatchedSnapshot {
   /** The content checksum carried by `snapshotHash` — the epoch suffix a read reports. */
   checksum: string;
   lineCount: number;
+  snapshotId: number;
+  /**
+   * The ONE row-bound validated lineage view for this snapshot (#454): minted from
+   * the committed row here, threaded into `adoptStatSnapshotFor` so the BLOB is
+   * selected/validated/copied once per read, never twice.
+   */
+  view: LoadedSnapshotView | null;
   anchorsInRange: (start: number, end: number) => StatLineageRow[];
 }
 
@@ -837,29 +845,40 @@ export async function findStatSnapshotFor(
     if (lineageRow === undefined) {
       return undefined;
     }
+    const view = makeLoadedSnapshotViewFromRow({
+      path,
+      snapshotId: row.snapshot_id,
+      snapshotHash: row.snapshot_hash,
+      lineCount: lineageRow.line_count,
+      lineage: lineageRow.lineage,
+    });
     return {
       snapshotHash: row.snapshot_hash,
       checksum,
       lineCount: row.line_count,
+      snapshotId: row.snapshot_id,
+      view,
       anchorsInRange: (start, end) => {
-        const lineage = validateSnapshotLineageBlob(lineageRow.lineage, lineageRow.line_count);
-        if (lineage === null) {
+        if (view === null) {
           throw new Error(
             `stat-identity snapshot ${row.snapshot_id} has an invalid packed lineage blob.`,
           );
         }
-        const rows = decodeSnapshotLineageRange(lineage, start + 1, end);
+        const rows: StatLineageRow[] = [];
+        for (let index = start; index < end; index++) {
+          rows.push({
+            lineNumber: index + 1,
+            anchor: view.anchorAt(index),
+            canonHash: String(view.canonHashAt(index)),
+          });
+        }
         if (rows.length !== end - start) {
           throw new Error(
             `stat-identity snapshot ${row.snapshot_id} has ${rows.length} lineage rows for lines ` +
               `${start + 1}-${end}; expected ${end - start}.`,
           );
         }
-        return rows.map((line) => ({
-          lineNumber: line.lineNumber,
-          anchor: line.anchor,
-          canonHash: String(line.canonHash),
-        }));
+        return rows;
       },
     };
   } catch (error) {
@@ -873,6 +892,12 @@ export interface StatSnapshotAdoption {
   path: string;
   statKey: string;
   snapshotHash: string;
+  /**
+   * The row-bound view `findStatSnapshotFor` minted for this snapshot (#454).
+   * Adoption brand-checks it against the re-read row (never trusts it
+   * structurally); absent, adoption validates the BLOB itself as before.
+   */
+  view?: LoadedSnapshotView | undefined;
 }
 
 /**
@@ -905,14 +930,28 @@ export async function adoptStatSnapshotFor(
         store.db.exec("ROLLBACK");
         return false;
       }
-      const lineageRow = snapshotStmts(store.db).lineageRow(row.snapshot_id);
-      const validatedLineage =
-        lineageRow === undefined
+      const validatedLineage = ((): ValidatedSnapshotLineage | null => {
+        if (adoption.view !== undefined) {
+          const meta = rowBoundLoadedViewMeta(adoption.view);
+          if (
+            meta === null ||
+            meta.path !== adoption.path ||
+            meta.snapshotId !== row.snapshot_id ||
+            meta.snapshotHash !== row.snapshot_hash ||
+            adoption.view.lineCount !== row.line_count
+          ) {
+            return null;
+          }
+          return validatedLineageForLoadedView(adoption.view);
+        }
+        const lineageRow = snapshotStmts(store.db).lineageRow(row.snapshot_id);
+        return lineageRow === undefined
           ? null
           : prepareSnapshotLineage(lineageRow.lineage, lineageRow.line_count, {
               snapshotId: row.snapshot_id,
               snapshotHash: row.snapshot_hash,
             });
+      })();
       if (validatedLineage === null) {
         store.db.exec("ROLLBACK");
         return false;

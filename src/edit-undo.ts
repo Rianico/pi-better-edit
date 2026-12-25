@@ -26,7 +26,7 @@ import { scopedTool } from "./store-lifecycle.js";
 import { readBytes, resolveTarget, writeAtomic } from "./fs-write.js";
 import { toCwd } from "./paths.js";
 import { DEFERRED_STORE_SYNC_WARNING } from "./constants.js";
-import { toLF, stripBOM, genDiff, restoreEndings, type LineEnding } from "./edit-diff.js";
+import { toLF, stripBOM, genDiffFromLines, restoreEndings, type LineEnding } from "./edit-diff.js";
 import { visLines, splitLines, errCode } from "./utils.js";
 import { loadP, loadGuide } from "./prompts.js";
 import { buildMetrics, type EditDetails } from "./edit-response.js";
@@ -340,11 +340,13 @@ async function undoCorrelatedTransaction(
         }
         const currentHashes = await restoreHashes(currentNormalized, member.absolutePath);
         const remainingUndoCounts = new Map<string, number>();
-        for (const line of visLines(member.content)) {
+        const restoredLines = visLines(member.content);
+        const currentLines = visLines(currentNormalized);
+        for (const line of restoredLines) {
           remainingUndoCounts.set(line, (remainingUndoCounts.get(line) ?? 0) + 1);
         }
         let linesAddedByEdit = 0;
-        for (const line of visLines(currentNormalized)) {
+        for (const line of currentLines) {
           const remaining = remainingUndoCounts.get(line) ?? 0;
           if (remaining > 0) remainingUndoCounts.set(line, remaining - 1);
           else linesAddedByEdit++;
@@ -352,13 +354,15 @@ async function undoCorrelatedTransaction(
         let linesRemovedByEdit = 0;
         for (const remaining of remainingUndoCounts.values()) linesRemovedByEdit += remaining;
         const restoredRange = changedRange(currentNormalized, member.content);
-        const undoDiffResult = genDiff(
-          currentNormalized,
-          member.content,
-          1,
-          restoredHashes,
-          currentHashes,
-        );
+        const undoDiffResult = genDiffFromLines({
+          oldContent: currentNormalized,
+          newContent: member.content,
+          oldLines: currentLines,
+          newLines: restoredLines,
+          contextLines: 1,
+          newContentHashes: restoredHashes,
+          oldContentHashes: currentHashes,
+        });
         const undoDenseRows = denseServeRows(restoredHashes);
         const curSet = new Set(currentHashes);
         const restoredSet = new Set(restoredHashes);
@@ -686,11 +690,13 @@ export function regEditUndo(pi: ExtensionAPI): void {
             }
             const currentHashes = await restoreHashes(currentNormalized, mutationTargetPath);
             const remainingUndoCounts = new Map<string, number>();
-            for (const line of visLines(undo.content)) {
+            const restoredLines = visLines(undo.content);
+            const currentLines = visLines(currentNormalized);
+            for (const line of restoredLines) {
               remainingUndoCounts.set(line, (remainingUndoCounts.get(line) ?? 0) + 1);
             }
             let linesAddedByEdit = 0;
-            for (const line of visLines(currentNormalized)) {
+            for (const line of currentLines) {
               const remaining = remainingUndoCounts.get(line) ?? 0;
               if (remaining > 0) remainingUndoCounts.set(line, remaining - 1);
               else linesAddedByEdit++;
@@ -698,13 +704,15 @@ export function regEditUndo(pi: ExtensionAPI): void {
             let linesRemovedByEdit = 0;
             for (const remaining of remainingUndoCounts.values()) linesRemovedByEdit += remaining;
             const restoredRange = changedRange(currentNormalized, undo.content);
-            const undoDiffResult = genDiff(
-              currentNormalized,
-              undo.content,
-              1,
-              restoredHashes,
-              currentHashes,
-            );
+            const undoDiffResult = genDiffFromLines({
+              oldContent: currentNormalized,
+              newContent: undo.content,
+              oldLines: currentLines,
+              newLines: restoredLines,
+              contextLines: 1,
+              newContentHashes: restoredHashes,
+              oldContentHashes: currentHashes,
+            });
             const undoDiff = undoDiffResult.diff;
             const undoDenseRows = denseServeRows(restoredHashes);
             const curSet = new Set(currentHashes);

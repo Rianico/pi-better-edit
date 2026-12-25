@@ -238,6 +238,51 @@ describe("attachIOBridgeAdapter reads", () => {
     detach();
   });
 
+  it("records producer spanTexts as-is without whole-file content (#454 slices interest)", async () => {
+    installRecordingBridge();
+    process.env[LENS_BRIDGE_ENV_VAR] = "on";
+    const detach = attachIOBridgeAdapter({ getCwd: () => projectDir });
+
+    notifyServedSpans({
+      filePath: FILE,
+      spans: [
+        { startLine: 3, lineCount: 2 },
+        { startLine: 9, lineCount: 1 },
+      ],
+      source: "read",
+      spanTexts: ["c\nd", "i"],
+    });
+
+    expect(entries).toEqual([
+      {
+        filePath: FILE,
+        consumer: CONSUMER,
+        read: { ranges: [[3, 4]], content: "c\nd" },
+      },
+      {
+        filePath: FILE,
+        consumer: CONSUMER,
+        read: { ranges: [[9, 9]], content: "i" },
+      },
+    ]);
+    expect(getIODropCountForTests()).toBe(0);
+
+    entries.length = 0;
+    notifyServedSpans({
+      filePath: FILE,
+      spans: [{ startLine: 3, lineCount: 2 }],
+      source: "read",
+      spanTexts: ["only-one-text", "misaligned"],
+    });
+    expect(entries).toEqual([
+      {
+        filePath: FILE,
+        consumer: CONSUMER,
+        read: { ranges: [[3, 4]] },
+      },
+    ]);
+    detach();
+  });
   it("drops a span whose caller slice fails instead of falling back to disk", async () => {
     installRecordingBridge();
     process.env[LENS_BRIDGE_ENV_VAR] = "on";

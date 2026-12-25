@@ -124,6 +124,8 @@ export interface ProcessedEditFile {
    * of an unserved removal. Absent means anchor rendering is unchanged.
    */
   served?: (string | null)[];
+  /** Normalized pre-image lines already split at load (#454): the diff projection reuses them instead of re-splitting `originalNormalized`. */
+  originalLines?: readonly string[];
   /** Immutable content version of `result`, shared with commit materialization. */
   resultLineTable?: LineTable;
   /** Byte-backed committed view of `result` when finalize adopted one (#453). */

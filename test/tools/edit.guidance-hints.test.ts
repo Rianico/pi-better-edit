@@ -288,15 +288,14 @@ describe("foreign served span matcher", () => {
     const source = "/virtual/source.txt";
     const target = "/virtual/target.txt";
     clearSession(key);
-    const indented = "          }\n          }\n";
-    recordAnchorLine(key, source, "aA1x", 1, "snap-1", indented);
-    recordAnchorLine(key, source, "bB2y", 2, "snap-1", indented);
+    // Ref: docs/spec/search-and-read-evolution.md — #454 slice seam: each anchor records its own served line text.
+    recordAnchorLine(key, source, "aA1x", 1, "snap-1", "          }");
+    recordAnchorLine(key, source, "bB2y", 2, "snap-1", "          }");
     expect(findForeignServedSpan(key, target, ["          }", "          }"])).toBeUndefined();
     clearSession(key);
-    const content = "export function moved() {\n  return 42;\n}\n";
-    recordAnchorLine(key, source, "cC3z", 1, "snap-1", content);
-    recordAnchorLine(key, source, "dD4w", 2, "snap-1", content);
-    recordAnchorLine(key, source, "eE5v", 3, "snap-1", content);
+    recordAnchorLine(key, source, "cC3z", 1, "snap-1", "export function moved() {");
+    recordAnchorLine(key, source, "dD4w", 2, "snap-1", "  return 42;");
+    recordAnchorLine(key, source, "eE5v", 3, "snap-1", "}");
     expect(
       findForeignServedSpan(key, target, ["export function moved() {", "  return 42;"]),
     ).toEqual({ path: source, anchorFrom: "cC3z", anchorTo: "dD4w", lineCount: 2 });

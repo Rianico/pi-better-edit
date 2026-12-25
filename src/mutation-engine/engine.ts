@@ -11,7 +11,7 @@
  */
 
 import { apply as pipelineApply, previewEdits as pipelinePreview } from "./pipeline.js";
-import { genDiff } from "../edit-diff.js";
+import { genDiff, genDiffFromLines } from "../edit-diff.js";
 import { DIFF_PREVIEW_CONTEXT } from "../constants.js";
 import type { PipelineOptions } from "./types.js";
 import type { MutationResult } from "./types.js";
@@ -126,15 +126,28 @@ export async function preview(
 ): Promise<MutationResult> {
   try {
     const file = await pipelinePreview(request, cwd, options);
-    const diff = genDiff(
-      file.originalNormalized,
-      file.result,
-      DIFF_PREVIEW_CONTEXT,
-      file.resultHashes,
-      file.originalHashes,
-      undefined,
-      file.served,
-    ).diff;
+    // Ref: docs/adr/0018-mutation-pipeline-phase-ordering-is-the-atomicity-contract.md — caller-held lines feed the zero-split core when the preview carries them (#454 round-1); otherwise the content-string wrapper splits.
+    const diff =
+      file.originalLines !== undefined && file.resultLineTable !== undefined
+        ? genDiffFromLines({
+            oldContent: file.originalNormalized,
+            newContent: file.result,
+            oldLines: file.originalLines,
+            newLines: file.resultLineTable.lines,
+            contextLines: DIFF_PREVIEW_CONTEXT,
+            newContentHashes: file.resultHashes,
+            oldContentHashes: file.originalHashes,
+            served: file.served,
+          }).diff
+        : genDiff(
+            file.originalNormalized,
+            file.result,
+            DIFF_PREVIEW_CONTEXT,
+            file.resultHashes,
+            file.originalHashes,
+            undefined,
+            file.served,
+          ).diff;
     const metrics: import("../edit-response.js").RMetrics = {
       classification: (file.appliedCount > 0 ? "applied" : "noop") as "applied" | "noop",
       edits_attempted: file.appliedCount + file.noopCount,
