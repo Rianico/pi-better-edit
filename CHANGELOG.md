@@ -6,6 +6,10 @@
 
 * **read:** restore lean 2-bullet `prompts/read-guidelines.md` (covering `verbatim` reads, `outline`-first on code files >200 lines, and explicit `limit`), raise `DEFAULT_WINDOW_LIMIT` from `50` to `100` (synced in `README.md` and ADR-0003), sharpen `around_anchor`/`radius` diagnostics and schema descriptions, and serve Markdown ATX headings (`.md`, `.markdown`) as `section` outline symbols with linear heading parsing and bounded reads/sanitization (closes #459; follow-ups in #461). (#462)
 
+### Bug Fixes
+
+* **read:** count CR and CRLF terminators toward the markdown outline visible-line budget, so CR-only files past 200,000 visible lines are refused like LF files, a CRLF split across a read chunk boundary counts once, and a trailing unterminated line counts. (#467)
+
 ### Performance Improvements
 
 * **store:** cache guarded SQLite handle and statement wrappers with shared lazy `OwnOverrideBinding` slots, skip busy-budget allocations on the contention-free `withBusyRetry` happy path, share `build-dist` `EXTERNALS` with `bench-large-edit`, and harden the `build-dist` entry guard against aliased/unresolvable invocations. (#457)

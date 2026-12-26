@@ -32,12 +32,14 @@ export function isMarkdownPath(path: string): boolean {
 }
 
 /**
- * Guarded default read: regular files up to MAX_BYTES and SERVED_MAX_LINES newlines. The opened
- * handle is re-stat'ed so a path swapped after the first stat must still be a regular file. The
- * newline count matches the served read's decoded-newline tracking (refuse strictly above the
- * limit); counting 0x0A bytes is exact because that byte never occurs inside a multi-byte UTF-8
- * sequence. MAX_BYTES alone bounds bytes, not lines, so without this a many-small-lines file
- * would allocate one heading object per line downstream.
+ * Guarded default read: regular files up to MAX_BYTES and SERVED_MAX_LINES visible lines. The opened
+ * handle is re-stat'ed so a path swapped after the first stat must still be a regular file. Visible
+ * lines count each CRLF, lone CR, or LF terminator once (`pendingCR` carries a CR at a chunk boundary
+ * into the next chunk so a split CRLF is not counted twice), plus one for a trailing unterminated
+ * line in a non-empty file; refusal is strictly above the limit. Bytes 0x0D/0x0A never occur inside a
+ * multi-byte UTF-8 sequence, so counting raw bytes before decode is exact. MAX_BYTES alone bounds
+ * bytes, not lines, so without this a many-small-lines file would allocate one heading object per
+ * line downstream.
  */
 async function defaultReadText(
   path: string,
@@ -52,7 +54,9 @@ async function defaultReadText(
       if (!openedStats.isFile()) return undefined;
       const chunks: Buffer[] = [];
       let total = 0;
-      let newlineCount = 0;
+      let terminatorCount = 0;
+      let pendingCR = false;
+      let lastByte = -1;
       const buffer = Buffer.alloc(64 * 1024);
       for (;;) {
         const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
@@ -60,12 +64,36 @@ async function defaultReadText(
         total += bytesRead;
         if (total > MAX_BYTES) return undefined;
         const chunk = buffer.subarray(0, bytesRead);
-        for (let at = chunk.indexOf(10); at !== -1; at = chunk.indexOf(10, at + 1)) {
-          newlineCount++;
-          if (newlineCount > SERVED_MAX_LINES) return undefined;
+        lastByte = chunk.at(-1)!;
+        let crAt = chunk.indexOf(13);
+        let lfAt = chunk.indexOf(10);
+        if (pendingCR) {
+          pendingCR = false;
+          if (lfAt === 0) lfAt = chunk.indexOf(10, 1);
+        }
+        while (crAt !== -1 || lfAt !== -1) {
+          if (lfAt !== -1 && (crAt === -1 || lfAt < crAt)) {
+            terminatorCount++;
+            if (terminatorCount > SERVED_MAX_LINES) return undefined;
+            lfAt = chunk.indexOf(10, lfAt + 1);
+            continue;
+          }
+          terminatorCount++;
+          if (terminatorCount > SERVED_MAX_LINES) return undefined;
+          const afterCR = crAt + 1;
+          if (afterCR >= chunk.length) {
+            pendingCR = true;
+            break;
+          }
+          const step = chunk[afterCR] === 10 ? 2 : 1;
+          if (step === 2) lfAt = chunk.indexOf(10, crAt + 2);
+          crAt = chunk.indexOf(13, crAt + step);
         }
         chunks.push(Buffer.from(chunk));
       }
+      let visibleLineCount = terminatorCount;
+      if (total > 0 && lastByte !== 10 && lastByte !== 13) visibleLineCount++;
+      if (visibleLineCount > SERVED_MAX_LINES) return undefined;
       return Buffer.concat(chunks).toString("utf-8");
     } finally {
       await handle.close();

@@ -234,7 +234,7 @@ describe("markdown outline default-read guard", () => {
   it("serves files at and below the served line budget on disk", async () => {
     await withTempFile(
       "at.md",
-      `${"body\n".repeat(SERVED_MAX_LINES)}# Heading`,
+      `${"body\n".repeat(SERVED_MAX_LINES - 1)}# Heading`,
       async ({ path }) => {
         expect((await createMarkdownSpanProvider().outline(path)).map((s) => s.name)).toEqual([
           "Heading",
@@ -243,13 +243,70 @@ describe("markdown outline default-read guard", () => {
     );
     await withTempFile(
       "below.md",
-      `${"body\n".repeat(SERVED_MAX_LINES - 1)}# Heading`,
+      `${"body\n".repeat(SERVED_MAX_LINES - 2)}# Heading`,
       async ({ path }) => {
         expect((await createMarkdownSpanProvider().outline(path)).map((s) => s.name)).toEqual([
           "Heading",
         ]);
       },
     );
+  });
+
+  it("counts a trailing unterminated line toward the visible-line budget", async () => {
+    await withTempFile(
+      "trailing.md",
+      `# Heading\n${"body\n".repeat(SERVED_MAX_LINES - 1)}tail`,
+      async ({ path }) => {
+        expect(await createMarkdownSpanProvider().outline(path)).toEqual([]);
+      },
+    );
+  });
+
+  it("declines CR-only files past the visible-line budget and serves them at it", async () => {
+    await withTempFile(
+      "cr-at.md",
+      `# Heading\r${"body\r".repeat(SERVED_MAX_LINES - 1)}`,
+      async ({ path }) => {
+        expect((await createMarkdownSpanProvider().outline(path)).map((s) => s.name)).toEqual([
+          "Heading",
+        ]);
+      },
+    );
+    await withTempFile(
+      "cr-over.md",
+      `# Heading\r${"body\r".repeat(SERVED_MAX_LINES)}`,
+      async ({ path }) => {
+        expect(await createMarkdownSpanProvider().outline(path)).toEqual([]);
+      },
+    );
+  });
+
+  it("declines CRLF files past the visible-line budget and serves them at it", async () => {
+    await withTempFile(
+      "crlf-at.md",
+      `# Heading\r\n${"body\r\n".repeat(SERVED_MAX_LINES - 1)}`,
+      async ({ path }) => {
+        expect((await createMarkdownSpanProvider().outline(path)).map((s) => s.name)).toEqual([
+          "Heading",
+        ]);
+      },
+    );
+    await withTempFile(
+      "crlf-over.md",
+      `# Heading\r\n${"body\r\n".repeat(SERVED_MAX_LINES)}`,
+      async ({ path }) => {
+        expect(await createMarkdownSpanProvider().outline(path)).toEqual([]);
+      },
+    );
+  });
+
+  it("counts a CRLF split across the 64 KiB read chunk boundary once", async () => {
+    const content = `${"x".repeat(64 * 1024 - 1)}\r\n${"body\r\n".repeat(SERVED_MAX_LINES - 2)}# Heading`;
+    await withTempFile("crlf-split.md", content, async ({ path }) => {
+      expect((await createMarkdownSpanProvider().outline(path)).map((s) => s.name)).toEqual([
+        "Heading",
+      ]);
+    });
   });
 });
 
