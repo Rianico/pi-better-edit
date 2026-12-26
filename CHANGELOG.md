@@ -8,7 +8,7 @@
 
 ### Bug Fixes
 
-* **read:** count CR and CRLF terminators toward the markdown outline visible-line budget, so CR-only files past 200,000 visible lines are refused like LF files, a CRLF split across a read chunk boundary counts once, and a trailing unterminated line counts.
+* **read:** count CR and CRLF terminators toward the markdown outline visible-line budget, so CR-only files past 200,000 visible lines are refused like LF files, a CRLF split across a read chunk boundary counts once, and a trailing unterminated line counts. (#467)
 
 ### Performance Improvements
 
