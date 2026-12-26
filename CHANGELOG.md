@@ -24,7 +24,7 @@
 
 * **store:** bump `HASH_STORE_VERSION` to v18 with a transactional, idempotent migration storing `line_lineage` as content-addressed CoW 1024-line (16 KB) chunks keyed by dual-seed `xxh32` hash with compact per-snapshot manifests (~17 KB instead of ~1.6 MB on a 100k-line single-line edit), overlapping-chunk windowed reads, a generation-keyed validated-chunk cache with rollback-safe ABA high-water tracking and post-`ROLLBACK` invalidation, accurate chunk byte pricing and safe reclaim in `vacuumSnapshots`, and fail-closed corrupt/missing chunk healing. (#465)
 
-* **read:** sanitize each outline chain level's name once per level object (WeakMap memo at the row-header seam) instead of rescanning it per descendant row, so a skipped-heavy ancestor title no longer costs O(rows × titleLen); sanitized output is byte-identical.
+* **read:** sanitize each outline chain level's name once per level object (WeakMap memo at the row-header seam) instead of rescanning it per descendant row, so a skipped-heavy ancestor title no longer costs O(rows × titleLen); sanitized output is byte-identical. (#468)
 
 ## [2.25.0] - 2026-12-25
 
