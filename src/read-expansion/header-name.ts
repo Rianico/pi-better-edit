@@ -7,8 +7,10 @@ const CONTROL_OR_FORMAT_RE = /[\p{Cc}\p{Cf}]/u;
 
 /**
  * Collapse a symbol name to what one header line can carry safely. Streams code points and stops
- * once HEADER_NAME_MAX output code points are collected, so a huge title costs O(HEADER_NAME_MAX)
- * per row instead of rescanning the whole title. Semantics mirror the former regex pipeline:
+ * once HEADER_NAME_MAX output code points are collected, so a kept-prefix title costs
+ * O(HEADER_NAME_MAX) per call. Skipped code points (brackets, controls, whitespace runs) collect
+ * no output, so a skipped-heavy title costs O(titleLen) per call; outline rows rely on the
+ * per-chain-level memoization at the row-header seam to pay that once per level, not per row.
  * brackets are stripped first (without breaking a whitespace run), each whitespace run collapses
  * to one space, then Cc/Cf code points are stripped (they still break a whitespace run, since
  * collapsing ran first), and the result is trimmed and capped at 60 code points.
