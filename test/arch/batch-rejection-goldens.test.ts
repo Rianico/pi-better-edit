@@ -65,8 +65,15 @@ describe("batch rejection goldens (#334)", () => {
           ctx,
         ),
       );
-      const drifted = "alpha\nBETA\ngamma\n";
-      const driftedHashes = fileHashesFor(path, drifted);
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — fresh-read rows derive from a real read, not pure `fileHashesFor`: the edit load aligns against the latest lineage (carrying gamma's original anchor) and allocation probes from the walk hint when a base index hits the reserved all-digit band (`allocateUsedIndex`/`isReservedIndex`), so pure re-walk anchors legitimately differ on ~0.1% of temp-path seeds.
+      const freshRead = await readTool.execute(
+        "r2",
+        { file: "sample.ts" },
+        undefined,
+        undefined,
+        ctx,
+      );
+      const driftedHashes = anchorRows(getText(freshRead)).map(extractHash);
       expect(error.message).toBe(
         "[MODEL] Batch rejected: 1 of 2 edits failed; nothing was written.\n" +
           "- edit[1] (sample.ts) [E_UNVERIFIED_RANGE]: a bound of this range no longer resolves to the line identity it was served with.\n" +

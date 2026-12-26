@@ -107,7 +107,7 @@ describe("the janitor warning's ordinary cleanup sentence", () => {
       level: "info",
       lines: [
         `${JANITOR_WARNING_PREFIX} Removed 2 expired session leases, 2 expired undo entries, ` +
-          `1 stale lease, 3 snapshots and 4 lineage rows, reclaimed 1.5 MB — ${WHY}.`,
+          `1 stale lease, 3 snapshots and 4 lineage bytes, reclaimed 1.5 MB — ${WHY}.`,
       ],
     });
   });
@@ -165,7 +165,7 @@ describe("the janitor warning's ordinary cleanup sentence", () => {
     ).toEqual({
       level: "info",
       lines: [
-        `${JANITOR_WARNING_PREFIX} Removed 2 snapshots and 1 lineage row, reclaimed no space — ` +
+        `${JANITOR_WARNING_PREFIX} Removed 2 snapshots and 1 lineage byte, reclaimed no space — ` +
           `${WHY}.`,
       ],
     });

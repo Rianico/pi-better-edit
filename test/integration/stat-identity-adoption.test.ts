@@ -13,7 +13,6 @@ import {
   snapshotHashFor,
 } from "../../src/snapshot-store";
 import { loadLeases, sessionKeyFor } from "../../src/served-session/session";
-import { rowBoundLoadedViewMeta } from "../../src/snapshot-lineage.js";
 
 const CONTENT_A = "alpha\nbravo\ncharlie\ndelta\n";
 const CONTENT_B = "alphA\nbravO\ncharliE\ndeltA\n";
@@ -91,25 +90,16 @@ describe("stat-identity snapshot adoption (ADR-0043)", () => {
         offset: 1,
         limit: 2,
       });
-      // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md — #454 threads the row-bound validated view into statAdoption; the hash/id contract is unchanged.
-      expect(Object.keys(prepared.statAdoption!).sort()).toEqual([
-        "snapshotHash",
-        "snapshotId",
-        "view",
-      ]);
+      // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md
+      expect(Object.keys(prepared.statAdoption!).sort()).toEqual(["snapshotHash", "snapshotId"]);
       expect(prepared.statAdoption!.snapshotHash).toBe(snapshotHashFor(CONTENT_A));
       expect(prepared.statAdoption!.snapshotId).toBe(
         (await fileSnap(path, contentChecksum(CONTENT_A))).snapshotId,
       );
-      expect(prepared.statAdoption?.view).toBeDefined();
-      expect(rowBoundLoadedViewMeta(prepared.statAdoption!.view)).toEqual({
-        path: canonicalPath,
-        snapshotId: row!.snapshot_id,
-        snapshotHash: snapshotHashFor(CONTENT_A),
-      });
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — stat adoption is range-only now: no full-lineage view is minted or threaded (the exact keys assertion above pins this).
     });
   });
-  it("rejects adoption when the row line_count no longer matches the view (#454 round-1)", async () => {
+  it("rejects adoption when the row line_count no longer matches its lineage (#454 round-1)", async () => {
     await withTempFile("stat-linecount.txt", CONTENT_A, async ({ cwd, path }) => {
       const { ctx, readTool } = setupIntegrationTest(cwd);
       const canonicalPath = await canonical(path);
@@ -117,15 +107,14 @@ describe("stat-identity snapshot adoption (ADR-0043)", () => {
       const store = await loadHashStore();
       const [row] = await snapshotRows(path);
       const matched = await findStatSnapshotFor(canonicalPath, row!.stat_key!);
-      expect(matched?.view).toBeDefined();
+      expect(matched).toBeDefined();
       store.db
         .prepare("UPDATE file_snapshots SET line_count = line_count + 1 WHERE snapshot_id = ?")
-        .run(matched!.view!.snapshotId);
+        .run(row!.snapshot_id);
       const committed = await adoptStatSnapshotFor({
         path: canonicalPath,
         statKey: row!.stat_key!,
         snapshotHash: row!.snapshot_hash,
-        view: matched!.view!,
       });
       expect(committed).toBe(false);
     });
@@ -487,7 +476,7 @@ describe("stat-identity snapshot adoption (ADR-0043)", () => {
         );
         expect(healed).toHaveLength(1);
         expect(healed[0]?.stat_key).toBe(row!.stat_key);
-        expect(healed[0]?.lineage?.byteLength).toBe(4 * 16);
+        expect(healed[0]?.lineage?.byteLength).toBe(8);
         expect((await findStatSnapshotFor(canonicalPath, row!.stat_key!))?.snapshotHash).toBe(
           row!.snapshot_hash,
         );
@@ -650,11 +639,15 @@ describe("stat-identity snapshot adoption (ADR-0043)", () => {
           snapshot_id: number;
           lineage: Uint8Array;
         };
-        const tampered = row.lineage.slice();
+        const chunkHash = row.lineage.slice(0, 8);
+        const chunk = store.db
+          .prepare("SELECT data FROM lineage_chunks WHERE chunk_hash = ?")
+          .get(chunkHash) as { data: Uint8Array };
+        const tampered = Uint8Array.from(chunk.data);
         tamper(tampered);
         store.db
-          .prepare("UPDATE file_snapshots SET lineage = ? WHERE snapshot_id = ?")
-          .run(tampered, row.snapshot_id);
+          .prepare("UPDATE lineage_chunks SET data = ? WHERE chunk_hash = ?")
+          .run(tampered, chunkHash);
 
         const matched = await findStatSnapshotFor(canonicalPath, snapshot!.stat_key!);
         expect(matched).toBeDefined();

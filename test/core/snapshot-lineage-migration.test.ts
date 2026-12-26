@@ -30,7 +30,7 @@ import {
 import { initHasher } from "../../src/hashline/hasher";
 import { splitLines } from "../../src/utils";
 import { getWritableTempRoot, readDiagnostics } from "../support/fixtures";
-import { snapshotLineageRows } from "../support/lineage-fixture";
+import { snapshotLineageBlob, snapshotLineageRows } from "../support/lineage-fixture";
 
 const PATH = "/migrated/file.ts";
 const EMPTY_PATH = "/migrated/empty.ts";
@@ -372,13 +372,7 @@ describe("packed snapshot lineage migration (#420)", () => {
       const store = await loadHashStore();
       expectPreserved(store, ids);
       expect(await anchorsForSnapshotHash(PATH, ids.hashA)).toEqual(ANCHORS_A);
-      expect(
-        (
-          store.db
-            .prepare("SELECT length(lineage) AS n FROM file_snapshots WHERE snapshot_id = ?")
-            .get(ids.snapshotA) as { n: number }
-        ).n,
-      ).toBe(3 * 16);
+      expect(snapshotLineageBlob(store.db, ids.snapshotA)?.byteLength).toBe(3 * 16);
     });
   });
 
@@ -468,7 +462,7 @@ describe("packed snapshot lineage migration (#420)", () => {
         )
         .get(ids.emptyPath!, snapshotHashFor("")) as { line_count: number; n: number | null };
       expect(healed.line_count).toBe(1);
-      expect(healed.n).toBe(16);
+      expect(healed.n).toBe(8);
       expect(latestLineageFor(store, ids.emptyPath!)).toHaveLength(1);
     });
   });

@@ -20,6 +20,7 @@ import { initHasher } from "../../src/hashline/hasher";
 import { LineTable } from "../../src/hashline/line-table.js";
 import { encodeSnapshotLineageColumns } from "../../src/snapshot-lineage.js";
 import { getWritableTempRoot, setupReadTest, withTempFile } from "../support/fixtures";
+import { snapshotLineageBlob } from "../support/lineage-fixture";
 
 interface SplitCall {
   name: string;
@@ -81,10 +82,12 @@ function expectedLineage(
 
 function lineageBlob(store: HashStore, path: string, snapshotHash: string): Buffer {
   const row = store.db
-    .prepare("SELECT lineage FROM file_snapshots WHERE path = ? AND snapshot_hash = ?")
-    .get(path, snapshotHash) as { lineage: Uint8Array } | undefined;
+    .prepare("SELECT snapshot_id FROM file_snapshots WHERE path = ? AND snapshot_hash = ?")
+    .get(path, snapshotHash) as { snapshot_id: number } | undefined;
   if (row === undefined) throw new Error(`missing snapshot row for ${path} (${snapshotHash})`);
-  return Buffer.from(row.lineage);
+  const blob = snapshotLineageBlob(store.db, row.snapshot_id);
+  if (blob === null) throw new Error(`missing lineage for snapshot ${row.snapshot_id}`);
+  return Buffer.from(blob);
 }
 
 function expectBlobEqual(actual: Buffer, expected: Uint8Array): void {

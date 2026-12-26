@@ -18,6 +18,8 @@
 
 * **store:** bump `HASH_STORE_VERSION` with a transactional, idempotent migration replacing dense JSON `served_session_meta.hashes` writes with compact snapshot-anchored `mirror_mode` representations, guarded 60s TTL refresh (`DENSE_MIRROR_REFRESH_MS`), post-write `mirrorOnly` commits, transactional write-before-lease ordering with `INVALIDATED_MIRROR_VIEW` re-grant repair, and word-membership undo anchor helpers without full restored `Set<string>` allocations. (#464)
 
+* **store:** bump `HASH_STORE_VERSION` to v18 with a transactional, idempotent migration storing `line_lineage` as content-addressed CoW 1024-line (16 KB) chunks keyed by dual-seed `xxh32` hash with compact per-snapshot manifests (~17 KB instead of ~1.6 MB on a 100k-line single-line edit), overlapping-chunk windowed reads, a generation-keyed validated-chunk cache with rollback-safe ABA high-water tracking and post-`ROLLBACK` invalidation, accurate chunk byte pricing and safe reclaim in `vacuumSnapshots`, and fail-closed corrupt/missing chunk healing. (#465)
+
 ## [2.25.0] - 2026-12-25
 
 ### Features

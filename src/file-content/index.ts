@@ -46,7 +46,6 @@ import {
   findStatSnapshotFor,
   isCurrentSnapshotEpoch,
   snapshotHashFor,
-  type LoadedSnapshotView,
 } from "../snapshot-store";
 import {
   parseSnapshotEpochShape,
@@ -154,8 +153,6 @@ export interface StatAdoption {
   snapshotHash: string;
   /** The epoch `fileSnap` would report for these bytes; no content checksum is recomputed. */
   snapshotId: string;
-  /** Row-bound validated view minted by the stat lookup (#454), threaded into adoption. */
-  view?: LoadedSnapshotView | undefined;
 }
 
 export interface PrepareOptions {
@@ -439,7 +436,6 @@ export async function prepareFile(
       statAdoption = {
         snapshotHash: matched.snapshotHash,
         snapshotId: snapshotIdFor(norm.absolutePath, file.stats!, matched.checksum),
-        ...(matched.view !== null ? { view: matched.view } : {}),
       };
     } catch (error) {
       if (!(error instanceof StatIdentityMismatchError)) throw error;

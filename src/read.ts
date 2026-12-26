@@ -868,7 +868,6 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
                   path: entry.prepared.absolutePath,
                   statKey,
                   snapshotHash: adopted.snapshotHash,
-                  ...(adopted.view !== undefined ? { view: adopted.view } : {}),
                 },
                 { retireLeases: true, leases: { sessionKey, rows: servedRowsOf(entry) } },
               );

@@ -11,7 +11,7 @@
  * handed to the open path's rebuild), and CHECKPOINT (none; the close path truncates the WAL).
  */
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { mkdtemp, open, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -487,6 +487,16 @@ describe("the periodic deep check", () => {
     }
   }
 
+  // Ref: https://github.com/Rianico/pi-better-edit/issues/456
+  async function damageSnapshotPage(path: string): Promise<void> {
+    const bytes = readFileSync(path);
+    const marker = bytes.lastIndexOf("/big.ts");
+    expect(marker).toBeGreaterThanOrEqual(0);
+    const pageSize = statSync(path).size >= 4096 ? 4096 : 512;
+    const page = Math.floor(marker / pageSize);
+    await damagePage(path, page === 0 ? 1 : page);
+  }
+
   it("detects damage the fast path accepts and hands the store to the open path's recovery", async () => {
     await withStoreDir("pi-janitor-deep-", async (dir) => {
       const store = await loadHashStore();
@@ -494,7 +504,7 @@ describe("the periodic deep check", () => {
       plantCurrentSnapshot(store, "/big.ts", lines);
       shutdownHashStore();
 
-      await damagePage(hashStorePath(), 20);
+      await damageSnapshotPage(hashStorePath());
 
       const reopened = await loadHashStore();
       expect(isHealthy(reopened.db)).toBe(false);

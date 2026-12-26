@@ -79,6 +79,14 @@ whole lineage.
    - `leaseRetireAbsent` rewrites `NOT IN (subquery)` as `line_id IS NOT NULL AND
      NOT EXISTS (...)`: identical semantics for a NULL `line_id` (which retired
      nothing before) and an index probe per active lease.
+   - The stat-adoption retirement (`leaseRetireAbsentInRange`, #456 round 2) never
+     retires on served-range absence alone: absence from the served page proves
+     nothing about a `line_id` outside it (another session's live lease). An
+     other-snapshot candidate outside the served ranges retires only when proven
+     absent from the COMPLETE snapshot lineage — the full lineage is resolved
+     lazily, only when such a candidate exists, and deferred to the
+     materialize-path retirement when it cannot be resolved. Same-snapshot
+     leases are never retired from page evidence.
 
 6. **Fallback is unchanged and remains the correctness owner.** A stat miss, a
    changed line count, a short lineage range, or a canon mismatch all run the

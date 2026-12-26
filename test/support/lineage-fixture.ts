@@ -2,6 +2,8 @@ import type { DatabaseSync } from "node:sqlite";
 import {
   decodeSnapshotLineage,
   encodeSnapshotLineageColumns,
+  persistLineageChunks,
+  resolveSnapshotLineageBytes,
   type DecodedSnapshotLineageLine,
 } from "../../src/snapshot-lineage.js";
 
@@ -94,9 +96,21 @@ export function insertFileSnapshot(
 
 export function snapshotLineageBlob(db: DatabaseSync, snapshotId: number): Uint8Array | null {
   const row = db
-    .prepare("SELECT lineage FROM file_snapshots WHERE snapshot_id = ?")
-    .get(snapshotId) as { lineage?: Uint8Array | null } | undefined;
-  return row?.lineage ?? null;
+    .prepare("SELECT lineage, lineage_mode, line_count FROM file_snapshots WHERE snapshot_id = ?")
+    .get(snapshotId) as
+    | { lineage?: Uint8Array | null; lineage_mode?: string | null; line_count?: number }
+    | undefined;
+  if (row === undefined) return null;
+  // Ref: https://github.com/Rianico/pi-better-edit/issues/456
+  // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — chunked resolution failure returns null here, never the raw manifest bytes (decoders must not read a manifest as packed lineage).
+  return (
+    resolveSnapshotLineageBytes(
+      db,
+      row.lineage_mode ?? null,
+      row.lineage ?? null,
+      row.line_count ?? 0,
+    ) ?? null
+  );
 }
 
 export function snapshotLineageRows(
@@ -134,10 +148,22 @@ export function updateSnapshotLineage(
   update: (lines: DecodedSnapshotLineageLine[]) => readonly SnapshotLineageLine[],
 ): void {
   const current = snapshotLineageRows(db, snapshotId);
-  db.prepare("UPDATE file_snapshots SET lineage = ? WHERE snapshot_id = ?").run(
-    encodeFixtureLines(update(current)),
-    snapshotId,
-  );
+  const packed = encodeFixtureLines(update(current));
+  const row = db
+    .prepare("SELECT lineage_mode FROM file_snapshots WHERE snapshot_id = ?")
+    .get(snapshotId) as { lineage_mode?: string | null } | undefined;
+  if (row?.lineage_mode === "chunked") {
+    const manifest = persistLineageChunks(db, packed);
+    db.prepare("UPDATE file_snapshots SET lineage = ? WHERE snapshot_id = ?").run(
+      manifest,
+      snapshotId,
+    );
+  } else {
+    db.prepare("UPDATE file_snapshots SET lineage = ? WHERE snapshot_id = ?").run(
+      packed,
+      snapshotId,
+    );
+  }
 }
 
 export function updatePathHashLineage(

@@ -43,6 +43,7 @@ import {
 import { initHasher } from "../../src/hashline/hasher";
 import { canonDigestU32, rawDigestU32 } from "../../src/hashline/hash-identity.js";
 import { getWritableTempRoot } from "../support/fixtures";
+import { snapshotLineageBlob } from "../support/lineage-fixture";
 
 const CONTENT = "alpha\nbravo\ncharlie\n";
 const ANCHORS = ["Ab12", "Cd34", "Ef56"];
@@ -82,14 +83,17 @@ function seedSnapshot(store: HashStore, path: string): SeededSnapshot {
     lineIds: LINE_IDS,
   });
   const row = store.db
-    .prepare("SELECT snapshot_id, lineage FROM file_snapshots WHERE path = ?")
-    .get(path) as { snapshot_id: number; lineage: Uint8Array };
-  return { path, snapshotId: row.snapshot_id, blob: row.lineage };
+    .prepare("SELECT snapshot_id FROM file_snapshots WHERE path = ?")
+    .get(path) as { snapshot_id: number };
+  const blob = snapshotLineageBlob(store.db, row.snapshot_id);
+  if (blob === null) throw new Error("seeded snapshot lineage missing");
+  return { path, snapshotId: row.snapshot_id, blob };
 }
 
 function writeBlob(store: HashStore, snapshotId: number, blob: Uint8Array | null): void {
+  // Ref: https://github.com/Rianico/pi-better-edit/issues/456
   store.db
-    .prepare("UPDATE file_snapshots SET lineage = ? WHERE snapshot_id = ?")
+    .prepare("UPDATE file_snapshots SET lineage = ?, lineage_mode = NULL WHERE snapshot_id = ?")
     .run(blob, snapshotId);
 }
 

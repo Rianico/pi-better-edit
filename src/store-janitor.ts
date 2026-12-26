@@ -25,6 +25,7 @@ import {
 } from "./hash-store.js";
 import { cachedOpenStore, isBusyError, markRun, due, withBusyRetry } from "./store-kernel/index.js";
 import { inStoreScope } from "./store-lifecycle.js";
+import { reclaimUnreferencedLineageChunks } from "./snapshot-lineage.js";
 import { resolveStoreJanitorSettings, type StoreJanitorSettings } from "./store-kernel/settings.js";
 import type { ConfigOnWarn } from "./json-config.js";
 import { VACUUM_RETIRED_PIN_MS } from "./snapshot-store";
@@ -60,6 +61,7 @@ export type JanitorEvent = (typeof JANITOR_EVENTS)[number];
 /** The rows one janitor run removed, per family. */
 interface JanitorDeletions {
   readonly snapshots: number;
+  /** Lineage chunk BYTES reclaimed by this run (#456), not a row count. */
   readonly lineage: number;
   readonly leases: number;
   /** Lease rows removed for expiry: active past the session TTL plus retired past the grace. */
@@ -247,9 +249,23 @@ function collectGarbage(
       [servedLeaseExpiryCutoff(now)],
       batchSize,
     );
+    // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — reclaim chunks orphaned by the snapshot deletes above in the same GC pass (shared chunks survive via the manifest scan); guarded so pre-chunked stores skip instead of failing the pass.
+    let lineageBytes = 0;
+    try {
+      const hasChunks =
+        db
+          .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'lineage_chunks'")
+          .get() !== undefined &&
+        (db.prepare("PRAGMA table_info(file_snapshots)").all() as { name?: unknown }[]).some(
+          (column) => column.name === "lineage_mode",
+        );
+      if (hasChunks) lineageBytes = reclaimUnreferencedLineageChunks(db).bytes;
+    } catch (error) {
+      reportDiagnostic("store-janitor", "[store-janitor] lineage chunk reclaim skipped:", error);
+    }
     return {
       snapshots,
-      lineage: 0,
+      lineage: lineageBytes,
       leases: leases + dangling,
       expiredLeases: expiredActive + expiredRetired,
       expiredUndo,

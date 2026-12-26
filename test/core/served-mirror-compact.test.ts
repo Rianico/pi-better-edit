@@ -16,6 +16,7 @@ import { initHasher } from "../../src/hashline/hasher";
 import { denseServeRows } from "../../src/served-session/serve-render.js";
 import { SERVED_MAX_LINES, SERVED_TTL_MS, DENSE_MIRROR_REFRESH_MS } from "../../src/constants.js";
 import { getWritableTempRoot } from "../support/fixtures";
+import { snapshotLineageBlob } from "../support/lineage-fixture";
 
 let tmpHome: string;
 beforeAll(async () => {
@@ -64,13 +65,14 @@ function totalChanges(db: DatabaseSync): number {
 
 /** Length-preserving corruption: `lineCount * 16` bytes whose first record carries an out-of-alphabet anchor byte (0x01 at anchor offset 12) — validation must reject it where a wrong-length blob short-circuits. */
 function forgeCorruptLineage(db: DatabaseSync, snapshotId: number, lineCount: number): void {
-  const row = db
-    .prepare("SELECT lineage FROM file_snapshots WHERE snapshot_id = ?")
-    .get(snapshotId) as { lineage: Uint8Array };
-  const forged = Uint8Array.from(row.lineage);
+  const resolved = snapshotLineageBlob(db, snapshotId);
+  if (resolved === null) throw new Error("missing lineage to forge");
+  const forged = Uint8Array.from(resolved);
   expect(forged.byteLength).toBe(lineCount * 16);
   forged[12] = 0x01;
-  db.prepare("UPDATE file_snapshots SET lineage = ? WHERE snapshot_id = ?").run(forged, snapshotId);
+  db.prepare(
+    "UPDATE file_snapshots SET lineage = ?, lineage_mode = NULL WHERE snapshot_id = ?",
+  ).run(forged, snapshotId);
 }
 
 const BIG_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";

@@ -318,7 +318,7 @@ For multi-edit batches (`edits: [e_0, e_1, \dots, e_N]`):
 
 1. **Storage Sizing & Global Eviction Ordering**:
    - Total global CAS database budget: **50 MB**.
-   - Per-path retention: $\min(10, \max(2, \lfloor 10\text{MB} / \text{snapshot\_lineage\_bytes} \rfloor))$ where $\text{snapshot\_lineage\_bytes} \approx 52\text{ bytes} \times \text{line\_count}$.
+   - Per-path retention: $\min(10, \max(2, \lfloor 10\text{MB} / \text{snapshot\_lineage\_bytes} \rfloor))$ where $\text{snapshot\_lineage\_bytes}$ is the snapshot's logical lineage size. **Drift note (#456, chunked v18 reality):** the 52-bytes-per-line figure below is the historical row-oriented sizing. Current storage is a packed 16-byte-per-line record, deduplicated into content-addressed 1024-line chunks (`lineage_chunks`) referenced by an 8-byte-per-chunk manifest (`lineage_mode = 'chunked'`); vacuum prices each distinct chunk once plus manifests/legacy rows, and the retention denominator for chunked rows is the logical `line_count * 16` so fast and slow passes retain the same window.
     - **Eviction Priority**:
       - Pinned snapshots: Snapshots referenced by active `served_leases` (within 7-day TTL), `file_undo` restored targets (`file_undo.snapshot_hash`), or `retired_at` within 1 hour are **PINNED** and never evicted.
       - Unpinned snapshots: Eviction runs across all paths globally in order of **oldest `created_at`** until total size $\le 50\text{ MB}$ and per-path limits hold.
@@ -492,6 +492,8 @@ CREATE TABLE IF NOT EXISTS file_undo (
 -- This guarantees that when meta.version flaps in mixed-version / multi-worktree environments, active v7 sessions NEVER suffer
 -- lease drops, lineage destruction, or spurious E_STALE_RANGE re-read penalties.
 ```
+
+**Drift note (#456):** the row-oriented `line_lineage` DDL above is the historical v7 schema. Since v18 (store version 18) lineage is stored as a packed 16-byte-per-line BLOB for legacy rows, or — for `lineage_mode = 'chunked'` rows — as an 8-byte-per-chunk content-hash manifest in `file_snapshots.lineage` plus deduplicated 1024-line chunk rows in `lineage_chunks`, priced by the trigger-maintained `snapshot_chunk_bytes` counter (bytes + generation). Reads fetch only the chunks overlapping the served range; stat adoption validates per-window spans and retires leases only on complete-lineage absence proof (ADR-0043 §5).
 
 ### 5.2 Scaled Recursive Patience Pairing with Patience LIS Pin Backbone (`src/hashline/patience-pairing.ts`)
 

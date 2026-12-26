@@ -9,7 +9,7 @@ import {
   materializedLineHashes,
   readDiagnostics,
 } from "../support/fixtures";
-import { snapshotLineageRowsByPathHash } from "../support/lineage-fixture";
+import { snapshotLineageBlob, snapshotLineageRowsByPathHash } from "../support/lineage-fixture";
 import { loadHashStore } from "../../src/hash-store";
 import { snapshotHashFor, upsertSnapshotFor } from "../../src/snapshot-store";
 import {
@@ -552,10 +552,14 @@ describe("sparse lease grant (#395)", () => {
         lineage: Uint8Array;
         line_count: number;
       };
-      const lineageA = prepareSnapshotLineage(rowA.lineage, rowA.line_count, {
-        snapshotId: rowA.snapshot_id,
-        snapshotHash: rowA.snapshot_hash,
-      });
+      const lineageA = prepareSnapshotLineage(
+        snapshotLineageBlob(store.db, rowA.snapshot_id),
+        rowA.line_count,
+        {
+          snapshotId: rowA.snapshot_id,
+          snapshotHash: rowA.snapshot_hash,
+        },
+      );
       expect(lineageA).not.toBeNull();
 
       const sessionKey = "grant-mismatch";
@@ -601,10 +605,14 @@ describe("sparse lease grant (#395)", () => {
             "WHERE path = ? AND snapshot_hash = ?",
         )
         .get(path, hashB) as typeof rowA;
-      const lineageB = prepareSnapshotLineage(rowB.lineage, rowB.line_count, {
-        snapshotId: rowB.snapshot_id,
-        snapshotHash: rowB.snapshot_hash,
-      });
+      const lineageB = prepareSnapshotLineage(
+        snapshotLineageBlob(store.db, rowB.snapshot_id),
+        rowB.line_count,
+        {
+          snapshotId: rowB.snapshot_id,
+          snapshotHash: rowB.snapshot_hash,
+        },
+      );
       expect(lineageB).not.toBeNull();
       let validStrategy;
       store.db.exec("BEGIN IMMEDIATE");
