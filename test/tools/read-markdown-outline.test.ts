@@ -320,6 +320,32 @@ describe("sanitizeHeaderName", () => {
     expect(sanitizeHeaderName("   \t  ")).toBe("");
   });
 
+  // Ref: docs/adr/0016-outline-mode-point-anchors.md — former regex pipeline: brackets stripped, whitespace collapsed, Cc/Cf stripped (Cf breaks a run), trimmed, capped at 60 code points.
+  it.each([
+    ["empty input", "", ""],
+    ["whitespace-only input", " \t\n ", ""],
+    ["controls-only input", " \u200B\u0001 ", ""],
+    ["brackets stripped", "[a]b[c]", "abc"],
+    ["bracket inside a whitespace run does not break it", "a [ b", "a b"],
+    ["bracket after a space", "a ]b", "a b"],
+    ["whitespace runs collapse", "a \t\n  b", "a b"],
+    ["unicode whitespace collapses", "a\u00A0\u2003\u2028b", "a b"],
+    ["Cc controls stripped", "a\u0001\u001Fb", "ab"],
+    ["NEL (Cc but not JS whitespace) stripped", "a\u0085b", "ab"],
+    ["Cf controls stripped", "a\u200B\u200E\u2060b", "ab"],
+    ["Cf breaks a whitespace run", "a \u200B b", "a  b"],
+    ["FEFF counts as whitespace", "a\uFEFFb", "a b"],
+    ["kept prefix caps at 60 code points", "a".repeat(70), "a".repeat(60)],
+    [
+      "emoji cap counts code points, not UTF-16 units",
+      `${"a".repeat(59)}\u{1F600}\u{1F600}`,
+      `${"a".repeat(59)}\u{1F600}`,
+    ],
+    ["outer whitespace trimmed", "  a b  ", "a b"],
+  ])("matches the former regex pipeline: %s", (_label, input, expected) => {
+    expect(sanitizeHeaderName(input)).toBe(expected);
+  });
+
   it("formats many rows under a huge ancestor title in bounded time", () => {
     const hugeTitle = "a".repeat(1_000_000);
     const text = `# ${hugeTitle}\n${"## Sub\n".repeat(500)}`;
@@ -330,6 +356,21 @@ describe("sanitizeHeaderName", () => {
     expect(headers[0]).toBe(`[L1 · section ${"a".repeat(60)} (1-501)]`);
     expect(headers[1]).toBe(`[L2 · section ${"a".repeat(60)} > section Sub]`);
     expect(headers.at(-1)).toContain("section Sub");
+  });
+
+  it("formats many rows under a skipped-heavy ancestor title in bounded time", () => {
+    // Ref: docs/adr/0016-outline-mode-point-anchors.md — skipped code points never collect output, so the 60-code-point early stop cannot rescue this title; without the memo each row rescans it whole.
+    const skippedTitle = `a${" ".repeat(80_000)}${"\u200B".repeat(80_000)}${"[".repeat(40_000)}b`;
+    const text = `# ${skippedTitle}\n${"## Sub\n".repeat(500)}`;
+    const symbols = markdownOutlineSymbols(text);
+    // Ref: docs/adr/0016-outline-mode-point-anchors.md — one level object per ancestor is reused across descendant rows, which is what the memo keys on.
+    expect(symbols[1]!.chain[0]).toBe(symbols[0]!.chain[0]);
+    const started = performance.now();
+    const headers = symbols.map(formatOutlineRowHeader);
+    expect(performance.now() - started).toBeLessThan(1_000);
+    expect(headers[0]).toBe("[L1 \u00B7 section a b (1-501)]");
+    expect(headers[1]).toBe("[L2 \u00B7 section a b > section Sub]");
+    expect(headers.at(-1)).toContain("section a b > section Sub");
   });
 });
 

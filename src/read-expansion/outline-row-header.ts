@@ -9,11 +9,27 @@ function outlineKindLabel(kind: OutlineKind): string {
   return spanKindLabel(kind as SpanKind);
 }
 
+/**
+ * Sanitized name per chain level. Both providers reuse one level object for an ancestor across
+ * every descendant row (the Markdown stack's `self`, the AST provider's spread ancestors), so a
+ * skipped-heavy name is sanitized once per level instead of once per row; the WeakMap entry dies
+ * with the level.
+ */
+const sanitizedNameByLevel = new WeakMap<OutlineChainLevel, string>();
+
+function sanitizedLevelName(level: OutlineChainLevel): string {
+  const cached = sanitizedNameByLevel.get(level);
+  if (cached !== undefined) return cached;
+  const name = sanitizeHeaderName(level.name);
+  sanitizedNameByLevel.set(level, name);
+  return name;
+}
+
 function levelLabel(level: OutlineChainLevel): string {
   const tokens: string[] = [];
   if (level.exported) tokens.push("export");
   tokens.push(outlineKindLabel(level.kind));
-  const name = sanitizeHeaderName(level.name);
+  const name = sanitizedLevelName(level);
   if (level.kind !== "re-export" && name !== "") tokens.push(name);
   return tokens.join(" ");
 }
