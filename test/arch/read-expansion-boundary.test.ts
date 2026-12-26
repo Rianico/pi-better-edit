@@ -99,9 +99,9 @@ describe("read expansion boundary", () => {
     expect(shipped).toEqual([]);
   });
 
-  it("keeps expansion independent of SERVED_MAX_LINES except the Markdown guarded read", () => {
+  // Ref: docs/adr/0008-read-expansion-requested-window-and-bounds.md §2 — strict invariant: no read-expansion file references SERVED_MAX_LINES; the guarded read enforcing it lives in src/file-content/.
+  it("keeps expansion independent of SERVED_MAX_LINES", () => {
     for (const file of sources(EXPANSION_DIR)) {
-      if (basename(file) === "markdown-provider.ts") continue;
       expect(readFileSync(file, "utf-8"), file).not.toContain("SERVED_MAX_LINES");
     }
   });

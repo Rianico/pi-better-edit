@@ -223,6 +223,14 @@ describe("markdown outline default-read guard", () => {
     });
   });
 
+  it("declines when the opened handle is not a regular file despite a stat seam claiming otherwise", async () => {
+    await withTempSubdir("dir.md", async ({ path }) => {
+      const lyingStat = createMarkdownSpanProvider({
+        statFile: async () => ({ isFile: () => true, size: 1 }),
+      });
+      expect(await lyingStat.outline(path)).toEqual([]);
+    });
+  });
   it("declines a many-small-lines file past the served line budget on disk", async () => {
     await withTempFile("many.md", "# a\n".repeat(SERVED_MAX_LINES + 1), async ({ path }) => {
       const started = performance.now();
