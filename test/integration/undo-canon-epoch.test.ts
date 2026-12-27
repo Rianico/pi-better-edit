@@ -9,7 +9,7 @@
  * epoch, so the restored lease serves the next edit directly.
  */
 import { beforeAll, describe, expect, it } from "vitest";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { loadHashStore } from "../../src/hash-store.js";
 import { upsertUndo } from "../../src/undo-store.js";
@@ -22,7 +22,12 @@ import {
 import { contentChecksum } from "../../src/hashline/hasher.js";
 import { snapshotHashFor, upsertSnapshot } from "../../src/snapshot-store";
 import { splitLines } from "../../src/utils.js";
-import { TEST_SESSION_ID, setupIntegrationTest, withTempFile } from "../support/fixtures";
+import {
+  TEST_SESSION_ID,
+  setupIntegrationTest,
+  withTempDir,
+  withTempFile,
+} from "../support/fixtures";
 import { getServed } from "../../src/served-session/session.js";
 
 const PRE = "aaa\nbbb\nccc\n";
@@ -34,24 +39,29 @@ beforeAll(async () => {
 
 /**
  * The state an edit leaves behind: `POST` committed as the file's current snapshot, and the
- * `POST` -> `PRE` undo row pinned to `snapshotHash`. `POST` is committed so the undo's pre-image
+ * `POST` -> `before` undo row pinned to `snapshotHash`. `POST` is committed so the undo's pre-image
  * derivation is a cache hit, leaving the `line_id_counters` delta owned by the adoption alone.
  */
-async function plantPinnedUndo(abs: string, snapshotHash: string): Promise<void> {
+async function plantPinnedUndo(
+  abs: string,
+  snapshotHash: string,
+  transactionId: string | null = null,
+  before = PRE,
+): Promise<void> {
   const store = await loadHashStore();
-  const hashes = await fileHashesFor(abs, PRE);
+  const hashes = await fileHashesFor(abs, before);
   upsertSnapshot(store, {
     path: abs,
-    snapshotHash: snapshotHashFor(PRE),
-    lineCount: splitLines(PRE).length,
+    snapshotHash: snapshotHashFor(before),
+    lineCount: splitLines(before).length,
     hashes,
-    content: PRE,
+    content: before,
   });
   // Ref: docs/adr/0013-anchor-identity-derives-from-raw-bytes.md — plant the foreign-epoch snapshot row by renaming after a current-epoch commit; the undo pin below keeps the foreign hash.
-  if (snapshotHash !== snapshotHashFor(PRE)) {
+  if (snapshotHash !== snapshotHashFor(before)) {
     store.db
       .prepare("UPDATE file_snapshots SET snapshot_hash = ? WHERE path = ? AND snapshot_hash = ?")
-      .run(snapshotHash, abs, snapshotHashFor(PRE));
+      .run(snapshotHash, abs, snapshotHashFor(before));
   }
   upsertSnapshot(store, {
     path: abs,
@@ -64,13 +74,14 @@ async function plantPinnedUndo(abs: string, snapshotHash: string): Promise<void>
     store,
     abs,
     {
-      content: PRE,
+      content: before,
       bom: "",
       ending: "\n",
       hashes,
       resultContent: POST,
       anchorGeneration: ANCHOR_GENERATION,
       snapshotHash,
+      transactionId,
     },
     TEST_SESSION_ID,
   );
@@ -135,6 +146,44 @@ describe("issue #339 — the undo producer re-derives a foreign-epoch pin", () =
         ctx,
       );
       expect(await readFile(abs, "utf-8")).toBe("aaa\nbbbX\nccc\n");
+    });
+  });
+
+  it("a correlated undo re-derives each prior-canon pin and serves both files for editing", async () => {
+    await withTempDir("undo-epoch-", async (cwd) => {
+      const members = [
+        { file: "left.txt", before: PRE },
+        { file: "right.txt", before: "aaa\nother\nccc\n" },
+      ];
+      for (const { file, before } of members) {
+        const abs = join(cwd, file);
+        await writeFile(abs, POST);
+        const pin = `${CANON_VERSION - 1}:${ANCHOR_GENERATION}:${contentChecksum(before)}`;
+        await plantPinnedUndo(abs, pin, "prior-canon-cut", before);
+      }
+
+      const { undoTool, editTool, ctx } = setupIntegrationTest(cwd);
+      const undo = await undoTool.execute("u1", { path: "left.txt" }, undefined, undefined, ctx);
+      expect(undo.details?.warnings).toBeUndefined();
+
+      for (const { file, before } of members) {
+        const abs = join(cwd, file);
+        expect(await readFile(abs, "utf-8")).toBe(before);
+        expect(await activeLeaseHashes(abs)).toEqual(Array(3).fill(snapshotHashFor(before)));
+        const anchor = getServed(await loadHashStore(), TEST_SESSION_ID, abs)[1]!;
+        expect(anchor).toMatch(/^[A-Za-z0-9]{4}$/);
+        await editTool.execute(
+          `edit-${file}`,
+          {
+            file,
+            edits: [{ at: "in-place", anchor_from: anchor, anchor_to: anchor, text: "edited" }],
+          },
+          undefined,
+          undefined,
+          ctx,
+        );
+        expect(await readFile(abs, "utf-8")).toBe("aaa\nedited\nccc\n");
+      }
     });
   });
 
