@@ -10,7 +10,7 @@
  */
 import { beforeAll, describe, expect, it } from "vitest";
 import { readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { loadHashStore } from "../../src/hash-store.js";
 import { upsertUndo } from "../../src/undo-store.js";
 import {
@@ -24,6 +24,7 @@ import { snapshotHashFor, upsertSnapshot } from "../../src/snapshot-store";
 import { splitLines } from "../../src/utils.js";
 import {
   TEST_SESSION_ID,
+  getText,
   setupIntegrationTest,
   withTempDir,
   withTempFile,
@@ -37,6 +38,12 @@ beforeAll(async () => {
   await initHasher();
 });
 
+interface PlantPinnedUndoOptions {
+  transactionId?: string | null;
+  before?: string;
+  rawPre?: string | null;
+}
+
 /**
  * The state an edit leaves behind: `POST` committed as the file's current snapshot, and the
  * `POST` -> `before` undo row pinned to `snapshotHash`. `POST` is committed so the undo's pre-image
@@ -45,8 +52,7 @@ beforeAll(async () => {
 async function plantPinnedUndo(
   abs: string,
   snapshotHash: string,
-  transactionId: string | null = null,
-  before = PRE,
+  { transactionId = null, before = PRE, rawPre = null }: PlantPinnedUndoOptions = {},
 ): Promise<void> {
   const store = await loadHashStore();
   const hashes = await fileHashesFor(abs, before);
@@ -82,6 +88,7 @@ async function plantPinnedUndo(
       anchorGeneration: ANCHOR_GENERATION,
       snapshotHash,
       transactionId,
+      rawPre,
     },
     TEST_SESSION_ID,
   );
@@ -105,12 +112,42 @@ function counterOf(abs: string, store: Store): number | undefined {
   return row?.next_id;
 }
 
+function priorEpochPin(content: string): string {
+  return `${CANON_VERSION - 1}:${ANCHOR_GENERATION}:${contentChecksum(content)}`;
+}
+
+/** One file's slice of undo's anchored diff (correlated undo prefixes each member with `--- path ---`). */
+function diffSection(diff: string | undefined, file: string): string {
+  const lines = diff?.split("\n") ?? [];
+  const isBanner = (line: string): boolean => line.startsWith("--- ") && line.endsWith(" ---");
+  const start = lines.findIndex((line) => {
+    if (!isBanner(line)) return false;
+    const banner = line.slice(4, -4);
+    return banner === file || banner.endsWith(`${sep}${file}`);
+  });
+  expect(start, `anchored diff section for ${file}`).toBeGreaterThanOrEqual(0);
+  const end = lines.findIndex((line, index) => index > start && isBanner(line));
+  return lines.slice(start + 1, end === -1 ? undefined : end).join("\n");
+}
+
+/** The restored-side anchor rendered by undo's diff for `line` (`<prefix><anchor>│<content>`). */
+function diffAnchorFor(diff: string | undefined, line: string): string {
+  const rows = (diff?.split("\n") ?? []).filter(
+    (candidate) =>
+      (candidate.startsWith(" ") || candidate.startsWith("+")) &&
+      candidate.slice(1).split("│").slice(1).join("│") === line,
+  );
+  expect(rows, `anchored diff rows for ${JSON.stringify(line)}`).toHaveLength(1);
+  const anchor = rows[0]!.slice(1).split("│")[0]!;
+  expect(anchor).toMatch(/^[A-Za-z0-9]{4}$/);
+  return anchor;
+}
+
 describe("issue #339 — the undo producer re-derives a foreign-epoch pin", () => {
   it("undo of a prior-canon pin serves anchors the next edit accepts without an intermediate read", async () => {
     await withTempFile("u.txt", POST, async ({ cwd }) => {
       const abs = join(cwd, "u.txt");
-      const priorEpochPin = `${CANON_VERSION - 1}:${ANCHOR_GENERATION}:${contentChecksum(PRE)}`;
-      await plantPinnedUndo(abs, priorEpochPin);
+      await plantPinnedUndo(abs, priorEpochPin(PRE));
 
       const { getTool, ctx } = setupIntegrationTest(cwd);
       const undoResult = await getTool("undo_last_edit").execute(
@@ -120,6 +157,8 @@ describe("issue #339 — the undo producer re-derives a foreign-epoch pin", () =
         undefined,
         ctx,
       );
+      expect(undoResult.isError).toBeFalsy();
+      expect(undoResult.details?.warnings).toBeUndefined();
       expect(await readFile(abs, "utf-8")).toBe(PRE);
 
       expect(await activeLeaseHashes(abs)).toEqual([
@@ -132,10 +171,10 @@ describe("issue #339 — the undo producer re-derives a foreign-epoch pin", () =
       expect(undoResult.details?.servedRows).toBeUndefined();
       const served = getServed(await loadHashStore(), TEST_SESSION_ID, abs);
       expect(served).toHaveLength(3);
-      const anchor = served[1]!;
-      expect(anchor).toMatch(/^[A-Za-z0-9]{4}$/);
+      const anchor = diffAnchorFor(undoResult.details?.diff, "bbb");
+      expect(served[1]).toBe(anchor);
 
-      await getTool("edit").execute(
+      const editResult = await getTool("edit").execute(
         "e1",
         {
           file: "u.txt",
@@ -145,6 +184,8 @@ describe("issue #339 — the undo producer re-derives a foreign-epoch pin", () =
         undefined,
         ctx,
       );
+      expect(editResult.isError).toBeFalsy();
+      expect(getText(editResult)).toContain("Successfully edited");
       expect(await readFile(abs, "utf-8")).toBe("aaa\nbbbX\nccc\n");
     });
   });
@@ -152,27 +193,33 @@ describe("issue #339 — the undo producer re-derives a foreign-epoch pin", () =
   it("a correlated undo re-derives each prior-canon pin and serves both files for editing", async () => {
     await withTempDir("undo-epoch-", async (cwd) => {
       const members = [
-        { file: "left.txt", before: PRE },
-        { file: "right.txt", before: "aaa\nother\nccc\n" },
+        { file: "left.txt", before: PRE, restoredLine: "bbb" },
+        { file: "right.txt", before: "aaa\nother\nccc\n", restoredLine: "other" },
       ];
       for (const { file, before } of members) {
         const abs = join(cwd, file);
         await writeFile(abs, POST);
-        const pin = `${CANON_VERSION - 1}:${ANCHOR_GENERATION}:${contentChecksum(before)}`;
-        await plantPinnedUndo(abs, pin, "prior-canon-cut", before);
+        await plantPinnedUndo(abs, priorEpochPin(before), {
+          transactionId: "prior-canon-cut",
+          before,
+          rawPre: before,
+        });
       }
 
       const { undoTool, editTool, ctx } = setupIntegrationTest(cwd);
       const undo = await undoTool.execute("u1", { path: "left.txt" }, undefined, undefined, ctx);
+      expect(undo.isError).toBeFalsy();
       expect(undo.details?.warnings).toBeUndefined();
 
-      for (const { file, before } of members) {
+      for (const { file, before, restoredLine } of members) {
         const abs = join(cwd, file);
         expect(await readFile(abs, "utf-8")).toBe(before);
         expect(await activeLeaseHashes(abs)).toEqual(Array(3).fill(snapshotHashFor(before)));
-        const anchor = getServed(await loadHashStore(), TEST_SESSION_ID, abs)[1]!;
-        expect(anchor).toMatch(/^[A-Za-z0-9]{4}$/);
-        await editTool.execute(
+        const served = getServed(await loadHashStore(), TEST_SESSION_ID, abs);
+        expect(served).toHaveLength(3);
+        const anchor = diffAnchorFor(diffSection(undo.details?.diff, file), restoredLine);
+        expect(served[1]).toBe(anchor);
+        const editResult = await editTool.execute(
           `edit-${file}`,
           {
             file,
@@ -182,6 +229,8 @@ describe("issue #339 — the undo producer re-derives a foreign-epoch pin", () =
           undefined,
           ctx,
         );
+        expect(editResult.isError).toBeFalsy();
+        expect(getText(editResult)).toContain("Successfully edited");
         expect(await readFile(abs, "utf-8")).toBe("aaa\nedited\nccc\n");
       }
     });
