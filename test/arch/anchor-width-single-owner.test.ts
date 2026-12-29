@@ -16,12 +16,11 @@ import { parse } from "@babel/parser";
 import { describe, expect, it } from "vitest";
 import { ALPHA, HASH_CLASS, HASH_LEN, HASH_RE } from "../../src/hashline/alphabet.js";
 import {
-  ANCHOR_LEN,
   HASH_SPACE,
   MAX_HASH_LINES,
   USABLE_HASH_SPACE,
-} from "../../src/hashline/hash-identity.js";
-import { HASH_PROBE_STRIDE } from "../../src/hashline/hash-identity.js";
+} from "../../src/hashline/anchor-allocator.js";
+import { HASH_PROBE_STRIDE } from "../../src/hashline/anchor-allocator.js";
 
 function tsFiles(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -223,7 +222,6 @@ describe("anchor width single owner", () => {
     expect(HASH_SPACE).toBe(ALPHA.length ** HASH_LEN);
     expect(USABLE_HASH_SPACE).toBe(HASH_SPACE - 10 ** HASH_LEN);
     expect(MAX_HASH_LINES).toBe(USABLE_HASH_SPACE);
-    expect(ANCHOR_LEN).toBe(HASH_LEN);
     expect(HASH_CLASS).toBe(`[${ALPHA.replace(/-/g, "\\-")}]{${HASH_LEN}}`);
     const sample = [...ALPHA.replace(/-/g, "")].slice(0, HASH_LEN).join("");
     expect(sample).toHaveLength(HASH_LEN);

@@ -15,7 +15,7 @@ import { mkdir, writeFile } from "fs/promises";
 import { join } from "path";
 import { describe, expect, it } from "vitest";
 import register from "../../index";
-import { lineHashes } from "../../src/hashline/hash-identity.js";
+import { lineHashes } from "../../src/hashline/anchor-allocator.js";
 import { CONFIG_REL } from "../../src/json-config.js";
 import { useTestHome, withTempDir } from "../support/fixtures";
 

@@ -10,7 +10,8 @@ import {
 } from "../../src/payload-contract.js";
 import { DomainError } from "../../src/domain-errors.js";
 import { toLF } from "../../src/edit-diff.js";
-import { lineHashes, contentOnlyHashes, initHasher } from "../../src/hashline/hash-identity.js";
+import { lineHashes, contentOnlyHashes } from "../../src/hashline/anchor-allocator.js";
+import { initHasher } from "../../src/hashline/hasher.js";
 import { resEdit, type HTEdit } from "../../src/hashline/resolve.js";
 import { loadHashStore } from "../../src/hash-store.js";
 import { getServed, loadLeases } from "../../src/served-session/session.js";

@@ -24,7 +24,7 @@ import {
   renameGenerationColumn,
   type DdlTable,
 } from "./store-kernel/schema.js";
-import { ANCHOR_GENERATION, CANON_VERSION } from "./hashline/hash-identity.js";
+import { ANCHOR_GENERATION, CANON_VERSION } from "./hashline/canon-epoch.js";
 import { DomainError } from "./domain-errors.js";
 import { reportDiagnostic } from "./diagnostics.js";
 

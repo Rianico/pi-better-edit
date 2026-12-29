@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { lineHashes } from "../../src/hashline/hash-identity.js";
+import { lineHashes } from "../../src/hashline/anchor-allocator.js";
 import { resEdit } from "../../src/hashline/resolve.js";
 import { applyEdit } from "../../src/hashline/apply.js";
 import { useTestHome } from "../support/fixtures";

@@ -4,7 +4,8 @@ import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { execute, isMutationSuccess, isMutationFailure } from "../../src/mutation-engine/index.js";
 import { normReq, assertReq, type NormalizedEditRequest } from "../../src/payload-contract.js";
-import { lineHashes, initHasher } from "../../src/hashline/hash-identity.js";
+import { lineHashes } from "../../src/hashline/anchor-allocator.js";
+import { initHasher } from "../../src/hashline/hasher.js";
 import { loadHashStore } from "../../src/hash-store.js";
 import {
   withTempDir,

@@ -15,7 +15,7 @@ import {
   fillLineDigests,
   lineDigestsU32,
   rawDigestU32,
-} from "../../src/hashline/hash-identity.js";
+} from "../../src/hashline/canon-epoch.js";
 import { LineTable } from "../../src/hashline/line-table.js";
 
 beforeAll(async () => {

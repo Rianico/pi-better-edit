@@ -11,7 +11,7 @@ import {
   VACUUM_LINEAGE_BYTES_PER_LINE,
   type VacuumResult,
 } from "../../src/snapshot-store";
-import { initHasher } from "../../src/hashline/hasher";
+import { initHasher } from "../../src/hashline/hasher.js";
 import { diagnosticsLogPath } from "../../src/diagnostics";
 import { getWritableTempRoot, readDiagnostics } from "../support/fixtures";
 

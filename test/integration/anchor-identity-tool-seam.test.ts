@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { writeFile, readFile } from "fs/promises";
 import { join } from "path";
 import register from "../../index";
-import { fileHashesFor } from "../../src/hashline/hash-identity.js";
+import { fileHashesFor } from "../../src/hashline/anchor-allocator.js";
 import { withTempFile, getText, extractHash, testSessionManager } from "../support/fixtures";
 
 type ToolResultEvent = {

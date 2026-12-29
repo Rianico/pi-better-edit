@@ -1,10 +1,7 @@
 import { stat } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
-import {
-  contentChecksum,
-  verifiedSnapshotChecksum,
-  type SnapshotChecksumHolder,
-} from "../hashline/hasher.js";
+import { contentChecksum } from "../hashline/hasher.js";
+import { verifiedSnapshotChecksum, type SnapshotChecksumHolder } from "../hashline/canon-epoch.js";
 import { isValidHashList } from "../hashline/alphabet.js";
 import {
   CANON_VERSION,
@@ -12,7 +9,7 @@ import {
   fillLineDigests,
   brandedLineDigestsOf,
   lineDigestsU32,
-} from "../hashline/hash-identity.js";
+} from "../hashline/canon-epoch.js";
 import {
   decodeSnapshotLineage,
   decodeSnapshotLineageAnchors,

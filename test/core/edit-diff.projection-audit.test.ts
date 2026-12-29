@@ -1,8 +1,9 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { genDiff } from "../../src/edit-diff";
-import { ANCHOR_LEN, HASH_SEP } from "../../src/hashline/hash-identity";
+import { HASH_LEN, HASH_SEP } from "../../src/hashline/alphabet.js";
 import type { ServedRow } from "../../src/serve-render";
-import { contentOnlyHashes, initHasher } from "../../src/hashline/hash-identity.js";
+import { contentOnlyHashes } from "../../src/hashline/anchor-allocator.js";
+import { initHasher } from "../../src/hashline/hasher.js";
 
 beforeAll(async () => {
   await initHasher();
@@ -50,8 +51,8 @@ function auditProjection(oldContent: string, newContent: string, contextLines: n
       const next = rows[idx + 1];
       if (next === undefined) expect.fail(`${at}: ellipsis without a following row`);
       const nextPrefix = next[0];
-      const nextHash = next.slice(1, 1 + ANCHOR_LEN);
-      const nextText = next.slice(1 + ANCHOR_LEN + HASH_SEP.length);
+      const nextHash = next.slice(1, 1 + HASH_LEN);
+      const nextText = next.slice(1 + HASH_LEN + HASH_SEP.length);
       const onNewSide = nextPrefix === " " || nextPrefix === "+";
       const hashes = onNewSide ? newHashes : oldHashes;
       const lines = onNewSide ? newLines : oldLines;
@@ -85,8 +86,8 @@ function auditProjection(oldContent: string, newContent: string, contextLines: n
       return;
     }
     const prefix = line[0];
-    const hash = line.slice(1, 1 + ANCHOR_LEN);
-    const text = line.slice(1 + ANCHOR_LEN + HASH_SEP.length);
+    const hash = line.slice(1, 1 + HASH_LEN);
+    const text = line.slice(1 + HASH_LEN + HASH_SEP.length);
     if (prefix === " ") {
       expect(hash, at).toBe(newHashes[newPos]);
       expect(text, at).toBe(newLines[newPos]);

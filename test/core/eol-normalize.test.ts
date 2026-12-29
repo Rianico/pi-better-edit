@@ -20,7 +20,8 @@ import { toLF } from "../../src/edit-diff.js";
 import { EOL_ENV_VAR } from "../../src/eol-config.js";
 import { CONFIG_SCHEMA_ID, configFilePath } from "../../src/json-config.js";
 import { readBytes } from "../../src/fs-write.js";
-import { initHasher, lineHashes } from "../../src/hashline/hash-identity.js";
+import { initHasher } from "../../src/hashline/hasher.js";
+import { lineHashes } from "../../src/hashline/anchor-allocator.js";
 import {
   setupIntegrationTest,
   TEST_SESSION_ID,

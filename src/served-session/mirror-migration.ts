@@ -4,7 +4,7 @@
  * (mirror-codec payloads bound to snapshot lineage), not in hash-store's schema build.
  */
 import type { DatabaseSync } from "node:sqlite";
-import { ANCHOR_GENERATION } from "../hashline/hash-identity.js";
+import { ANCHOR_GENERATION } from "../hashline/canon-epoch.js";
 import {
   resolveSnapshotLineageBytes,
   snapshotLineageDedupedMirrorEquals,

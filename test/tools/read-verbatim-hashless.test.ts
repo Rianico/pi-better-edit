@@ -1,22 +1,29 @@
 import { existsSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { defaultHashIdentity } from "../../src/hashline/hash-identity.js";
 import { fmtReadPreview } from "../../src/read";
 import { hashStorePath } from "../../src/hash-store.js";
 import { setupReadTest, useTestHome, withTempFile } from "../support/fixtures";
 
 /**
- * The structural proof that verbatim allocates no anchors: the preview's lazy hash entry point is
- * replaced with a thrower, so a verbatim read that completes could not have hashed a row.
- * `hashesFor` is a prototype method reached directly on the singleton below, so a spy on the instance
- * covers the loader half while this mock covers the preview half.
+ * The structural proof that verbatim allocates no anchors: the allocator module is mocked so
+ * `lineHashes` throws (a verbatim read that completes could not have hashed a row through the
+ * preview) and the `hashesFor`/`anchorsForWalk` seams count their calls (the loader half).
  */
-vi.mock("../../src/hashline/hash-identity.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../src/hashline/hash-identity.js")>();
+const seamCalls = vi.hoisted(() => ({ hashesFor: 0, anchorsForWalk: 0 }));
+vi.mock("../../src/hashline/anchor-allocator.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/hashline/anchor-allocator.js")>();
   return {
     ...actual,
     lineHashes: () => {
       throw new Error("lineHashes sentinel: verbatim must not hash");
+    },
+    hashesFor: (...args: Parameters<typeof actual.hashesFor>) => {
+      seamCalls.hashesFor++;
+      return actual.hashesFor(...args);
+    },
+    anchorsForWalk: (...args: Parameters<typeof actual.anchorsForWalk>) => {
+      seamCalls.anchorsForWalk++;
+      return actual.anchorsForWalk(...args);
     },
   };
 });
@@ -54,7 +61,7 @@ describe("verbatim hashless seam", () => {
   it("reads a file in verbatim without hashing a single line", async () => {
     await withTempFile("plain.txt", "alpha\nbeta\n", async ({ cwd }) => {
       const { readTool, ctx } = setupReadTest(cwd);
-      const spy = vi.spyOn(defaultHashIdentity, "hashesFor");
+      seamCalls.hashesFor = 0;
       const result = await readTool.execute(
         "v1",
         { file: "plain.txt", mode: "verbatim" },
@@ -63,17 +70,17 @@ describe("verbatim hashless seam", () => {
         ctx,
       );
       expect(result.content[0]!.text).toBe("[plain.txt (verbatim, 2 lines)]\nalpha\nbeta");
-      expect(spy).not.toHaveBeenCalled();
+      expect(seamCalls.hashesFor).toBe(0);
     });
   });
 
   it("still assigns anchors through the walk seam on the served path", async () => {
     await withTempFile("plain.txt", "alpha\nbeta\n", async ({ cwd }) => {
       const { readTool, ctx } = setupReadTest(cwd);
-      const spy = vi.spyOn(defaultHashIdentity, "anchorsForWalk");
+      seamCalls.anchorsForWalk = 0;
       const result = await readTool.execute("s1", { file: "plain.txt" }, undefined, undefined, ctx);
       expect(result.content[0]!.text).toContain("│alpha");
-      expect(spy).toHaveBeenCalled();
+      expect(seamCalls.anchorsForWalk).toBeGreaterThan(0);
     });
   });
   it("keeps verbatim hashless with no precomputed hashes (render is the authority)", async () => {

@@ -15,7 +15,7 @@ import { execFileSync } from "child_process";
 import { mkdir, readFile, writeFile } from "fs/promises";
 import { dirname, join } from "path";
 import register from "../../index";
-import { lineHashes } from "../../src/hashline/hash-identity.js";
+import { lineHashes } from "../../src/hashline/anchor-allocator.js";
 import type { ViewOp } from "../../src/bash-classifier.js";
 import { assertNever } from "../../src/utils.js";
 import { useTestHome, withTempDir } from "../support/fixtures";

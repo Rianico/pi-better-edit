@@ -3,10 +3,10 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   contentOnlyHashes,
-  initHasher,
   fileHashesFor,
   lineHashes,
-} from "../../src/hashline/hash-identity.js";
+} from "../../src/hashline/anchor-allocator.js";
+import { initHasher } from "../../src/hashline/hasher.js";
 import { SPAN_MODE_ENV_VAR } from "../../src/span-mode-config.js";
 import {
   anchorRows,

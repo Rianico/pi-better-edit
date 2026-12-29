@@ -21,13 +21,9 @@ import {
   snapshotIOFor,
   upsertSnapshot,
 } from "../../src/snapshot-store";
-import {
-  ANCHOR_GENERATION,
-  canonDigest,
-  defaultHashIdentity,
-  rawDigest,
-} from "../../src/hashline/hash-identity.js";
-import { initHasher } from "../../src/hashline/hasher";
+import { ANCHOR_GENERATION, canonDigest, rawDigest } from "../../src/hashline/canon-epoch.js";
+import { hashesFor } from "../../src/hashline/anchor-allocator.js";
+import { initHasher } from "../../src/hashline/hasher.js";
 import { splitLines } from "../../src/utils";
 import { getWritableTempRoot, readDiagnostics } from "../support/fixtures";
 import { snapshotLineageBlob, snapshotLineageRows } from "../support/lineage-fixture";
@@ -450,7 +446,7 @@ describe("packed snapshot lineage migration (#420)", () => {
       expect(missed.n).toBe(0);
       expect(latestLineageFor(store, ids.emptyPath!)).toBeUndefined();
       // Ref: docs/spec/content-addressed-line-identity-mvcc.md — the production rebuild path (hashesFor miss -> fresh 1-line allocation -> materialize) replaces the 0-line row with a valid 1-line row the lookup now hits.
-      const rebuilt = await defaultHashIdentity.hashesFor("", {
+      const rebuilt = await hashesFor("", {
         path: ids.emptyPath!,
         snapshotIO: snapshotIOFor(store),
       });

@@ -32,7 +32,8 @@ import { visLines, splitLines, errCode } from "./utils.js";
 import { loadP, loadGuide } from "./prompts.js";
 import { buildMetrics, type EditDetails } from "./edit-response.js";
 import { DomainError, withPayloadSubject } from "./domain-errors.js";
-import { ANCHOR_GENERATION, lineHashes } from "./hashline/hash-identity.js";
+import { ANCHOR_GENERATION } from "./hashline/canon-epoch.js";
+import { lineHashes } from "./hashline/anchor-allocator.js";
 import { endingName } from "./eol-config.js";
 
 /**

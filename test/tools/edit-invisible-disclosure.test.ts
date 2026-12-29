@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFile } from "fs/promises";
 import { genDiff } from "../../src/edit-diff.js";
-import { lineHashes } from "../../src/hashline/hash-identity.js";
+import { lineHashes } from "../../src/hashline/anchor-allocator.js";
 import { withTempFile, setupIntegrationTest, useTestHome, getText } from "../support/fixtures";
 
 useTestHome();

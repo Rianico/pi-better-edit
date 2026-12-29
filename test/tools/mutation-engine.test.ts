@@ -11,7 +11,8 @@ import { withTempFile, setupIntegrationTest, TEST_SESSION_ID } from "../support/
 import { normReq, assertReq, type NormalizedEditRequest } from "../../src/payload-contract.js";
 import { genDiff } from "../../src/edit-diff.js";
 import { DIFF_PREVIEW_CONTEXT } from "../../src/constants.js";
-import { lineHashes, initHasher } from "../../src/hashline/hash-identity.js";
+import { lineHashes } from "../../src/hashline/anchor-allocator.js";
+import { initHasher } from "../../src/hashline/hasher.js";
 import { useTestHome } from "../support/fixtures.js";
 
 function req(input: unknown): NormalizedEditRequest {

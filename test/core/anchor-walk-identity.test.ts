@@ -9,12 +9,12 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import { walkLines } from "../../src/file-content/line-walker.js";
 import { loadHashStore } from "../../src/hash-store.js";
 import {
-  _lineHashesPure,
-  canonDigestU32,
-  defaultHashIdentity,
-  fileHashesFor,
-  rawDigestU32,
-} from "../../src/hashline/hash-identity.js";
+  contentOnlyHashes,
+  hashesFor,
+  anchorsForWalk,
+} from "../../src/hashline/anchor-allocator.js";
+import { canonDigestU32, rawDigestU32 } from "../../src/hashline/canon-epoch.js";
+import { fileHashesFor } from "../../src/hashline/anchor-allocator.js";
 import { snapshotIOFor } from "../../src/snapshot-store";
 import { splitLines } from "../../src/utils.js";
 import {
@@ -48,7 +48,7 @@ function walkAssigned(content: string, assign: (line: string) => string): string
 describe("the anchors a served read hands out", () => {
   it("are the ones recorded before this walk existed", async () => {
     const source = "a\nb\nc\nd\ne\n";
-    const plan = await defaultHashIdentity.anchorsForWalk(source, { path: PATH, persist: false });
+    const plan = await anchorsForWalk(source, { path: PATH, persist: false });
     expect(plan.cached).toBeUndefined();
     expect(plan.cached ?? walkAssigned(source, plan.assign!)).toEqual([...RECORDED]);
     expect(fileHashesFor(PATH, source)).toEqual([...RECORDED]);
@@ -60,7 +60,7 @@ describe("the walk assigns the anchors the whole-content assignment produces", (
     const oracle = fileHashesFor(PATH, COLLIDING);
     expect(new Set(splitLines(COLLIDING)).size).toBe(9);
     expect(new Set(oracle).size).toBe(oracle.length);
-    const plan = await defaultHashIdentity.anchorsForWalk(COLLIDING, {
+    const plan = await anchorsForWalk(COLLIDING, {
       path: PATH,
       persist: false,
     });
@@ -71,8 +71,8 @@ describe("the walk assigns the anchors the whole-content assignment produces", (
   });
 
   it("agrees when the caller blocks hashes as already used", async () => {
-    const blocked = new Set(_lineHashesPure("line 3\nline 4\n"));
-    const plan = await defaultHashIdentity.anchorsForWalk(COLLIDING, {
+    const blocked = new Set(contentOnlyHashes("line 3\nline 4\n"));
+    const plan = await anchorsForWalk(COLLIDING, {
       path: PATH,
       persist: false,
       blockedHashes: blocked,
@@ -84,8 +84,8 @@ describe("the walk assigns the anchors the whole-content assignment produces", (
     await withTempDir("anchor-identity-", async () => {
       const store = await loadHashStore();
       const snapshotIO = snapshotIOFor(store);
-      const eager = await defaultHashIdentity.hashesFor(COLLIDING, { path: PATH, snapshotIO });
-      const plan = await defaultHashIdentity.anchorsForWalk(COLLIDING, {
+      const eager = await hashesFor(COLLIDING, { path: PATH, snapshotIO });
+      const plan = await anchorsForWalk(COLLIDING, {
         path: PATH,
         persist: false,
         snapshotIO,
@@ -136,7 +136,7 @@ describe("the walk carries aligned line identities for snapshot materialization 
   }
 
   it("exposes the inherited ids the alignment paired, null for unpaired fresh lines", async () => {
-    const plan = await defaultHashIdentity.anchorsForWalk("head\nalpha\n", {
+    const plan = await anchorsForWalk("head\nalpha\n", {
       path: "/lane-i408/walk-lineids.ts",
       persist: false,
       snapshotIO: lineageIO(),
@@ -150,7 +150,7 @@ describe("the walk carries aligned line identities for snapshot materialization 
     const io = lineageIO(async (...args: unknown[]) => {
       captured.push(args[6]);
     });
-    await defaultHashIdentity.hashesFor("head\nalpha\n", {
+    await hashesFor("head\nalpha\n", {
       path: "/lane-i408/upsert-lineids.ts",
       snapshotIO: io,
     });

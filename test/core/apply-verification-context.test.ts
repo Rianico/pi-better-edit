@@ -1,8 +1,9 @@
 import { describe, expect, it, beforeAll } from "vitest";
-import { contentOnlyHashes } from "../../src/hashline/hash-identity.js";
+import { contentOnlyHashes } from "../../src/hashline/anchor-allocator.js";
 import { applyEdit, ServedHashEchoError } from "../../src/hashline/apply";
-import { initHasher } from "../../src/hashline/hasher";
-import { HASH_SEP, canonDigest } from "../../src/hashline/hash-identity";
+import { initHasher } from "../../src/hashline/hasher.js";
+import { HASH_SEP } from "../../src/hashline/alphabet.js";
+import { canonDigest } from "../../src/hashline/canon-epoch.js";
 import type { LeaseIdentityView, LeaseSpanSource, HEdit } from "../../src/hashline/resolve";
 
 beforeAll(async () => {

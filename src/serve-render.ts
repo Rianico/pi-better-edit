@@ -12,8 +12,8 @@
  */
 import { HASH_LEN, HASH_RE } from "./hashline/alphabet.js";
 import { formatUnservedSpanMessage } from "./unserved-span-message.js";
-import { HASH_SEP } from "./hashline/hash-identity.js";
-import { canonDigest } from "./hashline/hash-identity.js";
+import { HASH_SEP } from "./hashline/alphabet.js";
+import { canonDigest } from "./hashline/canon-epoch.js";
 import { SERVED_ROWS_CAP } from "./constants.js";
 import {
   DomainError,

@@ -12,13 +12,8 @@ import {
 import { getUndoEntry, readUndo, upsertUndo } from "../../src/undo-store.js";
 import { SERVED_TTL_MS } from "../../src/constants.js";
 import { saveUndo } from "../../src/edit-undo.js";
-import {
-  ANCHOR_GENERATION,
-  CANON_VERSION,
-  canonDigest,
-  contentOnlyHashes,
-  fileHashesFor,
-} from "../../src/hashline/hash-identity.js";
+import { ANCHOR_GENERATION, CANON_VERSION, canonDigest } from "../../src/hashline/canon-epoch.js";
+import { contentOnlyHashes, fileHashesFor } from "../../src/hashline/anchor-allocator.js";
 import { contentChecksum } from "../../src/hashline/hasher.js";
 import { servedHashEchoDenial } from "../../src/write-hook.js";
 import { resolveTarget } from "../../src/fs-write.js";

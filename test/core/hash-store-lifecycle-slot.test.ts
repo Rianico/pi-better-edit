@@ -19,7 +19,7 @@ import {
 } from "../../src/hash-store";
 import { getSnapshot, snapshotHashFor, upsertSnapshot } from "../../src/snapshot-store";
 import { getUndoEntry, upsertUndo } from "../../src/undo-store";
-import { initHasher } from "../../src/hashline/hasher";
+import { initHasher } from "../../src/hashline/hasher.js";
 import { splitLines } from "../../src/utils";
 import { getWritableTempRoot } from "../support/fixtures";
 

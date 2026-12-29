@@ -2,7 +2,7 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { loadHashStore } from "../../src/hash-store.js";
-import { initHasher } from "../../src/hashline/hash-identity.js";
+import { initHasher } from "../../src/hashline/hasher.js";
 import { resEdit } from "../../src/hashline/resolve.js";
 import type { MutateLoopInput } from "../../src/mutation-engine/mutate-loop.js";
 import type { NormalizedEditItem } from "../../src/payload-contract.js";

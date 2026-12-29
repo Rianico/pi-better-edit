@@ -7,9 +7,9 @@ import { LineTable } from "../../src/hashline/line-table.js";
 import {
   canonicalAnchorPath,
   fileBaseIndex,
-  initHasher,
   lineHashes,
-} from "../../src/hashline/hash-identity.js";
+} from "../../src/hashline/anchor-allocator.js";
+import { initHasher } from "../../src/hashline/hasher.js";
 import { xxh32 } from "../../src/hashline/hasher.js";
 import type { MutateLoopState } from "../../src/mutation-engine/mutate-loop.js";
 import type { FinalizeInput } from "../../src/mutation-engine/finalize.js";

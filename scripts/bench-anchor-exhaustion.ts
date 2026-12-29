@@ -11,15 +11,15 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sandboxEnv } from "./lib/sandbox-env.mjs";
-import { initHasher } from "../src/hashline/hasher";
-import { contentOnlyHashes, HashIdentity, USABLE_HASH_SPACE } from "../src/hashline/hash-identity";
+import { initHasher } from "../src/hashline/hasher.js";
+import {
+  contentOnlyHashes,
+  newLineAssigner,
+  USABLE_HASH_SPACE,
+} from "../src/hashline/anchor-allocator.js";
 
 const CONTROL_LINES = 200_000;
 const REFUSAL_SAMPLES = 3;
-
-interface Assigner {
-  newLineAssigner(): (line: string) => string;
-}
 
 const time = (run: () => void): number => {
   const start = process.hrtime.bigint();
@@ -46,9 +46,7 @@ const run = async (): Promise<void> => {
     controlAnchors = contentOnlyHashes(controlContent);
   });
 
-  // SAFETY: `newLineAssigner` is private; the cast exposes the closure `lineHashesPure` itself calls.
-  const identity = new HashIdentity() as unknown as Assigner;
-  const assign = identity.newLineAssigner();
+  const assign = newLineAssigner();
   const fillMs = time(() => {
     for (let i = 0; i < USABLE_HASH_SPACE; i++) assign("x");
   });

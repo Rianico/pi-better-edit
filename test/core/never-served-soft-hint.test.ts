@@ -1,15 +1,17 @@
 import { describe, expect, it, beforeAll } from "vitest";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { contentOnlyHashes } from "../../src/hashline/hash-identity.js";
+import { contentOnlyHashes } from "../../src/hashline/anchor-allocator.js";
 import { applyEdit } from "../../src/hashline/apply";
 import {
   findNeverServedAnchorShapes,
   buildNeverServedEditHint,
   ANCHOR_PREFIX_REMEDY,
 } from "../../src/serve-render";
-import { initHasher, lineHashes } from "../../src/hashline/hash-identity.js";
-import { HASH_SEP, canonDigest } from "../../src/hashline/hash-identity";
+import { initHasher } from "../../src/hashline/hasher.js";
+import { lineHashes } from "../../src/hashline/anchor-allocator.js";
+import { HASH_SEP } from "../../src/hashline/alphabet.js";
+import { canonDigest } from "../../src/hashline/canon-epoch.js";
 import { EDIT_GUIDELINES } from "../../src/payload-contract.js";
 import { withTempFile, withTempDir, setupIntegrationTest, useTestHome } from "../support/fixtures";
 import { createLifecycleHooks } from "../../src/lifecycle-hooks/index.js";

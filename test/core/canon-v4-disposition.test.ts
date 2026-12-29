@@ -1,7 +1,8 @@
 import { describe, expect, it, beforeAll } from "vitest";
 
-import { canon, canonDigest, _lineHashesPure } from "../../src/hashline/hash-identity.js";
-import { initHasher } from "../../src/hashline/hasher";
+import { canon, canonDigest } from "../../src/hashline/canon-epoch.js";
+import { contentOnlyHashes } from "../../src/hashline/anchor-allocator.js";
+import { initHasher } from "../../src/hashline/hasher.js";
 import { classifyCodepoint } from "../../src/file-content/invisible.js";
 
 beforeAll(async () => {
@@ -25,7 +26,7 @@ interface CpRow {
  * trim-only, it strips one leading and one trailing run and never an interior one, so
  * `a<cp>b` keeps `<cp>` in every row and only the edges of a `normalize` row collapse. A future
  * class change must consciously edit a row here. Hash identity is asserted uniformly through
- * `canonDigest`; `_lineHashesPure` backs the raw-byte anchor surface (ADR-0013) for representative
+ * `canonDigest`; `contentOnlyHashes` backs the raw-byte anchor surface (ADR-0013) for representative
  * rows at the bottom.
  */
 const DISPOSITIONS: CpRow[] = [
@@ -113,21 +114,21 @@ describe("canon v4 disposition table — executable record (issues #22, #292)", 
   });
 
   it("carries the edge disposition through the canon, not through the anchor (ADR-0013)", () => {
-    const base = _lineHashesPure("ab\n");
+    const base = contentOnlyHashes("ab\n");
     for (const cp of ["\u00A0", "\u2003", "\u3000", "\uFEFF"]) {
       const label = `normalize ${cp.codePointAt(0)}`;
       expect(canon(`a${cp}b`), `${label} middle`).not.toBe(canon("ab"));
       expect(canonDigest(`a${cp}b`), `${label} middle`).not.toBe(canonDigest("ab"));
-      expect(_lineHashesPure(`a${cp}b\n`)[0], `raw ${cp.codePointAt(0)}`).not.toBe(base[0]);
+      expect(contentOnlyHashes(`a${cp}b\n`)[0], `raw ${cp.codePointAt(0)}`).not.toBe(base[0]);
       for (const probe of [`${cp}ab`, `ab${cp}`]) {
         expect(canon(probe), `${label} edge ${cp.codePointAt(0)}`).toBe(canon("ab"));
-        expect(_lineHashesPure(`${probe}\n`)[0], `raw ${cp.codePointAt(0)}`).not.toBe(base[0]);
+        expect(contentOnlyHashes(`${probe}\n`)[0], `raw ${cp.codePointAt(0)}`).not.toBe(base[0]);
       }
     }
     for (const cp of ["\u200B", "\u00AD", "\u2060"]) {
       for (const probe of [`a${cp}b`, `${cp}ab`, `ab${cp}`]) {
         expect(canon(probe), `significant ${cp.codePointAt(0)}`).not.toBe(canon("ab"));
-        expect(_lineHashesPure(`${probe}\n`)[0], `raw ${cp.codePointAt(0)}`).not.toBe(base[0]);
+        expect(contentOnlyHashes(`${probe}\n`)[0], `raw ${cp.codePointAt(0)}`).not.toBe(base[0]);
       }
     }
   });

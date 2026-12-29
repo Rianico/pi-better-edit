@@ -5,7 +5,8 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import { loadHashStore, shutdownHashStore } from "../../src/hash-store";
 import { createSessionHandle, recordServes } from "../../src/served-session";
-import { canonDigest, initHasher } from "../../src/hashline/hash-identity.js";
+import { canonDigest } from "../../src/hashline/canon-epoch.js";
+import { initHasher } from "../../src/hashline/hasher.js";
 import { snapshotHashFor } from "../../src/snapshot-store";
 import { getWritableTempRoot, materializedLineHashes } from "../support/fixtures";
 

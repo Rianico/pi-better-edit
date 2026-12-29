@@ -4,21 +4,18 @@
  */
 import { DomainError } from "../domain-errors.js";
 import { cacheKey } from "../snapshot-store";
-import { snapshotChecksumForHolder } from "./hasher.js";
+import { snapshotChecksumForHolder } from "./canon-epoch.js";
 import { splitLines } from "../utils.js";
 import {
   HASH_PROBE_STRIDE,
   type AnchorUsedBits,
   allocateAnchorBit,
-  canonDigestU32,
   cloneAnchorUsedBits,
   fileBaseIndex,
-  fillLineDigests,
   markAnchorUsedBit,
   newSparseAnchorUsedBits,
-  lineDigestsU32,
-  rawDigestU32,
-} from "./hash-identity.js";
+} from "./anchor-allocator.js";
+import { canonDigestU32, fillLineDigests, lineDigestsU32, rawDigestU32 } from "./canon-epoch.js";
 
 export interface LineSpliceSpan {
   /** 1-based first replaced line; `startLine > endLine` is a zero-width insertion at `startLine`. */

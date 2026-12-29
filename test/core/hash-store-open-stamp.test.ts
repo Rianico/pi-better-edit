@@ -25,13 +25,10 @@ import {
 } from "../../src/hash-store";
 import { SERVED_PRUNE_INTERVAL_MS, SERVED_TTL_MS } from "../../src/constants";
 import { HASH_STORE_VERSION } from "../../src/store-kernel/index.js";
-import {
-  ANCHOR_GENERATION,
-  CANON_VERSION,
-  contentOnlyHashes,
-} from "../../src/hashline/hash-identity.js";
+import { ANCHOR_GENERATION, CANON_VERSION } from "../../src/hashline/canon-epoch.js";
+import { contentOnlyHashes } from "../../src/hashline/anchor-allocator.js";
 import { splitLines } from "../../src/utils";
-import { initHasher } from "../../src/hashline/hasher";
+import { initHasher } from "../../src/hashline/hasher.js";
 import { snapshotHashFor, upsertSnapshot } from "../../src/snapshot-store";
 import { getWritableTempRoot } from "../support/fixtures";
 import { fixtureLineageFromAnchors } from "../support/lineage-fixture";

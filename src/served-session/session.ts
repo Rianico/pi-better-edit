@@ -10,7 +10,7 @@
 
 import { DatabaseSync } from "node:sqlite";
 import { HASH_RE, isAnchorSpelling } from "../hashline/alphabet.js";
-import { ANCHOR_GENERATION } from "../hashline/hash-identity.js";
+import { ANCHOR_GENERATION } from "../hashline/canon-epoch.js";
 import {
   SERVED_TTL_MS,
   SERVED_PRUNE_INTERVAL_MS,

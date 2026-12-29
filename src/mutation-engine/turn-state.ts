@@ -4,9 +4,11 @@
  * outlives the turn.
  */
 import type { HashStore } from "../hash-store.js";
-import { canonicalAnchorPath, fillLineDigests } from "../hashline/hash-identity.js";
+import { canonicalAnchorPath } from "../hashline/anchor-allocator.js";
+import { fillLineDigests } from "../hashline/canon-epoch.js";
 import type { LeaseSpanSource } from "../hashline/resolve.js";
-import { xxh32, type SnapshotChecksumHolder } from "../hashline/hasher.js";
+import { xxh32 } from "../hashline/hasher.js";
+import { type SnapshotChecksumHolder } from "../hashline/canon-epoch.js";
 import { LineTable, type LineSpliceSpan } from "../hashline/line-table.js";
 import { splitLines } from "../utils.js";
 import {

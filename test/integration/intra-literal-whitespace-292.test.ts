@@ -9,7 +9,7 @@ import { withTempFile, setupIntegrationTest, getText, extractHash } from "../sup
  * line and the lease survives, while a foreign writer that rewrites whitespace INSIDE a literal
  * changes the canon string, breaks pairing, retires the lease and the edit rejects fail-closed.
  *
- * `src/hashline/hash-identity.ts` owns the class and the trim; these tests own the contract.
+ * `src/hashline/canon-epoch.ts` owns the class and the trim; these tests own the contract.
  */
 describe("issue #292 — intra-line whitespace is significant; edges stay canon-equal", () => {
   it("external re-indent keeps the lease: the edit succeeds (formatter tolerance)", async () => {

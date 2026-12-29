@@ -14,14 +14,11 @@ import { readFileSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
 
 import { RESOLVABLE_LEASE_SQL, loadHashStore, type HashStore } from "../../src/hash-store";
-import { ALPHA } from "../../src/hashline/alphabet";
+import { ALPHA } from "../../src/hashline/alphabet.js";
 import { applyEdit } from "../../src/hashline/apply";
-import {
-  defaultHashIdentity,
-  contentOnlyHashes,
-  HASH_SPACE,
-} from "../../src/hashline/hash-identity.js";
-import { initHasher, xxh32 } from "../../src/hashline/hasher";
+import { hashesFor } from "../../src/hashline/anchor-allocator.js";
+import { contentOnlyHashes, HASH_SPACE } from "../../src/hashline/anchor-allocator.js";
+import { initHasher, xxh32 } from "../../src/hashline/hasher.js";
 import { findStablePinBackbone } from "../../src/hashline/patience-pairing";
 import { resEdit, type HEdit } from "../../src/hashline/resolve";
 import {
@@ -313,13 +310,13 @@ describe("M2 claim pins — served sessions", () => {
     const older = "alpha\nbeta\ngamma\n";
     const newer = "alpha\nBETA\ngamma\n";
 
-    const olderHashes = await defaultHashIdentity.hashesFor(older, {
+    const olderHashes = await hashesFor(older, {
       path,
       snapshotIO: io,
       retireLeases: true,
     });
     expect(olderHashes).toHaveLength(3);
-    const newerHashes = await defaultHashIdentity.hashesFor(newer, {
+    const newerHashes = await hashesFor(newer, {
       path,
       snapshotIO: io,
       retireLeases: true,
@@ -333,7 +330,7 @@ describe("M2 claim pins — served sessions", () => {
     );
     expect(leaseRowsOf(store, sessionKey).map((lease) => lease.retired_at)).toEqual([null]);
 
-    await defaultHashIdentity.hashesFor(older, { path, snapshotIO: io, retireLeases: true });
+    await hashesFor(older, { path, snapshotIO: io, retireLeases: true });
 
     const leases = leaseRowsOf(store, sessionKey);
     expect(leases.map((lease) => lease.served_snapshot_hash)).toEqual([snapshotHashFor(newer)]);

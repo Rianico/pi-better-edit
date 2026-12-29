@@ -17,12 +17,9 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import { genDiff } from "../../src/edit-diff.js";
 import { readNormFile } from "../../src/file-reader.js";
 import { loadHashStore, shutdownHashStore } from "../../src/hash-store.js";
-import {
-  ANCHOR_LEN,
-  HASH_SEP,
-  defaultHashIdentity,
-  initHasher,
-} from "../../src/hashline/hash-identity.js";
+import { HASH_LEN, HASH_SEP } from "../../src/hashline/alphabet.js";
+import { hashesFor, hashesForSync } from "../../src/hashline/anchor-allocator.js";
+import { initHasher } from "../../src/hashline/hasher.js";
 import { apply } from "../../src/mutation-engine/pipeline.js";
 import { assertReq, normReq, type NormalizedEditRequest } from "../../src/payload-contract.js";
 import { createSessionHandle } from "../../src/served-session/index.js";
@@ -56,9 +53,9 @@ interface HashPair {
 
 /** Derive anchors exactly as the mutation pipeline does: survivor reuse against the retired set. */
 async function pairHashes(fixture: Case): Promise<HashPair> {
-  const oldHashes = defaultHashIdentity.hashesForSync(fixture.oldContent, PATH);
+  const oldHashes = hashesForSync(fixture.oldContent, PATH);
   const removedHashes = new Set(fixture.removedIndexes.map((index) => oldHashes[index]!));
-  const newHashes = await defaultHashIdentity.hashesFor(fixture.newContent, {
+  const newHashes = await hashesFor(fixture.newContent, {
     path: PATH,
     prior: { content: fixture.oldContent, hashes: oldHashes, removedHashes },
     persist: false,
@@ -82,8 +79,8 @@ function parseRows(diff: string): Row[] {
     .filter((line) => line !== " ..." && !UNTOUCHED_MARKER.test(line) && !DELETED_MARKER.test(line))
     .map((line) => ({
       prefix: line[0] as Row["prefix"],
-      anchor: line.slice(1, 1 + ANCHOR_LEN),
-      text: line.slice(1 + ANCHOR_LEN + HASH_SEP.length),
+      anchor: line.slice(1, 1 + HASH_LEN),
+      text: line.slice(1 + HASH_LEN + HASH_SEP.length),
     }));
 }
 

@@ -4,7 +4,7 @@ import { join } from "path";
 import type { DatabaseSync } from "node:sqlite";
 
 import { loadHashStore, shutdownHashStore, type HashStore } from "../../src/hash-store";
-import { ANCHOR_GENERATION } from "../../src/hashline/hash-identity.js";
+import { ANCHOR_GENERATION } from "../../src/hashline/canon-epoch.js";
 import { cacheKey, snapshotHashFor } from "../../src/snapshot-store";
 import { readNormFile } from "../../src/file-reader";
 import { createSessionHandle, loadLeases } from "../../src/served-session/index.js";
@@ -21,7 +21,7 @@ import {
   VACUUM_PER_PATH_BUDGET_BYTES,
   VACUUM_SOFT_OVERFLOW_BYTES,
 } from "../../src/snapshot-store";
-import { initHasher } from "../../src/hashline/hasher";
+import { initHasher } from "../../src/hashline/hasher.js";
 import { getWritableTempRoot } from "../support/fixtures";
 import { fixtureLineageFromAnchors } from "../support/lineage-fixture";
 

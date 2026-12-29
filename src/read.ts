@@ -53,7 +53,7 @@ import {
   snapshotIOFor,
   upsertSnapshotsFor,
 } from "./snapshot-store";
-import { defaultHashIdentity } from "./hashline/hash-identity.js";
+import { hashesFor } from "./hashline/anchor-allocator.js";
 import { reportDiagnostic, reportWarning } from "./diagnostics.js";
 import { endingName, resolveEffectiveEolFromCounts, terminatorKindsUsed } from "./eol-config.js";
 import { formatReadWarning } from "./domain-errors.js";
@@ -462,7 +462,7 @@ async function fullHashesFor(
   const prepared = entry.prepared;
   if (prepared.fileHashes.length === prepared.lineTotals.split) return prepared.fileHashes;
   const hashStore = store ?? (await loadHashStore());
-  return defaultHashIdentity.hashesFor(await fullTextOfAsync(entry), {
+  return hashesFor(await fullTextOfAsync(entry), {
     path: prepared.absolutePath,
     persist: false,
     snapshotIO: snapshotIOFor(hashStore),

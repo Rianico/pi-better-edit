@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { computeDrift, driftEpisodeKey } from "../../src/drift";
-import { canonDigest, canonDigestU32 } from "../../src/hashline/hash-identity.js";
+import { canonDigest, canonDigestU32 } from "../../src/hashline/canon-epoch.js";
 
 describe("computeDrift", () => {
   it("returns undefined when nothing drifted outside the range", () => {

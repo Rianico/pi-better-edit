@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { defaultHashIdentity, lineHashes } from "../../src/hashline/hash-identity.js";
+import {
+  hashesFor,
+  hashesForDetailed,
+  anchorsForWalk,
+} from "../../src/hashline/anchor-allocator.js";
+import { lineHashes } from "../../src/hashline/anchor-allocator.js";
 import { loadHashStore } from "../../src/hash-store.js";
 import { snapshotIOFor } from "../../src/snapshot-store";
 import { applyEdit } from "../../src/hashline/apply.js";
@@ -233,7 +238,7 @@ describe("checksum miss aligns drifted content against the latest lineage", () =
     const snapshotIO = snapshotIOFor(store);
     const path = "/lane-i338/t1-delete-first.txt";
 
-    const prior = await defaultHashIdentity.hashesFor("x\na\ny\na\nz\n", {
+    const prior = await hashesFor("x\na\ny\na\nz\n", {
       path,
       snapshotIO,
       retireLeases: true,
@@ -242,13 +247,13 @@ describe("checksum miss aligns drifted content against the latest lineage", () =
     const survivor = prior[3]!;
     expect(deleted).not.toBe(survivor);
 
-    const retired = new Set<string>();
-    const drifted = await defaultHashIdentity.hashesFor("x\ny\na\nz\n", {
+    const driftedResult = await hashesForDetailed("x\ny\na\nz\n", {
       path,
       snapshotIO,
       retireLeases: true,
-      retiredHashes: retired,
     });
+    const drifted = driftedResult.hashes;
+    const retired = new Set(driftedResult.retiredHashes);
 
     expect(drifted[2]).toBe(survivor);
     expect(drifted).not.toContain(deleted);
@@ -260,7 +265,7 @@ describe("checksum miss aligns drifted content against the latest lineage", () =
     const snapshotIO = snapshotIOFor(store);
     const path = "/lane-i338/t1-tombstone.txt";
 
-    const prior = await defaultHashIdentity.hashesFor("x\na\ny\na\nz\n", {
+    const prior = await hashesFor("x\na\ny\na\nz\n", {
       path,
       snapshotIO,
       retireLeases: true,
@@ -268,16 +273,15 @@ describe("checksum miss aligns drifted content against the latest lineage", () =
     const deleted = prior[1]!;
     const survivor = prior[3]!;
 
-    const retired = new Set<string>();
-    await defaultHashIdentity.hashesFor("x\ny\na\nz\n", {
+    const retiredResult = await hashesForDetailed("x\ny\na\nz\n", {
       path,
       snapshotIO,
       retireLeases: true,
-      retiredHashes: retired,
     });
+    const retired = new Set(retiredResult.retiredHashes);
     expect(retired.has(deleted)).toBe(true);
 
-    const grown = await defaultHashIdentity.hashesFor("x\ny\na\nz\na\n", {
+    const grown = await hashesFor("x\ny\na\nz\na\n", {
       path,
       snapshotIO,
       retireLeases: true,
@@ -295,7 +299,7 @@ describe("checksum miss aligns drifted content against the latest lineage", () =
     const snapshotIO = snapshotIOFor(store);
     const path = "/lane-i338/t2-homogeneous-shrink.txt";
 
-    const prior = await defaultHashIdentity.hashesFor("x\na\na\ny\n", {
+    const prior = await hashesFor("x\na\na\ny\n", {
       path,
       snapshotIO,
       retireLeases: true,
@@ -304,13 +308,13 @@ describe("checksum miss aligns drifted content against the latest lineage", () =
     const secondA = prior[2]!;
     expect(firstA).not.toBe(secondA);
 
-    const retired = new Set<string>();
-    const drifted = await defaultHashIdentity.hashesFor("x\na\ny\n", {
+    const driftedResult = await hashesForDetailed("x\na\ny\n", {
       path,
       snapshotIO,
       retireLeases: true,
-      retiredHashes: retired,
     });
+    const drifted = driftedResult.hashes;
+    const retired = new Set(driftedResult.retiredHashes);
 
     expect(drifted[1]).toBe(firstA);
     expect(retired.has(secondA)).toBe(true);
@@ -323,19 +327,19 @@ describe("checksum miss aligns drifted content against the latest lineage", () =
     const snapshotIO = snapshotIOFor(store);
     const path = "/lane-i338/t2-run-shrink.txt";
 
-    const prior = await defaultHashIdentity.hashesFor("head\n  }\n  }\n  }\n  }\ntail\n", {
+    const prior = await hashesFor("head\n  }\n  }\n  }\n  }\ntail\n", {
       path,
       snapshotIO,
       retireLeases: true,
     });
 
-    const retired = new Set<string>();
-    const drifted = await defaultHashIdentity.hashesFor("head\n  }\n  }\ntail\n", {
+    const driftedResult = await hashesForDetailed("head\n  }\n  }\ntail\n", {
       path,
       snapshotIO,
       retireLeases: true,
-      retiredHashes: retired,
     });
+    const drifted = driftedResult.hashes;
+    const retired = new Set(driftedResult.retiredHashes);
 
     expect(drifted[0]).toBe(prior[0]);
     expect(drifted[1]).toBe(prior[1]);
@@ -352,13 +356,13 @@ describe("checksum miss aligns drifted content against the latest lineage", () =
     const snapshotIO = snapshotIOFor(store);
     const path = "/lane-i338/t2-run-growth.txt";
 
-    const prior = await defaultHashIdentity.hashesFor("head\n  }\n  }\ntail\n", {
+    const prior = await hashesFor("head\n  }\n  }\ntail\n", {
       path,
       snapshotIO,
       retireLeases: true,
     });
 
-    const drifted = await defaultHashIdentity.hashesFor("head\n  }\n  }\n  }\n  }\ntail\n", {
+    const drifted = await hashesFor("head\n  }\n  }\n  }\n  }\ntail\n", {
       path,
       snapshotIO,
       retireLeases: true,
@@ -378,19 +382,19 @@ describe("checksum miss aligns drifted content against the latest lineage", () =
     const snapshotIO = snapshotIOFor(store);
     const path = "/lane-i338/t2-indent-neighbours.txt";
 
-    const prior = await defaultHashIdentity.hashesFor("head\n  }\n    }\ntail\n", {
+    const prior = await hashesFor("head\n  }\n    }\ntail\n", {
       path,
       snapshotIO,
       retireLeases: true,
     });
 
-    const retired = new Set<string>();
-    const drifted = await defaultHashIdentity.hashesFor("head\n    }\ntail\n", {
+    const driftedResult = await hashesForDetailed("head\n    }\ntail\n", {
       path,
       snapshotIO,
       retireLeases: true,
-      retiredHashes: retired,
     });
+    const drifted = driftedResult.hashes;
+    const retired = new Set(driftedResult.retiredHashes);
 
     expect(drifted[0]).toBe(prior[0]);
     expect(drifted[2]).toBe(prior[3]);
@@ -405,7 +409,7 @@ describe("checksum miss aligns drifted content against the latest lineage", () =
     const snapshotIO = snapshotIOFor(store);
     const path = "/lane-i338/t2-legacy-null-raw.txt";
 
-    const prior = await defaultHashIdentity.hashesFor("x\na\na\ny\n", {
+    const prior = await hashesFor("x\na\na\ny\n", {
       path,
       snapshotIO,
       retireLeases: true,
@@ -421,13 +425,13 @@ describe("checksum miss aligns drifted content against the latest lineage", () =
       lines.map((line) => ({ ...line, rawHash: null })),
     );
 
-    const retired = new Set<string>();
-    const drifted = await defaultHashIdentity.hashesFor("x\na\ny\n", {
+    const driftedResult = await hashesForDetailed("x\na\ny\n", {
       path,
       snapshotIO,
       retireLeases: true,
-      retiredHashes: retired,
     });
+    const drifted = driftedResult.hashes;
+    const retired = new Set(driftedResult.retiredHashes);
 
     expect(drifted[1]).not.toBe(firstA);
     expect(drifted[1]).not.toBe(secondA);
@@ -440,22 +444,19 @@ describe("checksum miss aligns drifted content against the latest lineage", () =
     const snapshotIO = snapshotIOFor(store);
     const path = "/lane-i338/t2-mixed-spellings.txt";
 
-    const prior = await defaultHashIdentity.hashesFor("head\n  }\nmid\n    }\n  }\ntail\n", {
+    const prior = await hashesFor("head\n  }\nmid\n    }\n  }\ntail\n", {
       path,
       snapshotIO,
       retireLeases: true,
     });
 
-    const retired = new Set<string>();
-    const drifted = await defaultHashIdentity.hashesFor(
-      "head\n  }\nmid\n    }\n    }\n    }\ntail\n",
-      {
-        path,
-        snapshotIO,
-        retireLeases: true,
-        retiredHashes: retired,
-      },
-    );
+    const driftedResult = await hashesForDetailed("head\n  }\nmid\n    }\n    }\n    }\ntail\n", {
+      path,
+      snapshotIO,
+      retireLeases: true,
+    });
+    const drifted = driftedResult.hashes;
+    const retired = new Set(driftedResult.retiredHashes);
 
     // Ref: docs/adr/0013-anchor-identity-derives-from-raw-bytes.md — head/mid/tail pin, so the unpaired interval is exactly the mixed-spelling gap.
     expect(drifted[0]).toBe(prior[0]);
@@ -474,19 +475,19 @@ describe("checksum miss aligns drifted content against the latest lineage", () =
     const snapshotIO = snapshotIOFor(store);
     const path = "/lane-i338/t2-second-occurrence-run.txt";
 
-    const prior = await defaultHashIdentity.hashesFor("  }\nheader\n  }\n  }\nfooter\n", {
+    const prior = await hashesFor("  }\nheader\n  }\n  }\nfooter\n", {
       path,
       snapshotIO,
       retireLeases: true,
     });
 
-    const retired = new Set<string>();
-    const drifted = await defaultHashIdentity.hashesFor("  }\nheader\n  }\nfooter\n", {
+    const driftedResult = await hashesForDetailed("  }\nheader\n  }\nfooter\n", {
       path,
       snapshotIO,
       retireLeases: true,
-      retiredHashes: retired,
     });
+    const drifted = driftedResult.hashes;
+    const retired = new Set(driftedResult.retiredHashes);
 
     expect(drifted[0]).toBe(prior[0]);
     expect(drifted[2]).toBe(prior[2]);
@@ -499,7 +500,7 @@ describe("checksum miss aligns drifted content against the latest lineage", () =
     const snapshotIO = snapshotIOFor(store);
     const path = "/lane-i338/t1-walk-alignment.txt";
 
-    const prior = await defaultHashIdentity.hashesFor("x\na\ny\na\nz\n", {
+    const prior = await hashesFor("x\na\ny\na\nz\n", {
       path,
       snapshotIO,
       retireLeases: true,
@@ -507,18 +508,16 @@ describe("checksum miss aligns drifted content against the latest lineage", () =
     const deleted = prior[1]!;
     const survivor = prior[3]!;
 
-    const retired = new Set<string>();
-    const plan = await defaultHashIdentity.anchorsForWalk("x\ny\na\nz\n", {
+    const plan = await anchorsForWalk("x\ny\na\nz\n", {
       path,
       snapshotIO,
       persist: false,
-      retiredHashes: retired,
     });
 
     expect(plan.assign).toBeUndefined();
     expect(plan.cached).toBeDefined();
 
-    const eager = await defaultHashIdentity.hashesFor("x\ny\na\nz\n", {
+    const eager = await hashesFor("x\ny\na\nz\n", {
       path,
       snapshotIO,
       retireLeases: true,
@@ -526,6 +525,6 @@ describe("checksum miss aligns drifted content against the latest lineage", () =
 
     expect(plan.cached).toEqual(eager);
     expect(eager[2]).toBe(survivor);
-    expect(retired.has(deleted)).toBe(true);
+    expect(plan.retired).toContain(deleted);
   });
 });

@@ -2,10 +2,11 @@ import { describe, expect, it, beforeAll } from "vitest";
 import { ALPHA } from "../../src/hashline/alphabet.js";
 import {
   canonicalAnchorPath,
-  defaultHashIdentity,
   fileBaseIndex,
-  initHasher,
-} from "../../src/hashline/hash-identity.js";
+  removedHashesMayShiftAllocation,
+} from "../../src/hashline/anchor-allocator.js";
+import { hashesFor } from "../../src/hashline/anchor-allocator.js";
+import { initHasher } from "../../src/hashline/hasher.js";
 import { xxh32 } from "../../src/hashline/hasher.js";
 
 const PATH = "/tmp/pbe-removed-hash-allocation-test.ts";
@@ -26,7 +27,7 @@ beforeAll(async () => {
 });
 
 async function oldHashesFor(content: string): Promise<string[]> {
-  return defaultHashIdentity.hashesFor(content, { path: PATH, persist: false });
+  return hashesFor(content, { path: PATH, persist: false });
 }
 
 async function verifyChoice(
@@ -40,18 +41,18 @@ async function verifyChoice(
     hashes: oldHashes,
     removedHashes: removedHashes as Set<string>,
   };
-  const working = await defaultHashIdentity.hashesFor(newContent, {
+  const working = await hashesFor(newContent, {
     path: PATH,
     prior,
     persist: false,
   });
-  const authoritative = await defaultHashIdentity.hashesFor(newContent, {
+  const authoritative = await hashesFor(newContent, {
     path: PATH,
     prior,
     persist: false,
     blockedHashes: removedHashes,
   });
-  const mayShift = defaultHashIdentity.removedHashesMayShiftAllocation(
+  const mayShift = removedHashesMayShiftAllocation(
     oldContent,
     oldHashes,
     newContent,
@@ -63,7 +64,7 @@ async function verifyChoice(
   return { working, authoritative, mayShift };
 }
 
-describe("HashIdentity.removedHashesMayShiftAllocation", () => {
+describe("removedHashesMayShiftAllocation", () => {
   it("recomputes the collision case where blocking the edit's removed hash moves a fresh anchor", async () => {
     const pathSeed = xxh32(canonicalAnchorPath(PATH));
     let freshLine = "fresh";

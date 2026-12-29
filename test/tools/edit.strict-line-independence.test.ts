@@ -11,7 +11,8 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { execute, isMutationFailure, isMutationSuccess } from "../../src/mutation-engine/index.js";
 import { assertReq, normReq, type NormalizedEditRequest } from "../../src/payload-contract.js";
-import { initHasher, lineHashes } from "../../src/hashline/hash-identity.js";
+import { initHasher } from "../../src/hashline/hasher.js";
+import { lineHashes } from "../../src/hashline/anchor-allocator.js";
 import { SPAN_MODE_ENV_VAR } from "../../src/span-mode-config.js";
 import {
   setupIntegrationTest,

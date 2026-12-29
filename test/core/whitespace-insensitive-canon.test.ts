@@ -3,19 +3,17 @@ import { mkdtemp, rm } from "fs/promises";
 import { join } from "path";
 import { DatabaseSync } from "node:sqlite";
 
+import { lineHashes, contentOnlyHashes } from "../../src/hashline/anchor-allocator.js";
 import {
-  lineHashes,
-  contentOnlyHashes,
-  _lineHashesPure,
   CANON_VERSION,
   canon,
   canonByFrozenRegex,
   canonDigest,
-} from "../../src/hashline/hash-identity.js";
-import { initHasher } from "../../src/hashline/hasher";
+} from "../../src/hashline/canon-epoch.js";
+import { initHasher } from "../../src/hashline/hasher.js";
 import { loadHashStore, shutdownHashStore } from "../../src/hash-store";
 import { getSnapshot, snapshotHashFor, upsertSnapshot } from "../../src/snapshot-store";
-import { contentChecksum } from "../../src/hashline/hasher";
+import { contentChecksum } from "../../src/hashline/hasher.js";
 import { splitLines } from "../../src/utils";
 import { getWritableTempRoot } from "../support/fixtures";
 import { fixtureLineageBytes } from "../support/lineage-fixture";
@@ -60,11 +58,11 @@ describe("canon — trim-only v4 whitespace class (issue #292, ADR-0005 supersed
   });
 
   it("trims v4 class code points only at the line's edges (issue #292)", async () => {
-    const ascii = await _lineHashesPure("func hello\n");
-    const nbspMiddle = await _lineHashesPure("func\u00A0hello\n");
-    const emMiddle = await _lineHashesPure("func\u2003hello\n");
-    const nbspPadded = await _lineHashesPure("\u00A0func hello \u00A0\n");
-    const bomInside = await _lineHashesPure("func\uFEFF hello\n");
+    const ascii = await contentOnlyHashes("func hello\n");
+    const nbspMiddle = await contentOnlyHashes("func\u00A0hello\n");
+    const emMiddle = await contentOnlyHashes("func\u2003hello\n");
+    const nbspPadded = await contentOnlyHashes("\u00A0func hello \u00A0\n");
+    const bomInside = await contentOnlyHashes("func\uFEFF hello\n");
     expect(canon("\u00A0func hello \u00A0")).toBe(canon("func hello"));
     for (const variant of ["func\u00A0hello", "func\u2003hello", "func\uFEFF hello"]) {
       expect(canon(variant)).not.toBe(canon("func hello"));
@@ -79,10 +77,10 @@ describe("canon — trim-only v4 whitespace class (issue #292, ADR-0005 supersed
   });
 
   it("keeps zero-width, joiner and soft-hyphen code points significant (issue #22)", async () => {
-    const ascii = await _lineHashesPure("func hello\n");
+    const ascii = await contentOnlyHashes("func hello\n");
     const significant = ["\u200B", "\u200C", "\u200D", "\u00AD", "\u2060", "\u180E"];
     for (const cp of significant) {
-      const variant = await _lineHashesPure(`func${cp}hello\n`);
+      const variant = await contentOnlyHashes(`func${cp}hello\n`);
       expect(variant[0]).not.toBe(ascii[0]);
     }
   });

@@ -17,7 +17,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import { hashStorePath, loadHashStore, shutdownHashStore } from "../../src/hash-store";
 import { getSnapshot, snapshotHashFor, upsertSnapshot } from "../../src/snapshot-store";
-import { initHasher } from "../../src/hashline/hasher";
+import { initHasher } from "../../src/hashline/hasher.js";
 import { getWritableTempRoot } from "../support/fixtures";
 
 /** SQLite's database header is 100 bytes, and this is where its two sanity fields live. */

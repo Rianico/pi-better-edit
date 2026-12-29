@@ -2,7 +2,7 @@ import { readFileSync, rmSync } from "node:fs";
 import { mkdtemp, mkdir, rm, writeFile } from "fs/promises";
 import { join } from "path";
 import { beforeAll, afterAll, vi } from "vitest";
-import { initHasher } from "../../src/hashline/hash-identity.js";
+import { initHasher } from "../../src/hashline/hasher.js";
 import { Compile } from "typebox/compile";
 import register from "../../index";
 import { regEdit } from "../../src/edit";
@@ -323,7 +323,7 @@ export async function materializedLineHashes(
   previous?: { content: string; hashes: string[]; removedHashes?: Set<string> },
   persist?: boolean,
 ): Promise<string[]> {
-  const { lineHashes } = await import("../../src/hashline/hash-identity.js");
+  const { lineHashes } = await import("../../src/hashline/anchor-allocator.js");
   const { snapshotIOFor } = await import("../../src/snapshot-store");
   const { loadHashStore } = await import("../../src/hash-store");
   return lineHashes(content, path, previous, snapshotIOFor(await loadHashStore()), persist);
@@ -334,7 +334,7 @@ export async function makeTag(
   line: number,
   path: string,
 ): Promise<{ hash: string }> {
-  const { lineHashes } = await import("../../src/hashline/hash-identity.js");
+  const { lineHashes } = await import("../../src/hashline/anchor-allocator.js");
   const hashes = await lineHashes(content, path);
   return { hash: hashes[line - 1]! };
 }

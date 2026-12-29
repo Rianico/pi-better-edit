@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll } from "vitest";
-import { initHasher } from "../../src/hashline/hasher";
-import { contentOnlyHashes } from "../../src/hashline/hash-identity.js";
+import { initHasher } from "../../src/hashline/hasher.js";
+import { contentOnlyHashes } from "../../src/hashline/anchor-allocator.js";
 import { DomainError } from "../../src/domain-errors.js";
 import {
   makeServedRejection,

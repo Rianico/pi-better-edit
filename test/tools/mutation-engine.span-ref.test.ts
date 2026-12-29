@@ -9,7 +9,8 @@ import {
   TEST_SESSION_ID,
   useTestHome,
 } from "../support/fixtures.js";
-import { lineHashes, initHasher } from "../../src/hashline/hash-identity.js";
+import { lineHashes } from "../../src/hashline/anchor-allocator.js";
+import { initHasher } from "../../src/hashline/hasher.js";
 import { loadHashStore, type HashStore } from "../../src/hash-store.js";
 import { readNormFile } from "../../src/file-reader.js";
 import { normReq, type NormalizedEditRequest, type Placement } from "../../src/payload-contract.js";

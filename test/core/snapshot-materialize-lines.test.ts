@@ -11,12 +11,9 @@ import {
   upsertSnapshot,
   upsertSnapshotsFor,
 } from "../../src/snapshot-store";
-import {
-  canonDigestU32,
-  defaultHashIdentity,
-  rawDigestU32,
-} from "../../src/hashline/hash-identity.js";
-import { initHasher } from "../../src/hashline/hasher";
+import { canonDigestU32, rawDigestU32 } from "../../src/hashline/canon-epoch.js";
+import { hashesFor } from "../../src/hashline/anchor-allocator.js";
+import { initHasher } from "../../src/hashline/hasher.js";
 import { LineTable } from "../../src/hashline/line-table.js";
 import { encodeSnapshotLineageColumns } from "../../src/snapshot-lineage.js";
 import { getWritableTempRoot, setupReadTest, withTempFile } from "../support/fixtures";
@@ -267,7 +264,7 @@ describe("snapshot materialization — byte-identical lineage BLOBs", () => {
       const drifted = "insert one\ninsert two\nalpha\nbravo\ncharlie\n";
       const driftLines = splitReference(drifted);
       splitCalls.length = 0;
-      const hashes = await defaultHashIdentity.hashesFor(drifted, {
+      const hashes = await hashesFor(drifted, {
         path,
         persist: true,
         snapshotIO: snapshotIOFor(store),

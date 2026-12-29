@@ -26,13 +26,9 @@ import {
 } from "../../src/file-content/invisible.js";
 import { visibleLineTotal, walkLines } from "../../src/file-content/line-walker.js";
 import { fmtReadPreview, StatIdentityMismatchError } from "../../src/file-content/preview.js";
-import {
-  ANCHOR_LEN,
-  HASH_SEP,
-  canon,
-  canonDigest,
-  defaultHashIdentity,
-} from "../../src/hashline/hash-identity.js";
+import { HASH_LEN, HASH_SEP } from "../../src/hashline/alphabet.js";
+import { canon, canonDigest } from "../../src/hashline/canon-epoch.js";
+import { hashesFor, anchorsForWalk } from "../../src/hashline/anchor-allocator.js";
 import { initHasher } from "../../src/hashline/hasher.js";
 import { clearNoopLoop, runNoopPolicy, type NoopPolicyInput } from "../../src/noop-guard.js";
 import { busyBudgetMs, resolveBusyBudget, withBusyRetry } from "../../src/store-kernel/busy.js";
@@ -294,7 +290,7 @@ describe("the 100MB load guard and the served anchor set (M3 #6)", () => {
 
   it("retains one anchor per hashed line even for lines the page never shows", async () => {
     const text = `${Array.from({ length: 100 }, (_, index) => `line ${index}`).join("\n")}\n`;
-    const walk = await defaultHashIdentity.anchorsForWalk(text, { path: "/repo/anchors.txt" });
+    const walk = await anchorsForWalk(text, { path: "/repo/anchors.txt" });
     const preview = await fmtReadPreview(text, { offset: 1, limit: 5 }, walk, "/repo/anchors.txt");
 
     expect(preview.lineTotals.visible).toBe(100);
@@ -390,7 +386,7 @@ describe("drift episode judgement (M3 #13)", () => {
 });
 
 describe("diff projection limits (M3 #14)", () => {
-  const gutter = " ".repeat(ANCHOR_LEN + 1) + HASH_SEP;
+  const gutter = " ".repeat(HASH_LEN + 1) + HASH_SEP;
   const hashes = Array.from({ length: 10 }, (_, index) => `h${index}`);
   const subRows = (diff: string): string[] =>
     diff.split("\n").filter((line) => line.startsWith(gutter));

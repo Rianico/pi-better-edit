@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ALPHA, HASH_LEN } from "../../src/hashline/alphabet.js";
-import { HashIdentity } from "../../src/hashline/hash-identity.js";
+import { contentOnlyHashes } from "../../src/hashline/anchor-allocator.js";
 import { initHasher } from "../../src/hashline/hasher.js";
 
 const BASE = ALPHA.length;
@@ -82,7 +82,7 @@ describe("anchor derivation recipe (#384)", () => {
   it("matches anchors from the live public derivation", async () => {
     await initHasher();
     const lines = Array.from({ length: 2_000 }, (_, i) => `line-${i}`);
-    const anchors = new HashIdentity().contentOnlyHashes(lines.join("\n"));
+    const anchors = contentOnlyHashes(lines.join("\n"));
     for (const anchor of anchors) {
       let idx = 0;
       for (let place = 0; place < HASH_LEN; place++) {

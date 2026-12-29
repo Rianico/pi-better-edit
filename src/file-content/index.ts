@@ -52,7 +52,7 @@ import {
   registerSnapshotChecksum,
   snapshotChecksumForHolder,
   verifiedSnapshotChecksum,
-} from "../hashline/hasher.js";
+} from "../hashline/canon-epoch.js";
 import type { ServedRow } from "../serve-render.js";
 import type { TruncationResult } from "@earendil-works/pi-coding-agent";
 import type { LineEndingCounts } from "../edit-diff.js";

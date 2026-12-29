@@ -1,6 +1,7 @@
 import { abortIf, splitLines } from "../utils.js";
 import { DomainError, buildInsertPlacementHint, formatWarning } from "../domain-errors.js";
-import { HASH_SEP, defaultHashIdentity } from "./hash-identity.js";
+import { HASH_SEP } from "./alphabet.js";
+import { hashesForSync } from "./anchor-allocator.js";
 import { type ResolvedRange } from "../serve-render.js";
 import type { SpanMode } from "../span-mode-config.js";
 import {
@@ -405,7 +406,7 @@ export function applyEdit(
             message: "applyEdit requires precomputed hashes or a file path.",
           });
         })()
-      : defaultHashIdentity.hashesForSync(content, filePath));
+      : hashesForSync(content, filePath));
   const warnings: string[] = [];
   let literalBypass = false;
 

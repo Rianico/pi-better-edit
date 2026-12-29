@@ -7,7 +7,7 @@ import {
   type ServedAnchorEvidence,
 } from "./serve-render.js";
 import { servedPositionsOf } from "./serve-render.js";
-import { canonDigest } from "./hashline/hash-identity.js";
+import { canonDigest } from "./hashline/canon-epoch.js";
 import { ALPHA, HASH_LEN } from "./hashline/alphabet.js";
 import { currentPositionOfDriftedFromPositions } from "./served-session/drift-helpers.js";
 import { createSessionHandle } from "./served-session/session.js";

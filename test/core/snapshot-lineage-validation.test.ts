@@ -40,8 +40,8 @@ import {
   snapshotLineageAnchorWords,
   type ValidatedSnapshotLineage,
 } from "../../src/snapshot-lineage.js";
-import { initHasher } from "../../src/hashline/hasher";
-import { canonDigestU32, rawDigestU32 } from "../../src/hashline/hash-identity.js";
+import { initHasher } from "../../src/hashline/hasher.js";
+import { canonDigestU32, rawDigestU32 } from "../../src/hashline/canon-epoch.js";
 import { getWritableTempRoot } from "../support/fixtures";
 import { snapshotLineageBlob } from "../support/lineage-fixture";
 

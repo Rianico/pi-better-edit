@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { HASH_LEN, canon, lineHashes } from "../../src/hashline/hash-identity.js";
+import { HASH_LEN } from "../../src/hashline/alphabet.js";
+import { canon } from "../../src/hashline/canon-epoch.js";
+import { lineHashes } from "../../src/hashline/anchor-allocator.js";
 import { readFile, writeFile } from "fs/promises";
 import {
   withTempFile,
@@ -12,7 +14,7 @@ import { snapshotLineageRowsByPathHash } from "../support/lineage-fixture";
 import { loadHashStore, type HashStore } from "../../src/hash-store";
 import { snapshotHashFor } from "../../src/snapshot-store";
 import { loadLeases, sessionKeyFor } from "../../src/served-session/session";
-import { xxh32 } from "../../src/hashline/hasher";
+import { xxh32 } from "../../src/hashline/hasher.js";
 import { pairSnapshots, type LineDescriptor } from "../../src/hashline/patience-pairing";
 
 interface LineageRow {

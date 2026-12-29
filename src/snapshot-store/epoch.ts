@@ -9,8 +9,8 @@
  * evidence asks the full epoch.
  * Ref: docs/adr/0013-anchor-identity-derives-from-raw-bytes.md
  */
-import { ANCHOR_GENERATION, CANON_VERSION } from "../hashline/hash-identity.js";
-import { parseSnapshotEpochShape } from "../hashline/hasher.js";
+import { ANCHOR_GENERATION, CANON_VERSION } from "../hashline/canon-epoch.js";
+import { parseSnapshotEpochShape } from "../hashline/canon-epoch.js";
 
 /** The three components of a cache key. Internal: callers ask the predicates below, never the parts. */
 interface SnapshotEpoch {
