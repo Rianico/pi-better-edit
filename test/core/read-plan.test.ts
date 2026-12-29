@@ -9,6 +9,8 @@ import type { OutlineSymbol } from "../../src/read-expansion/provider-contract";
 import {
   needsTextForAnchorWindows,
   noteWanted,
+  outlineFoldMarkerWindows,
+  outlineFoldRanges,
   planRead,
   type ReadPlan,
   type ReadPlanInput,
@@ -214,5 +216,49 @@ describe("read planning", () => {
     expect(noteWanted(open, { value: "on" })).toBe(true);
     expect(noteWanted(open, { value: "off" })).toBe(false);
     expect(noteWanted(open, undefined)).toBe(false);
+  });
+});
+
+describe("outline fold helpers", () => {
+  it("outlineFoldRanges names the closed gaps between served declaration lines", () => {
+    expect(outlineFoldRanges([])).toEqual([]);
+    expect(outlineFoldRanges([5])).toEqual([]);
+    expect(outlineFoldRanges([1, 2, 3])).toEqual([]);
+    expect(outlineFoldRanges([2, 5, 9])).toEqual([
+      { startLine: 3, endLine: 4 },
+      { startLine: 6, endLine: 8 },
+    ]);
+    expect(outlineFoldRanges([1, 3])).toEqual([{ startLine: 2, endLine: 2 }]);
+  });
+
+  it("outlineFoldMarkerWindows accepts only ascending multi-row point windows", () => {
+    expect(outlineFoldMarkerWindows(undefined)).toBe(false);
+    expect(outlineFoldMarkerWindows([])).toBe(false);
+    expect(outlineFoldMarkerWindows([{ offset: 3, limit: 1 }])).toBe(false);
+    expect(
+      outlineFoldMarkerWindows([
+        { offset: 2, limit: 1 },
+        { offset: 5, limit: 1 },
+        { offset: 9, limit: 1 },
+      ]),
+    ).toBe(true);
+    expect(
+      outlineFoldMarkerWindows([
+        { offset: 2, limit: 2 },
+        { offset: 5, limit: 1 },
+      ]),
+    ).toBe(false);
+    expect(
+      outlineFoldMarkerWindows([
+        { offset: 5, limit: 1 },
+        { offset: 5, limit: 1 },
+      ]),
+    ).toBe(false);
+    expect(
+      outlineFoldMarkerWindows([
+        { offset: 9, limit: 1 },
+        { offset: 5, limit: 1 },
+      ]),
+    ).toBe(false);
   });
 });

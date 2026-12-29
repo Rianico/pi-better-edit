@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_MAX_BYTES } from "@earendil-works/pi-coding-agent";
-import { fmtReadPreview } from "../../src/read";
+import { fmtReadPreview } from "../../src/file-content/preview";
 import { useTestHome } from "../support/fixtures";
 
 const home = useTestHome();

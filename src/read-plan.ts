@@ -7,6 +7,7 @@
  * Ref: docs/adr/0016-outline-mode-point-anchors.md
  */
 import type { OutlineSymbol } from "./read-expansion/provider-contract.js";
+import type { OutlineFoldRange } from "./hashline/resolve.js";
 import {
   OUTLINE_IGNORED_WINDOWS_WARNING,
   planWindows,
@@ -52,6 +53,34 @@ export function needsTextForAnchorWindows(request: AdmittedRequest): boolean {
   );
 }
 
+/**
+ * Gaps between served single-line outline windows: the 1-based closed line intervals no outline
+ * row covers. The edit seam refuses a multi-line replacement whose strict interior covers one of
+ * these lines while it is still unserved (tranche 3 fold-gate), so an outline fold can never be
+ * silently erased. Sorted ascending; empty when every served line is adjacent.
+ */
+export function outlineFoldRanges(servedLines: readonly number[]): OutlineFoldRange[] {
+  const folds: OutlineFoldRange[] = [];
+  for (let i = 1; i < servedLines.length; i++) {
+    const startLine = servedLines[i - 1]! + 1;
+    const endLine = servedLines[i]! - 1;
+    if (startLine <= endLine) folds.push({ startLine, endLine });
+  }
+  return folds;
+}
+
+export function outlineFoldMarkerWindows(
+  windows: readonly { readonly offset: number; readonly limit: number }[] | undefined,
+): boolean {
+  return (
+    windows !== undefined &&
+    windows.length > 1 &&
+    windows.every(
+      (window, index) =>
+        window.limit === 1 && (index === 0 || window.offset > windows[index - 1]!.offset),
+    )
+  );
+}
 function outlineWindowsOf(symbols: readonly OutlineSymbol[] | undefined): PointWindow[] {
   const lines = [
     ...new Set(

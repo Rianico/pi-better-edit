@@ -24,7 +24,7 @@ import { toCwd as defaultToCwd } from "../paths.js";
 import { resolveTarget as defaultResolveTarget } from "../fs-write.js";
 import { valAccess as defaultValAccess } from "../validation.js";
 import { visLines as defaultVisLines } from "../utils.js";
-import { fmtReadPreview as defaultFmtReadPreview } from "../read.js";
+import { fmtReadPreview as defaultFmtReadPreview } from "../file-content/preview.js";
 import { reportDiagnostic } from "../diagnostics.js";
 import { AUTO_READ_MAX, SERVED_MAX_LINES } from "../constants.js";
 import type { WriteDeps, ServedBlocks, ToolContext, ToolResultEvent } from "./types.js";

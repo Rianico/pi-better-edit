@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fmtReadPreview } from "../../src/read";
+import { fmtReadPreview } from "../../src/file-content/preview";
 import { hashStorePath } from "../../src/hash-store.js";
 import { setupReadTest, useTestHome, withTempFile } from "../support/fixtures";
 

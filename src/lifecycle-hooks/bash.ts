@@ -5,7 +5,7 @@ import { toCwd as defaultToCwd } from "../paths.js";
 import { valAccess as defaultValAccess } from "../validation.js";
 import { loadFileKindAndText as defaultLoadFileKindAndText } from "../file-kind.js";
 import { readNormFile as defaultReadNormFile } from "../file-reader.js";
-import { fmtReadPreview as defaultFmtReadPreview } from "../read.js";
+import { fmtReadPreview as defaultFmtReadPreview } from "../file-content/preview.js";
 import { visLines as defaultVisLines } from "../utils.js";
 import { runDisplayTransform as defaultRunDisplayTransform } from "../bash-display-transform.js";
 import { recordDiffServes } from "../served-session/serve-commit.js";
