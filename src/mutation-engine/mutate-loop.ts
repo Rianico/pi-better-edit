@@ -5,41 +5,30 @@
  * never writes a file (the final `persist: false` keeps S_final in memory).
  */
 
-import { reportDiagnostic } from "../diagnostics.js";
 import { DomainError, formatWarning, UNVERIFIED_HEADLINE } from "../domain-errors.js";
-import type { HashStore } from "../hash-store.js";
 import { applyEdit } from "../hashline/apply.js";
 import { HASH_LEN } from "../hashline/alphabet.js";
 import type { LineTable } from "../hashline/line-table.js";
 import { type HEdit, type NEdit } from "../hashline/resolve.js";
-import { runNoopPolicy } from "../noop-guard.js";
+import { changedBatchBufferRefusalNote, runNoopPolicy } from "../noop-guard.js";
 import type { DesiredContent, NormalizedEditItem } from "../payload-contract.js";
 import { buildNeverServedEditHint, type ResolvedRange } from "../serve-render.js";
-import { createSessionHandle } from "../served-session/session.js";
 import { snapshotHashFor } from "../snapshot-store";
 import type { SpanMode } from "../span-mode-config.js";
 import { abortIf, assertNever, splitLines } from "../utils.js";
 import { throwBatchRejection } from "./batch-rejection.js";
-import { TurnFileState } from "./turn-state.js";
+import type { TurnFileState } from "./turn-state.js";
 import type { ParsedItem } from "./types.js";
 
 export interface MutateLoopInput {
   path: string;
-  absolutePath: string;
   items: NormalizedEditItem[];
   parsed: readonly ParsedItem[];
-  originalNormalized: string;
-  originalLines?: readonly string[];
-  originalHashes: string[];
-  served: (string | null)[];
-  sessionKey: string;
-  store: HashStore;
-  retiredHashes: readonly string[];
+  /** The one stage context: store, session, served/canon/blocked views, preview flag, and the working-buffer line table all live here. */
+  turn: TurnFileState;
   mode: "general" | "literal";
   spanMode: SpanMode;
-  isPreview: boolean;
   signal?: AbortSignal;
-  turn?: TurnFileState;
 }
 
 export interface MutateLoopState {
@@ -87,17 +76,8 @@ function collectRemovedHashes(
 }
 
 interface ApplyOneEditInput {
-  content: string;
-  hashes: string[];
   edit: HEdit;
   signal?: AbortSignal;
-  served: (string | null)[];
-  blockedHashes?: ReadonlySet<string>;
-  canonDigests?: (string | null)[];
-  sessionKey: string;
-  absolutePath: string;
-  store: HashStore;
-  isPreview: boolean;
   mode?: "general" | "literal";
   spanMode: SpanMode;
   turn: TurnFileState;
@@ -149,19 +129,20 @@ async function applyOneEdit(input: ApplyOneEditInput): Promise<ApplyOneEditOutco
   abortIf(input.signal);
 
   let anchorResult: ReturnType<typeof applyEdit>;
+  const table = input.turn.lineTable;
   try {
-    anchorResult = applyEdit(input.content, input.edit, input.signal, input.hashes, {
-      filePath: input.absolutePath,
-      absolutePath: input.absolutePath,
-      sessionKey: input.sessionKey,
-      served: input.served,
-      ...(input.canonDigests !== undefined ? { canonDigests: input.canonDigests } : {}),
+    anchorResult = applyEdit(table.content, input.edit, input.signal, table.anchors, {
+      filePath: input.turn.absolutePath,
+      absolutePath: input.turn.absolutePath,
+      sessionKey: input.turn.sessionKey,
+      served: input.turn.served,
+      canonDigests: input.turn.canonDigests,
       identity: input.turn.leaseSpanSource(),
-      lineTable: input.turn.lineTable,
+      lineTable: table,
       servedEvidence: input.turn.servedEvidence,
       ...(input.mode !== undefined ? { mode: input.mode } : {}),
       spanMode: input.spanMode,
-      isPreview: input.isPreview,
+      isPreview: input.turn.isPreview,
     });
   } catch (error) {
     if (error instanceof DomainError) {
@@ -177,7 +158,7 @@ async function applyOneEdit(input: ApplyOneEditInput): Promise<ApplyOneEditOutco
   const nextContent = anchorResult.content;
   const literalBypass = anchorResult.literalBypass === true;
   const neverServedCount = anchorResult.neverServedCount ?? 0;
-  if (nextContent === input.content) {
+  if (nextContent === table.content) {
     return {
       kind: "noop",
       range: anchorResult.range,
@@ -188,7 +169,7 @@ async function applyOneEdit(input: ApplyOneEditInput): Promise<ApplyOneEditOutco
     };
   }
 
-  if (!input.hashes || input.hashes.length === 0)
+  if (!table.anchors || table.anchors.length === 0)
     throw new DomainError("E_STALE_ANCHOR", {
       headline: `missing previous hashes for stable anchoring. Re-read the full file and copy fresh ${HASH_LEN}-char anchors (before │), then retry.`,
       cause: "never-served",
@@ -209,7 +190,7 @@ async function applyOneEdit(input: ApplyOneEditInput): Promise<ApplyOneEditOutco
     ...(anchorResult.resultLines !== undefined ? { lines: anchorResult.resultLines } : {}),
     pathSeed: input.turn.pathSeed(),
     removedHashes,
-    blockedHashes: input.blockedHashes ?? input.turn.blockedHashes,
+    blockedHashes: input.turn.blockedHashes,
   });
   input.turn.advance(nextTable, spliceSpans);
   return {
@@ -252,16 +233,9 @@ function shiftedBufferRejection(
   const lines = error.servedRows
     .map((row) => toCurrentLine(row.position + 1))
     .filter((line): line is number => line !== undefined);
-  const read =
-    lines.length > 0
-      ? `An anchored read of current-file lines ${Math.min(...lines)}-${Math.max(...lines)} would serve that range.`
-      : "None of these rows exist in the current file.";
   const firstOffendingLine =
     error.firstOffendingLine === undefined ? undefined : toCurrentLine(error.firstOffendingLine);
-  const note =
-    " An earlier item of this call had already changed the temporary batch buffer, so this " +
-    "rejection's rows come from an uncommitted buffer and are not guaranteed current-file rows: " +
-    `none are shown, none grant leases and none were recorded as served. ${read}`;
+  const note = ` ${changedBatchBufferRefusalNote(lines)}`;
   const rest = {
     servedRows: [],
     servedBlock: "",
@@ -348,24 +322,7 @@ function replacementTextForPayload(payload: DesiredContent): string {
  */
 
 export async function runMutateLoop(input: MutateLoopInput): Promise<MutateLoopState> {
-  const {
-    path,
-    absolutePath,
-    items,
-    parsed,
-    originalNormalized,
-    originalLines,
-    originalHashes,
-    served,
-    sessionKey,
-    store,
-    retiredHashes,
-    mode,
-    spanMode,
-    isPreview,
-    signal,
-    turn: providedTurn,
-  } = input;
+  const { path, items, parsed, turn, mode, spanMode, signal } = input;
 
   const warnings: string[] = [];
   let neverServedTotal = 0;
@@ -375,51 +332,6 @@ export async function runMutateLoop(input: MutateLoopInput): Promise<MutateLoopS
   };
   const pushNoopWarnings = (list: string[] | undefined): void => {
     if (list) warnings.push(...list);
-  };
-  let turn = providedTurn;
-  let baseCanonDigests: (string | null)[] = turn?.canonDigests ?? [];
-  if (turn === undefined) {
-    try {
-      baseCanonDigests = await createSessionHandle(
-        sessionKey,
-        absolutePath,
-        store,
-      ).loadCanonDigests();
-    } catch (error) {
-      reportDiagnostic("mutation-engine", "Failed to load served canon digests for batch:", error);
-      baseCanonDigests = [];
-    }
-    let blocked: Set<string> | undefined;
-    try {
-      blocked = await createSessionHandle(sessionKey, absolutePath, store).loadBlockedHashes();
-    } catch (error) {
-      reportDiagnostic("mutation-engine", "Failed to load legacy blocked hashes for batch:", error);
-    }
-    turn = new TurnFileState({
-      store,
-      sessionKey,
-      absolutePath,
-      content: originalNormalized,
-      ...(originalLines !== undefined ? { lines: originalLines } : {}),
-      anchors: originalHashes,
-      served,
-      canonDigests: baseCanonDigests,
-      retiredHashes,
-      ...(blocked !== undefined ? { blockedHashes: blocked } : {}),
-      isPreview,
-    });
-  }
-  const currentTurn = turn;
-  let currentContent = originalNormalized;
-  let currentHashes = originalHashes;
-  let currentIds: (number | null)[] = isPreview ? [] : currentTurn.lineTable.lineIds.slice();
-  const baselineLineById = new Map<number, number>();
-  currentIds.forEach((id, i) => {
-    if (id !== null) baselineLineById.set(id, i + 1);
-  });
-  const baselineLineOf = (bufferLine: number): number | undefined => {
-    const id = currentIds[bufferLine - 1];
-    return id === null || id === undefined ? undefined : baselineLineById.get(id);
   };
   let appliedCount = 0;
   const appliedIndices = new Set<number>();
@@ -433,9 +345,8 @@ export async function runMutateLoop(input: MutateLoopInput): Promise<MutateLoopS
   let unionEndHash = "";
   const editedIntervals: ResolvedRange[] = [];
   let lastApplied: { content: string; hashes: string[]; removedHashes: Set<string> } | undefined;
-  const batchBlockedHashes = currentTurn.blockedHashes;
-  const accumulatedRemoved = new Set<string>(retiredHashes);
-
+  const batchBlockedHashes = turn.blockedHashes;
+  const accumulatedRemoved = new Set<string>(turn.retiredHashes);
   for (let index = 0; index < items.length; index++) {
     abortIf(signal);
     const item = items[index]!;
@@ -453,33 +364,27 @@ export async function runMutateLoop(input: MutateLoopInput): Promise<MutateLoopS
     }
     const edit = parsedItem.edit;
 
+    const preTable = turn.lineTable;
+    const bufferChanged = !turn.isPreview && preTable.content !== turn.originalContent;
+    const baselineLineOf = (line: number): number | undefined => turn.baselineLineOf(line);
     const outcome = await applyOneEdit({
-      content: currentContent,
-      hashes: currentHashes,
       edit,
       ...(signal !== undefined ? { signal } : {}),
-      served,
-      blockedHashes: batchBlockedHashes,
-      canonDigests: baseCanonDigests,
-      sessionKey,
-      absolutePath,
-      store,
-      isPreview,
       mode,
       spanMode,
-      turn: currentTurn,
-      ...(!isPreview && currentContent !== originalNormalized ? { baselineLineOf } : {}),
+      turn,
+      ...(bufferChanged ? { baselineLineOf } : {}),
       onRejected: (error) =>
         throwBatchRejection({
           failures: [{ error, index }],
           total: items.length,
           path,
           record: {
-            sessionKey,
-            absolutePath,
-            isPreview,
-            lineCount: currentHashes.length,
-            contentHash: isPreview ? undefined : snapshotHashFor(currentContent),
+            sessionKey: turn.sessionKey,
+            absolutePath: turn.absolutePath,
+            isPreview: turn.isPreview,
+            lineCount: preTable.anchors.length,
+            contentHash: turn.isPreview ? undefined : snapshotHashFor(preTable.content),
           },
         }),
     });
@@ -502,22 +407,22 @@ export async function runMutateLoop(input: MutateLoopInput): Promise<MutateLoopS
     if (outcome.kind === "noop") {
       noopCount += 1;
       if (outcome.literalBypass) literalDeclarations += 1;
-      if (isPreview) {
+      if (turn.isPreview) {
         pushNoopWarnings(outcome.anchorWarnings);
         continue;
       }
       const decision = await runNoopPolicy({
-        absolutePath,
+        absolutePath: turn.absolutePath,
         removeFrom: item.target.anchor_from,
         removeTo: item.target.anchor_to,
         replacementText: replacementTextForPayload(item.payload),
         ref: `edit[${index}] (${path})`,
         batch: items.length > 1,
         range,
-        hashes: currentHashes,
-        lines: splitLines(currentContent),
-        sessionKey,
-        ...(!isPreview && currentContent !== originalNormalized ? { baselineLineOf } : {}),
+        hashes: turn.lineTable.anchors,
+        lines: splitLines(turn.lineTable.content),
+        sessionKey: turn.sessionKey,
+        ...(bufferChanged ? { baselineLineOf } : {}),
       });
       if (decision.action === "reject") {
         return throwBatchRejection({
@@ -525,11 +430,11 @@ export async function runMutateLoop(input: MutateLoopInput): Promise<MutateLoopS
           total: items.length,
           path,
           record: {
-            sessionKey,
-            absolutePath,
-            isPreview,
-            lineCount: currentHashes.length,
-            contentHash: isPreview ? undefined : snapshotHashFor(currentContent),
+            sessionKey: turn.sessionKey,
+            absolutePath: turn.absolutePath,
+            isPreview: turn.isPreview,
+            lineCount: turn.lineTable.anchors.length,
+            contentHash: turn.isPreview ? undefined : snapshotHashFor(turn.lineTable.content),
           },
         });
       }
@@ -557,25 +462,22 @@ export async function runMutateLoop(input: MutateLoopInput): Promise<MutateLoopS
       accumulatedRemoved.add(hash);
     }
     lastApplied = {
-      content: currentContent,
-      hashes: currentHashes,
+      content: preTable.content,
+      hashes: preTable.anchors,
       removedHashes: outcome.removedHashes,
     };
-    currentContent = outcome.content;
-    currentHashes = outcome.hashes;
-    if (!isPreview) currentIds = outcome.lineTable.lineIds.slice();
     pushAppliedWarnings(outcome.anchorWarnings, outcome.neverServedCount);
   }
 
-  const resultHashes = currentHashes;
+  const resultHashes = turn.lineTable.anchors;
 
   if (neverServedTotal > 0) {
     warnings.push(buildNeverServedEditHint({ count: neverServedTotal }));
   }
   return {
-    content: currentContent,
-    hashes: currentHashes,
-    lineIds: currentIds,
+    content: turn.lineTable.content,
+    hashes: resultHashes,
+    lineIds: turn.isPreview ? [] : turn.lineTable.lineIds.slice(),
     warnings,
     appliedIndices,
     appliedCount,
@@ -593,6 +495,6 @@ export async function runMutateLoop(input: MutateLoopInput): Promise<MutateLoopS
     lastApplied: lastApplied === undefined ? undefined : { ...lastApplied, resultHashes },
     blockedHashes: batchBlockedHashes,
     removedHashes: accumulatedRemoved,
-    lineTable: currentTurn.lineTable,
+    lineTable: turn.lineTable,
   };
 }

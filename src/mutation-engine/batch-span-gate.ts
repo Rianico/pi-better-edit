@@ -28,19 +28,6 @@ function serveRowsForEdit(edit: HEdit, originalHashes: string[]): ServedRow[] | 
   return buildRangeServeRows(Math.min(s, e) + 1, Math.max(s, e) + 1, originalHashes);
 }
 
-/**
- * Inverts a working buffer's `line_id` map into the `line_id` -> current-line lookup the lease seam
- * consumes. `null` marks a line the batch created, which carries no identity to resolve yet.
- */
-export function identityPositions(currentIds: readonly (number | null)[]): Map<number, number> {
-  const positions = new Map<number, number>();
-  for (let index = 0; index < currentIds.length; index++) {
-    const lineId = currentIds[index];
-    if (typeof lineId === "number") positions.set(lineId, index + 1);
-  }
-  return positions;
-}
-
 interface BaselineSpan {
   itemIndex: number;
   arrayPos: number;

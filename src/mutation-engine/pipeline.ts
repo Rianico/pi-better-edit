@@ -265,20 +265,11 @@ async function runMutations(
 
   const state = await runMutateLoop({
     path,
-    absolutePath,
     items,
     parsed,
-    originalNormalized,
-    originalLines,
-    originalHashes,
-    served,
-    sessionKey,
-    store: hashStore,
-    retiredHashes: [...loadedRetiredHashes],
+    turn,
     mode,
     spanMode,
-    isPreview,
-    turn,
     ...(options?.signal !== undefined ? { signal: options.signal } : {}),
   });
   if (!isPreview && state.appliedCount > 0) {
@@ -306,21 +297,13 @@ async function runMutations(
   return finalizeMutation({
     state,
     path,
-    absolutePath,
-    originalNormalized,
-    originalLines,
-    originalHashes,
+    turn,
     bom,
     originalEnding,
     effectiveEnding,
     endingCounts,
-    served,
-    isPreview,
-    sessionKey,
-    store: hashStore,
     foreignCuts: materialization.cuts,
     spanMode,
-    turn,
   });
 }
 

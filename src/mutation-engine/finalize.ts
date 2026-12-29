@@ -14,12 +14,10 @@ import {
   type ResolvedEffectiveEol,
   terminatorKindsUsed,
 } from "../eol-config.js";
-import type { HashStore } from "../hash-store.js";
 import { LineTable } from "../hashline/line-table.js";
 import type { ResolvedRange, ServedRow } from "../serve-render.js";
-import { getSnapshotView, isCurrentSnapshotEpoch, rowBoundLoadedViewMeta } from "../snapshot-store";
+import { getSnapshotView } from "../snapshot-store";
 import type { SpanMode } from "../span-mode-config.js";
-import { splitLines } from "../utils.js";
 import type { MutateLoopState } from "./mutate-loop.js";
 import type { TurnFileState } from "./turn-state.js";
 import type { ForeignCutRecord, ProcessedEditFile } from "./types.js";
@@ -27,42 +25,35 @@ import type { ForeignCutRecord, ProcessedEditFile } from "./types.js";
 export interface FinalizeInput {
   state: MutateLoopState;
   path: string;
-  absolutePath: string;
-  originalNormalized: string;
-  originalLines?: readonly string[];
-  originalHashes: string[];
+  /** The one stage context: store, session, served view, preview flag, and the load's original content/lines/hashes all live here. */
+  turn: TurnFileState;
   bom: string;
   originalEnding: LineEnding;
   effectiveEnding: ResolvedEffectiveEol;
   endingCounts: LineEndingCounts;
-  served: (string | null)[];
-  isPreview: boolean;
-  sessionKey: string;
-  store: HashStore;
   foreignCuts: ForeignCutRecord[];
   spanMode: SpanMode;
-  turn?: TurnFileState;
 }
 
 export async function finalizeMutation(input: FinalizeInput): Promise<ProcessedEditFile> {
   const {
     state,
     path,
-    absolutePath,
-    originalNormalized,
-    originalHashes,
+    turn,
     bom,
     originalEnding,
     effectiveEnding,
     endingCounts,
-    served,
-    isPreview,
-    sessionKey,
-    store,
     foreignCuts,
     spanMode,
-    turn,
   } = input;
+  const absolutePath = turn.absolutePath;
+  const store = turn.store;
+  const sessionKey = turn.sessionKey;
+  const isPreview = turn.isPreview;
+  const served = turn.served;
+  const originalNormalized = turn.originalContent;
+  const originalHashes = [...turn.originalHashes];
 
   const changed = changedTerminatorCount(endingCounts, effectiveEnding.value);
   const eolRewriteWarning =
@@ -85,17 +76,13 @@ export async function finalizeMutation(input: FinalizeInput): Promise<ProcessedE
     // Ref: docs/spec/content-addressed-line-identity-mvcc.md — the snapshot committed for this exact content is the identity every read serves, so it outranks an anchor a tombstone just forced away from.
     // Ref: docs/spec/content-addressed-line-identity-mvcc.md — a preview reads the same identity but never cleans up: the corrupt-row policy is "keep", so an unpersisted turn cannot delete a row it never owned.
     const resultSnapshotHash = baseTable.snapshotHash();
-    const threadedMeta = rowBoundLoadedViewMeta(turn?.snapshotView);
+    // Ref: docs/spec/content-addressed-line-identity-mvcc.md — the constructor already validated the load view's identity, epoch, and digest binding against the loaded content; here it is adopted only when that same view names this result (a revert/no-op back to the loaded bytes), never re-validated.
+    const turnView = turn.snapshotView;
     const threadedView =
-      turn?.snapshotView !== undefined &&
-      threadedMeta !== null &&
-      threadedMeta.path === absolutePath &&
-      threadedMeta.snapshotHash === resultSnapshotHash &&
-      threadedMeta.snapshotId === turn.snapshotView.snapshotId &&
-      isCurrentSnapshotEpoch(turn.snapshotView.snapshotHash) &&
-      turn.snapshotView.snapshotHash === resultSnapshotHash &&
-      turn.snapshotView.lineCount === resultHashes.length
-        ? turn.snapshotView
+      turnView !== undefined &&
+      turnView.snapshotHash === resultSnapshotHash &&
+      turnView.lineCount === resultHashes.length
+        ? turnView
         : undefined;
     // Ref: docs/spec/content-addressed-line-identity-mvcc.md — threaded load view preferred when row-brand valid; committed lookup fallback only for revert/noop adoption where result content differs from load content.
     const committedView =
@@ -131,8 +118,9 @@ export async function finalizeMutation(input: FinalizeInput): Promise<ProcessedE
         contentHash: baseTable.snapshotHash(),
         intervals: state.editedIntervals,
         path: absolutePath,
-        ...(turn !== undefined ? { servedCanonDigests: turn.canonDigests } : {}),
-        ...(turn !== undefined ? { servedEvidence: turn.servedEvidence } : {}),
+        servedCanonDigests: turn.canonDigests,
+        servedEvidence: turn.servedEvidence,
+        store,
         // Ref: https://github.com/Rianico/pi-better-edit/issues/422 — lazy provider: a clean edit with no missing served row never pays the canon pass.
         resultCanonHashes: () => baseTable.canonHashes(),
       });
@@ -153,9 +141,7 @@ export async function finalizeMutation(input: FinalizeInput): Promise<ProcessedE
     endLine: state.union.endLine === -Infinity ? 1 : state.union.endLine,
     startHash: state.union.startHash,
     endHash: state.union.endHash,
-    delta:
-      baseTable.lines.length -
-      (turn !== undefined ? turn.originalLineCount : splitLines(originalNormalized).length),
+    delta: baseTable.lines.length - turn.originalLineCount,
   };
 
   return {
@@ -184,7 +170,7 @@ export async function finalizeMutation(input: FinalizeInput): Promise<ProcessedE
     literalDeclarations: state.literalDeclarations,
     foreignCuts,
     resultLineTable: resultTable,
-    ...(input.originalLines !== undefined ? { originalLines: input.originalLines } : {}),
+    originalLines: turn.originalLines,
     ...(snapshotView !== undefined ? { snapshotView } : {}),
     ...(spanMode === "hint" ? { served } : {}),
   };

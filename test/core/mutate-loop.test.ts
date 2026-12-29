@@ -5,6 +5,8 @@ import { loadHashStore } from "../../src/hash-store.js";
 import { initHasher } from "../../src/hashline/hasher.js";
 import { resEdit } from "../../src/hashline/resolve.js";
 import type { MutateLoopInput } from "../../src/mutation-engine/mutate-loop.js";
+import { TurnFileState } from "../../src/mutation-engine/turn-state.js";
+import { createSessionHandle } from "../../src/served-session/session.js";
 import type { NormalizedEditItem } from "../../src/payload-contract.js";
 import {
   anchorRows,
@@ -33,26 +35,34 @@ async function serveFile(cwd: string, content: string): Promise<ServedFile> {
   return { absolutePath: join(cwd, "sample.ts"), hashes, store: await loadHashStore() };
 }
 
-function loopInput(
+async function loopInput(
   served: ServedFile,
   originalNormalized: string,
   items: NormalizedEditItem[],
   parsed: MutateLoopInput["parsed"],
-): MutateLoopInput {
+): Promise<MutateLoopInput> {
+  const handle = createSessionHandle(TEST_SESSION_ID, served.absolutePath, served.store);
+  const canonDigests = await handle.loadCanonDigests().catch(() => []);
+  const blockedHashes = await handle.loadBlockedHashes().catch(() => undefined);
+  const turn = new TurnFileState({
+    store: served.store,
+    sessionKey: TEST_SESSION_ID,
+    absolutePath: served.absolutePath,
+    content: originalNormalized,
+    anchors: served.hashes,
+    served: served.hashes,
+    canonDigests,
+    retiredHashes: [],
+    ...(blockedHashes !== undefined ? { blockedHashes } : {}),
+    isPreview: false,
+  });
   return {
     path: "sample.ts",
-    absolutePath: served.absolutePath,
     items,
     parsed,
-    originalNormalized,
-    originalHashes: served.hashes,
-    served: served.hashes,
-    sessionKey: TEST_SESSION_ID,
-    store: served.store,
-    retiredHashes: [],
+    turn,
     mode: "general",
     spanMode: "hint",
-    isPreview: false,
   };
 }
 
@@ -83,7 +93,7 @@ describe("mutate loop stage (CAND-15)", () => {
         { edit: resEdit({ anchor_from: aaa!, anchor_to: aaa!, text: "bbb", placement: "after" }) },
       ] as const;
 
-      const state = await runMutateLoop(loopInput(served, content, items, [...parsed]));
+      const state = await runMutateLoop(await loopInput(served, content, items, [...parsed]));
 
       expect(state.removedHashes.has(bbb!)).toBe(true);
       expect(state.hashes[1]).not.toBe(bbb);
@@ -104,7 +114,9 @@ describe("mutate loop stage (CAND-15)", () => {
         },
       ];
 
-      const state = await runMutateLoop(loopInput(served, content, items, [{ noopInsert: true }]));
+      const state = await runMutateLoop(
+        await loopInput(served, content, items, [{ noopInsert: true }]),
+      );
 
       expect(state.noopCount).toBe(1);
       expect(state.warnings.filter((warning) => warning.includes("W_NOOP_INSERT"))).toHaveLength(1);
@@ -139,7 +151,7 @@ describe("mutate loop stage (CAND-15)", () => {
         },
       ];
 
-      const state = await runMutateLoop(loopInput(served, content, items, parsed));
+      const state = await runMutateLoop(await loopInput(served, content, items, parsed));
 
       expect(state.editedIntervals).toHaveLength(2);
       const retiredSource = state.editedIntervals[1]!;

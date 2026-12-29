@@ -126,19 +126,27 @@ export class TurnFileState {
   readonly store: HashStore;
   readonly sessionKey: string;
   readonly absolutePath: string;
+  /** The normalized pre-batch content this turn loaded; the mutate loop diffs its working buffer against it to know the buffer changed. */
+  readonly originalContent: string;
+  /** The pre-batch lines and anchors, frozen at construction: `advance` replaces the table, these never move. */
+  readonly originalLines: readonly string[];
+  readonly originalHashes: readonly string[];
   readonly served: (string | null)[];
   readonly canonDigests: (string | null)[];
   readonly servedEvidence: ServedAnchorEvidence;
   readonly blockedHashes: Set<string>;
+  /** The load-alignment retirements alone, before the batch grows `blockedHashes` with its own removals. */
+  readonly retiredHashes: ReadonlySet<string>;
   readonly isPreview: boolean;
   /** The load view this state actually consumed (branded, hash-equal, digest-verified #453 round-2); `undefined` when seeding fell back to lookup/fresh hashing. Threaded to finalize/upsert. */
   readonly snapshotView: LoadedSnapshotView | undefined;
   private readonly leasedPositions = new Map<number, number>();
+  /** Pre-batch line_id -> pre-batch line, frozen at construction; the changed-buffer refusal's baseline mapping. */
+  private readonly baselineLineById = new Map<number, number>();
   private readonly leaseSource: LeaseSpanSource;
   private table: LineTable;
   private pathSeedCache: number | undefined;
   readonly originalLineCount: number;
-
   constructor(input: TurnFileStateInput) {
     this.store = input.store;
     this.sessionKey = input.sessionKey;
@@ -147,6 +155,7 @@ export class TurnFileState {
     this.canonDigests = input.canonDigests;
     this.isPreview = input.isPreview === true;
     this.servedEvidence = buildServedAnchorEvidence(input.served, input.canonDigests);
+    this.retiredHashes = new Set<string>(input.retiredHashes ?? []);
     this.blockedHashes = new Set<string>();
     if (input.retiredHashes !== undefined) {
       for (const hash of input.retiredHashes) this.blockedHashes.add(hash);
@@ -209,6 +218,13 @@ export class TurnFileState {
       ...(canonSeed !== undefined ? { canonHashes: canonSeed } : {}),
       ...(rawSeed !== undefined ? { rawHashes: rawSeed } : {}),
     });
+    this.originalContent = input.content;
+    this.originalLines = this.table.lines;
+    this.originalHashes = this.table.anchors;
+    for (let index = 0; index < lineIds.length; index++) {
+      const id = lineIds[index];
+      if (typeof id === "number") this.baselineLineById.set(id, index + 1);
+    }
 
     const byAnchor = activeLeasesByAnchor(this.store, this.sessionKey, this.absolutePath);
     const leasedIds = new Set<number>();
@@ -259,5 +275,16 @@ export class TurnFileState {
       }
     }
     this.table = next;
+  }
+  /**
+   * Maps a working-buffer line to its pre-batch line through line identity: `undefined` for a
+   * line the batch created, and always `undefined` in preview (the buffer never becomes the
+   * baseline there). Callers gate on the buffer having changed, as the changed-batch-buffer
+   * refusal (ADR-0004) only applies once an earlier item rewrote it.
+   */
+  baselineLineOf(bufferLine: number): number | undefined {
+    if (this.isPreview) return undefined;
+    const id = this.table.lineIds[bufferLine - 1];
+    return typeof id === "number" ? this.baselineLineById.get(id) : undefined;
   }
 }
