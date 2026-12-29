@@ -1,5 +1,5 @@
 import { stripBOM, toLF } from "../edit-diff.js";
-import { applySliceOps, isSliceOp } from "../bash-classifier.js";
+import { applySliceOps, classifyBashCommand, isSliceOp } from "../bash-classifier.js";
 import { resolveTarget as defaultResolveTarget } from "../fs-write.js";
 import { toCwd as defaultToCwd } from "../paths.js";
 import { valAccess as defaultValAccess } from "../validation.js";
@@ -11,7 +11,7 @@ import { runDisplayTransform as defaultRunDisplayTransform } from "../bash-displ
 import { recordDiffServes } from "../served-session/serve-commit.js";
 import { sessionKeyFor as defaultSessionKeyFor } from "../served-session/session.js";
 import { resolveBashViewMode } from "../bash-view-config.js";
-import { bashBanner } from "../bash-view-banner.js";
+import { bashBanner } from "./bash-view-banner.js";
 import { reportDiagnostic, reportWarning } from "../diagnostics.js";
 import { DomainError } from "../domain-errors.js";
 import type { Decision } from "../bash-conversion/decide.js";
@@ -25,8 +25,8 @@ import {
   handleBashRecursiveSearch,
   handleBashSearch,
 } from "./bash-search.js";
-import { applySliceToServedRows, singleTextBlock } from "./bash-parse.js";
-import { resolveSegmentFile } from "./bash-target.js";
+import { numberedLine, singleTextBlock } from "./bash-parse.js";
+import { loadTextTarget } from "./bash-target.js";
 import type { BashDeps, ServedBlocks, ToolContext, ToolResultEvent } from "./types.js";
 
 function bashDefaults(): BashDeps {
@@ -169,14 +169,12 @@ async function segmentExpectedVariants(
     return [segment.glue.expectedText];
   }
   if (segment.kind === "view") {
-    const resolved = await resolveSegmentFile(deps, segment.filePath, effCwd);
-    if (resolved === undefined) return undefined;
+    const resolved = await loadTextTarget(deps, segment.filePath, effCwd);
+    if (resolved?.kind !== "text") return undefined;
     const intervals = applySliceOps(segment.ops.filter(isSliceOp), resolved.allLines.length);
     if (segment.lineNumbered === true) {
       if (intervals.length === 0) return [""];
-      const numbered = resolved.allLines.map(
-        (line, index) => `${String(index + 1).padStart(6)}\t${line}`,
-      );
+      const numbered = resolved.allLines.map((line, index) => numberedLine(index + 1, line));
       return variantsOf(numbered.join("\n"));
     }
     if (intervals.length === 0) return [""];
@@ -188,20 +186,22 @@ async function segmentExpectedVariants(
   if (family.kind !== "pureSearch") return undefined;
   // Ref: docs/.archive_adrs/0048-bash-serve-admission-display-context-compound.md
   if (family.search.context !== undefined) return undefined;
-  const resolved = await resolveSegmentFile(deps, family.search.filePath, effCwd);
-  if (resolved === undefined) return undefined;
+  const resolved = await loadTextTarget(deps, family.search.filePath, effCwd);
+  if (resolved?.kind !== "text") return undefined;
   const rows: ServedRow[] = [];
-  for (let i = 0; i < resolved.diskLines.length; i++) {
-    const content = resolved.diskLines[i];
+  for (let i = 0; i < resolved.allLines.length; i++) {
+    const content = resolved.allLines[i];
     if (content === undefined || !content.includes(family.search.pattern)) continue;
     const hash = resolved.fileHashes[i];
     if (hash === undefined) return undefined;
     rows.push({ position: i, hash });
   }
-  const shown = applySliceToServedRows(rows, family.search.sliceOps ?? []);
+  const shown = applySliceOps(family.search.sliceOps ?? [], rows.length).flatMap((iv) =>
+    rows.slice(iv.lo - 1, iv.hi),
+  );
   if (shown.length === 0) return [""];
   const text = shown
-    .map((row) => `${row.position + 1}:${resolved.diskLines[row.position]}`)
+    .map((row) => `${row.position + 1}:${resolved.allLines[row.position]}`)
     .join("\n");
   return variantsOf(text);
 }
@@ -269,7 +269,6 @@ async function handleBash(
     return undefined;
   }
   try {
-    const { classifyBashCommand } = await import("../bash-classifier.js");
     const conversion: Decision = classifyBashCommand(command);
     return await renderDecision(deps, event, ctx, conversion);
   } catch (error) {

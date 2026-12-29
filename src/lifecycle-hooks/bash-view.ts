@@ -1,18 +1,13 @@
 import { DEFAULT_MAX_BYTES } from "@earendil-works/pi-coding-agent";
 import { stripBOM, toLF } from "../edit-diff.js";
-import {
-  AUTO_READ_MAX,
-  MAX_READ_WINDOWS,
-  SEARCH_MAX_MATCHES,
-  SERVED_MAX_LINES,
-} from "../constants.js";
+import { AUTO_READ_MAX, MAX_READ_WINDOWS, SEARCH_MAX_MATCHES } from "../constants.js";
 import { fmtServedRows, type ServedRow } from "../serve-render.js";
-import { commitServe } from "../served-session/serve-commit.js";
-import { snapshotHashFor } from "../snapshot-store";
-import { BASH_VIEW_LABEL } from "../bash-view-banner.js";
+import { BASH_VIEW_LABEL } from "./bash-view-banner.js";
 import { formatPageHeader } from "../file-content/served-header.js";
+import { applySliceOps, applyViewOps, isContentOp, isSliceOp } from "../bash-classifier.js";
 import type { ContentLine, DisplayTransform, ViewOp } from "../bash-classifier.js";
-import { notifyBashViewOnce } from "./bash-notice.js";
+import { commitBashServe } from "./bash-serve.js";
+import { loadTextTarget } from "./bash-target.js";
 import { singleTextBlock } from "./bash-parse.js";
 import type { BashDeps, ServedBlocks, ToolContext, ToolResultEvent } from "./types.js";
 
@@ -78,28 +73,13 @@ export async function servePureViewBlock(
 ): Promise<{ content: ServedBlocks } | undefined> {
   const { filePath, baseDir, ops, lineNumbered, display } = view;
   const isNumbered = lineNumbered === true;
-  const { applySliceOps, isContentOp, isSliceOp } = await import("../bash-classifier.js");
   if (isNumbered && ops.length !== 0) return undefined;
   if (display !== undefined && (isNumbered || ops.some(isContentOp))) return undefined;
   // Ref: docs/.archive_adrs/0033-bash-view-interception.md
   const effCwd = baseDir === undefined ? ctx.cwd : deps.toCwd(baseDir, ctx.cwd);
-  const resolvedPath = await deps.resolveTarget(deps.toCwd(filePath, effCwd));
-  await deps.valAccess(resolvedPath, filePath);
-  const file = await deps.loadFileKindAndText(resolvedPath, {
-    maxLines: SERVED_MAX_LINES,
-    displayPath: filePath,
-  });
-  if (file.kind !== "text") return undefined;
-  const { normalized, fileHashes, absolutePath, originalEnding } = await deps.readNormFile(
-    filePath,
-    effCwd,
-    {
-      maxLines: SERVED_MAX_LINES,
-      preloadedFile: file,
-    },
-  );
-  // Ref: docs/.archive_adrs/0033-bash-view-interception.md
-  const allLines = deps.visLines(normalized);
+  const loaded = await loadTextTarget(deps, filePath, effCwd);
+  if (loaded?.kind !== "text") return undefined;
+  const { normalized, fileHashes, absolutePath, originalEnding, allLines } = loaded;
   if (ops.some(isContentOp)) {
     return await serveContentView(deps, event, ctx, {
       filePath,
@@ -124,7 +104,7 @@ export async function servePureViewBlock(
   if (display !== undefined) {
     // Ref: docs/.archive_adrs/0048-bash-serve-admission-display-context-compound.md
     if (originalEnding === "\r") return undefined;
-    const rawContent = file.text;
+    const rawContent = loaded.text;
     if (rawContent.replace(/\r\n/g, "").includes("\r")) return undefined;
     const rawLines = rawContent.split("\n");
     const rawSelected: string[] = [];
@@ -165,21 +145,10 @@ export async function servePureViewBlock(
   // Ref: docs/.archive_adrs/0033-bash-view-interception.md
   if (preview.truncation !== undefined) return undefined;
   if (preview.served.length === 0) return undefined;
-  const sessionKey = deps.sessionKeyFor(ctx);
   // Ref: docs/.archive_adrs/0033-bash-view-interception.md
-  await commitServe({
-    sessionKey,
-    path: absolutePath,
-    servedRows: preview.served,
-    contentHash: snapshotHashFor(normalized),
-    spans: { kind: "rows" },
-    source: "auto-read",
-    content: normalized,
-    record: { kind: "diff" },
-    recorder: deps.recordDiffServes,
-  });
-  // Ref: docs/.archive_adrs/0033-bash-view-interception.md
-  notifyBashViewOnce(ctx, sessionKey);
+  await commitBashServe(deps, ctx, [
+    { path: absolutePath, servedRows: preview.served, content: normalized },
+  ]);
   const [firstInterval] = intervals;
   const lastInterval = intervals[intervals.length - 1];
   const header = formatPageHeader({
@@ -210,7 +179,6 @@ async function serveContentView(
     observedText?: string | undefined;
   },
 ): Promise<{ content: ServedBlocks } | undefined> {
-  const { applyViewOps } = await import("../bash-classifier.js");
   const stdoutText = input.observedText ?? singleTextBlock(event);
   if (stdoutText === undefined) return undefined;
   const observedText = toLF(stripBOM(stdoutText).text);
@@ -235,19 +203,9 @@ async function serveContentView(
     if (hash === undefined) return undefined;
     servedRows.push({ position: entry.line - 1, hash });
   }
-  const sessionKey = deps.sessionKeyFor(ctx);
-  await commitServe({
-    sessionKey,
-    path: input.absolutePath,
-    servedRows,
-    contentHash: snapshotHashFor(input.normalized),
-    spans: { kind: "rows" },
-    source: "auto-read",
-    content: input.normalized,
-    record: { kind: "diff" },
-    recorder: deps.recordDiffServes,
-  });
-  notifyBashViewOnce(ctx, sessionKey);
+  await commitBashServe(deps, ctx, [
+    { path: input.absolutePath, servedRows, content: input.normalized },
+  ]);
   const count = servedRows.length;
   return {
     content: [

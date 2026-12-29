@@ -16,7 +16,7 @@ import {
   sessionKeyFor as defaultSessionKeyFor,
 } from "../served-session/session.js";
 import { snapshotHashFor } from "../snapshot-store";
-import { BASH_AUTO_READ_LABEL } from "../bash-view-banner.js";
+import { BASH_AUTO_READ_LABEL } from "./bash-view-banner.js";
 import { formatPageHeader } from "../file-content/served-header.js";
 import { readNormFile as defaultReadNormFile } from "../file-reader.js";
 import { loadFileKindAndText as defaultLoadFileKindAndText } from "../file-kind.js";

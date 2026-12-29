@@ -1,25 +1,22 @@
 import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { stripBOM, toLF } from "../edit-diff.js";
-import { commitServe } from "../served-session/serve-commit.js";
-import { snapshotHashFor } from "../snapshot-store";
-import { bashBanner } from "../bash-view-banner.js";
+import { bashBanner } from "./bash-view-banner.js";
 import { fmtServedRows, type ServedRow } from "../serve-render.js";
 import {
   BASH_SEARCH_MAX_FILES,
   BASH_SEARCH_WALK_MAX_FILES,
   SEARCH_MAX_MATCHES,
-  SERVED_MAX_LINES,
 } from "../constants.js";
+import { applySliceOps } from "../bash-classifier.js";
 import type {
   BashFilesList,
   BashMultiSearch,
   BashRecursiveSearch,
   BashSearch,
 } from "../bash-classifier.js";
-import { notifyBashViewOnce } from "./bash-notice.js";
+import { commitBashServe } from "./bash-serve.js";
 import {
-  applySliceToServedRows,
   isWalkableDirName,
   parseSearchStdout,
   parseTripleStdout,
@@ -154,7 +151,7 @@ async function serveMatchTriples(
   for (const [resolved, rows] of grouped) {
     const display = input.admitted.get(resolved) ?? resolved;
     const target = await loadTextTarget(deps, display, input.effCwd);
-    if (target === undefined) return undefined;
+    if (target?.kind !== "text") return undefined;
     const servedRows: ServedRow[] = [];
     for (const row of rows) {
       // Ref: docs/.archive_adrs/0033-bash-view-interception.md
@@ -163,28 +160,30 @@ async function serveMatchTriples(
       if (hash === undefined) return undefined;
       servedRows.push({ position: row.line - 1, hash });
     }
-    verified.push({ display, ...target, servedRows });
+    verified.push({
+      display,
+      absolutePath: target.absolutePath,
+      normalized: target.normalized,
+      allLines: target.allLines,
+      servedRows,
+    });
   }
-  const sessionKey = deps.sessionKeyFor(ctx);
   const blocks: string[] = [];
   for (const group of verified) {
-    await commitServe({
-      sessionKey,
-      path: group.absolutePath,
-      servedRows: group.servedRows,
-      contentHash: snapshotHashFor(group.normalized),
-      spans: { kind: "rows" },
-      source: "auto-read",
-      content: group.normalized,
-      record: { kind: "diff" },
-      recorder: deps.recordDiffServes,
-    });
     const count = group.servedRows.length;
     blocks.push(
       `[${group.display} (${count} ${count === 1 ? "match" : "matches"})]\n${fmtServedRows(group.servedRows, group.allLines)}`,
     );
   }
-  notifyBashViewOnce(ctx, sessionKey);
+  await commitBashServe(
+    deps,
+    ctx,
+    verified.map((group) => ({
+      path: group.absolutePath,
+      servedRows: group.servedRows,
+      content: group.normalized,
+    })),
+  );
   return {
     content: [{ type: "text", text: `${bashBanner("search")}\n${blocks.join("\n")}` }],
   };
@@ -254,13 +253,8 @@ export async function handleBashSearch(
   observedText?: string,
 ): Promise<{ content: ServedBlocks } | undefined> {
   const effCwd = search.baseDir === undefined ? ctx.cwd : deps.toCwd(search.baseDir, ctx.cwd);
-  const resolvedPath = await deps.resolveTarget(deps.toCwd(search.filePath, effCwd));
-  await deps.valAccess(resolvedPath, search.filePath);
-  const file = await deps.loadFileKindAndText(resolvedPath, {
-    maxLines: SERVED_MAX_LINES,
-    displayPath: search.filePath,
-  });
-  if (file.kind === "directory") {
+  const loaded = await loadTextTarget(deps, search.filePath, effCwd);
+  if (loaded?.kind === "directory") {
     if (search.program !== "rg") return undefined;
     return await handleBashRecursiveSearch(deps, event, ctx, {
       program: "rg",
@@ -270,7 +264,7 @@ export async function handleBashSearch(
       ...(search.baseDir !== undefined ? { baseDir: search.baseDir } : {}),
     });
   }
-  if (file.kind !== "text") return undefined;
+  if (loaded?.kind !== "text") return undefined;
   const stdoutText = observedText ?? singleTextBlock(event);
   if (stdoutText === undefined) return undefined;
   const rows = parseSearchStdout(
@@ -284,15 +278,7 @@ export async function handleBashSearch(
   for (let i = 1; i < rows.length; i++) {
     if (rows[i]!.line <= rows[i - 1]!.line) return undefined;
   }
-  const { normalized, fileHashes, absolutePath } = await deps.readNormFile(
-    search.filePath,
-    effCwd,
-    {
-      maxLines: SERVED_MAX_LINES,
-      preloadedFile: file,
-    },
-  );
-  const diskLines = deps.visLines(normalized);
+  const { normalized, fileHashes, absolutePath, allLines: diskLines } = loaded;
   const servedRows: ServedRow[] = [];
   for (const { line, content } of rows) {
     if (diskLines[line - 1] !== content) return undefined;
@@ -301,30 +287,22 @@ export async function handleBashSearch(
     servedRows.push({ position: line - 1, hash });
   }
   // Ref: docs/.archive_adrs/0039-compound-bash-view-interception.md
-  const shownRows = applySliceToServedRows(servedRows, search.sliceOps ?? []);
+  const shownRows = applySliceOps(search.sliceOps ?? [], servedRows.length).flatMap((iv) =>
+    servedRows.slice(iv.lo - 1, iv.hi),
+  );
   if (shownRows.length === 0) return undefined;
   // Ref: docs/.archive_adrs/0048-bash-serve-admission-display-context-compound.md
   const shownMatchRows = shownRows.filter((row) => matchLines.has(row.position + 1)).length;
   const shownContextRows = shownRows.length - shownMatchRows;
-  const sessionKey = deps.sessionKeyFor(ctx);
-  await commitServe({
-    sessionKey,
-    path: absolutePath,
-    servedRows: shownRows,
-    contentHash: snapshotHashFor(normalized),
-    spans: { kind: "rows" },
-    source: "auto-read",
-    content: normalized,
-    record: { kind: "diff" },
-    recorder: deps.recordDiffServes,
-  });
   const matchNoun = shownMatchRows === 1 ? "match" : "matches";
   const contextNoun = shownContextRows === 1 ? "line" : "lines";
   const matches = `${shownMatchRows} ${matchNoun}`;
   const count =
     shownContextRows === 0 ? matches : `${matches}, ${shownContextRows} context ${contextNoun}`;
   const header = `${bashBanner("search")}\n[${search.filePath} (${count})]`;
-  notifyBashViewOnce(ctx, sessionKey);
+  await commitBashServe(deps, ctx, [
+    { path: absolutePath, servedRows: shownRows, content: normalized },
+  ]);
   return {
     content: [{ type: "text", text: `${header}\n${fmtServedRows(shownRows, diskLines)}` }],
   };

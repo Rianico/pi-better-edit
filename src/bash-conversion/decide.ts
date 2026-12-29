@@ -23,53 +23,27 @@ import {
   isSemicolonStatementChain,
   parseGlueSegment,
   parseInertTail,
-} from "../bash-classifier.js";
+} from "./segment.js";
 import type {
   BashClass,
   BashMultiView,
+  DeclineReason,
   CompoundSegment,
   SearchFamily,
   SearchSeg,
   SearchProgram,
   Segment,
   ViewSeg,
-} from "../bash-classifier.js";
+} from "./segment.js";
 
 /** Box for the line-number injection offsets (docs/.archive_adrs/0033-bash-view-interception.md D5): the terminal search records its program token end while the chain walk runs, so the rewriter splices without re-deriving. */
 export interface LocatedBox {
   searchNameEnds?: Array<{ end: number; program: SearchProgram; lineNumbered: boolean }>;
 }
 
-/** Closed decline vocabulary: every user-visible reason string, byte-identical to the chain. */
-export type DeclineReason =
-  | "empty"
-  | "parse-error"
-  | "multi-statement"
-  | "background"
-  | "non-and-chain"
-  | "compound-top"
-  | "compound-andor-operand"
-  | "chain-too-long"
-  | "compound-segment"
-  | "non-literal-command"
-  | `unsupported-command:${string}`
-  | "unsupported-pipeline"
-  | "post-block-cd"
-  | "post-view-cd"
-  | "multi-cd"
-  | "multi-view"
-  | "no-view";
-
-/** The conversion verdict: the `BashClass` shapes with the reason vocabulary closed. */
-export type Decision =
-  | { kind: "passThrough"; reason: DeclineReason }
-  | Extract<BashClass, { kind: "pureView" }>
-  | Extract<BashClass, { kind: "pureMultiView" }>
-  | Extract<BashClass, { kind: "pureSearch" }>
-  | Extract<BashClass, { kind: "pureMultiSearch" }>
-  | Extract<BashClass, { kind: "pureRecursiveSearch" }>
-  | Extract<BashClass, { kind: "pureFilesList" }>
-  | Extract<BashClass, { kind: "pureCompound" }>;
+/** The conversion verdict is the one `BashClass` union from the segment leaf: its `passThrough` arm already carries the closed `DeclineReason` vocabulary, so `Decision` is an alias, not a second union. */
+export type Decision = BashClass;
+export type { DeclineReason } from "./segment.js";
 
 /** `run` returns this to stop rule evaluation for the current statement/segment and advance the walk (the transcribed `continue`). */
 const ADVANCE = "advance" as const;

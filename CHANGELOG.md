@@ -10,6 +10,8 @@
 
 * **read:** unwrap the dead multi-file scaffolding in the single-file read pipeline (`OrderedOutcome`/`routedContent` and the 1-element result loops) into a linear admit→plan→load→render→record flow, move the outline fold helpers (`outlineFoldRanges`, `outlineFoldMarkerWindows`) into the read-plan seam, and import `fmtReadPreview` directly from `file-content/preview` in the bash/write lifecycle hooks and tests; observable behaviour (truncation, warnings, outline folds, recording, retired-shape history rendering) is unchanged.
 
+* **bash:** break the bash-classifier/decide import cycle by moving the pure AST segment parser, slice algebra, and single BashClass union (closed DeclineReason) into a bash-conversion leaf that decide imports, unify the text-target loader and bash serve epilogue across view/multiview/search, share the numbered-line formatter, and fold the banner module into lifecycle-hooks; observable behaviour and frozen banner/refusal strings are unchanged.
+
 ## [2.26.0] - 2026-12-28
 
 ### Features
