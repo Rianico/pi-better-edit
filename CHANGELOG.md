@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Bug Fixes
+
+* **read:** restore fail-closed malformed-window handling in the read-expansion providers — a shared finite-number `isOffsetWindow` guard declines anchor-shaped, keyless, and NaN/Infinity windows with `provider_declined` in all four providers instead of fabricating spans, and the provider-contract arch guard now catches outline types imported from `ast-provider` and re-exported from consumer modules.
+
 ## [2.26.0] - 2026-12-28
 
 ### Features

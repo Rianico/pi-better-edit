@@ -59,7 +59,11 @@ import { endingName, resolveEffectiveEolFromCounts, terminatorKindsUsed } from "
 import { formatReadWarning } from "./domain-errors.js";
 import type { LineEndingCounts } from "./edit-diff.js";
 import { visibleLineTotal, walkLines } from "./file-content/line-walker.js";
-import type { SpanProvider } from "./read-expansion/provider-contract.js";
+import type {
+  OutlineCapableProvider,
+  OutlineSymbol,
+  SpanProvider,
+} from "./read-expansion/provider-contract.js";
 import type { OutlineFoldRange } from "./hashline/resolve.js";
 
 /**
@@ -91,7 +95,6 @@ function outlineFoldMarkerWindows(
   );
 }
 
-import type { OutlineSymbol } from "./read-expansion/ast-provider.js";
 import {
   formatOutlineRowDescription,
   formatOutlineRowHeader,
@@ -574,7 +577,10 @@ async function prepareReadPage(input: ReadPageInput): Promise<ReadPageOutcome> {
  * The span provider is optional: without one no expansion happens, and a provider that answers
  * `null` leaves the read exactly as it would be without it.
  */
-export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvider }): void {
+export function regRead(
+  pi: ExtensionAPI,
+  options?: { spanProvider?: SpanProvider & Partial<OutlineCapableProvider> },
+): void {
   const spanProvider = options?.spanProvider;
   pi.on?.("session_start", (_event, ctx) => {
     if (ctx.cwd === undefined || resolveSelectionRangeMode(ctx.cwd) === "off") return;
@@ -663,11 +669,7 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
           abortIf(signal);
           const mode = request.mode;
           // Ref: docs/adr/0016-outline-mode-point-anchors.md
-          const outlineOf = (
-            spanProvider as
-              | { outline?: (file: string) => Promise<readonly OutlineSymbol[]> }
-              | undefined
-          )?.outline;
+          const outlineOf = spanProvider?.outline;
           const outlineSymbols =
             mode === "outline" ? ((await outlineOf?.(toCwd(request.file, cwd))) ?? []) : undefined;
           const cap = mode !== "verbatim" ? { maxLines } : {};

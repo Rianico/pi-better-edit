@@ -3,7 +3,7 @@ import { readFile } from "fs/promises";
 import { readEnvelope } from "../../src/error-envelope.js";
 import { regEdit } from "../../src/edit";
 import { regRead } from "../../src/read";
-import type { OutlineSymbol } from "../../src/read-expansion/ast-provider";
+import type { OutlineSymbol } from "../../src/read-expansion/provider-contract";
 import {
   anchorRows,
   extractHash,

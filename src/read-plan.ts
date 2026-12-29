@@ -6,7 +6,7 @@
  *
  * Ref: docs/adr/0016-outline-mode-point-anchors.md
  */
-import type { OutlineSymbol } from "./read-expansion/ast-provider.js";
+import type { OutlineSymbol } from "./read-expansion/provider-contract.js";
 import {
   OUTLINE_IGNORED_WINDOWS_WARNING,
   planWindows,

@@ -5,7 +5,7 @@ import {
   type AdmittedRequest,
   type RenderMode,
 } from "../../src/file-content/admission";
-import type { OutlineSymbol } from "../../src/read-expansion/ast-provider";
+import type { OutlineSymbol } from "../../src/read-expansion/provider-contract";
 import {
   needsTextForAnchorWindows,
   noteWanted,
