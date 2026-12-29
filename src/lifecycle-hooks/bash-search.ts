@@ -4,7 +4,7 @@ import { stripBOM, toLF } from "../edit-diff.js";
 import { commitServe } from "../served-session/serve-commit.js";
 import { snapshotHashFor } from "../snapshot-store";
 import { bashBanner } from "../bash-view-banner.js";
-import { fmtServedRows, type ServedRow } from "../served-session/serve-render.js";
+import { fmtServedRows, type ServedRow } from "../serve-render.js";
 import {
   BASH_SEARCH_MAX_FILES,
   BASH_SEARCH_WALK_MAX_FILES,

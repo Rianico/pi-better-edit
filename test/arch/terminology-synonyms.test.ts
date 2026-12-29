@@ -181,16 +181,10 @@ describe("GLOSSARY.md terminology — forbidden synonyms stay out of src/", () =
     expect(apply).toContain("E_SUSPICIOUS_TEXT");
     expect(apply).toContain("findServedHashEcho");
     expect(apply).not.toContain("findEditHashEcho");
-    expect(readFileSync("src/served-session/serve-render.ts", "utf-8")).toContain(
-      "ServedHashEchoError",
-    );
-    expect(readFileSync("src/served-session/serve-render.ts", "utf-8")).not.toContain(
-      "EditHashEchoError",
-    );
+    expect(readFileSync("src/serve-render.ts", "utf-8")).toContain("ServedHashEchoError");
+    expect(readFileSync("src/serve-render.ts", "utf-8")).not.toContain("EditHashEchoError");
     expect(readFileSync("src/hashline/resolve.ts", "utf-8")).toContain("resolveLineIdentity");
-    expect(readFileSync("src/served-session/serve-render.ts", "utf-8")).toMatch(
-      /served-range[\s*]+staleness/,
-    );
+    expect(readFileSync("src/serve-render.ts", "utf-8")).toMatch(/served-range[\s*]+staleness/);
   });
 });
 

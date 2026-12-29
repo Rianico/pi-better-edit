@@ -16,7 +16,7 @@ import { reportDiagnostic, reportWarning } from "../diagnostics.js";
 import { DomainError } from "../domain-errors.js";
 import type { Decision } from "../bash-conversion/decide.js";
 import type { CompoundSegment } from "../bash-classifier.js";
-import type { ServedRow } from "../served-session/serve-render.js";
+import type { ServedRow } from "../serve-render.js";
 import { servePureViewBlock } from "./bash-view.js";
 import { handleBashMultiView } from "./bash-multiview.js";
 import {

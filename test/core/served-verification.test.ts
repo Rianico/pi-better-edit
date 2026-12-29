@@ -6,7 +6,7 @@ import {
   denseServeRows,
   fmtServedRows,
   servedPositionsOf,
-} from "../../src/served-session/serve-render";
+} from "../../src/serve-render";
 
 beforeAll(async () => {
   await initHasher();

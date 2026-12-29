@@ -1,6 +1,6 @@
 import { assertNever } from "../utils.js";
 import { SEARCH_MAX_MATCHES, SEARCH_MAX_TOTAL_ROWS } from "../constants.js";
-import type { ServedRow } from "../served-session/serve-render.js";
+import type { ServedRow } from "../serve-render.js";
 import type { BashSearchContext, SliceOp } from "../bash-classifier.js";
 import type { ToolResultEvent } from "./types.js";
 

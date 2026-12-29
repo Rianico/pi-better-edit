@@ -14,7 +14,7 @@ import type { LineTable } from "../hashline/line-table.js";
 import { type HEdit, type NEdit } from "../hashline/resolve.js";
 import { runNoopPolicy } from "../noop-guard.js";
 import type { DesiredContent, NormalizedEditItem } from "../payload-contract.js";
-import { buildNeverServedEditHint, type ResolvedRange } from "../served-session/serve-render.js";
+import { buildNeverServedEditHint, type ResolvedRange } from "../serve-render.js";
 import { createSessionHandle } from "../served-session/session.js";
 import { snapshotHashFor } from "../snapshot-store";
 import type { SpanMode } from "../span-mode-config.js";

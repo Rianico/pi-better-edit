@@ -256,17 +256,10 @@ function collectGarbage(
       [servedLeaseExpiryCutoff(now)],
       batchSize,
     );
-    // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — reclaim chunks orphaned by the snapshot deletes above in the same GC pass (shared chunks survive via the manifest scan); guarded so pre-chunked stores skip instead of failing the pass.
+    // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — reclaim chunks orphaned by the snapshot deletes above in the same GC pass (shared chunks survive via the manifest scan); reclaim itself no-ops on pre-chunked stores.
     let lineageBytes = 0;
     try {
-      const hasChunks =
-        db
-          .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'lineage_chunks'")
-          .get() !== undefined &&
-        (db.prepare("PRAGMA table_info(file_snapshots)").all() as { name?: unknown }[]).some(
-          (column) => column.name === "lineage_mode",
-        );
-      if (hasChunks) lineageBytes = reclaimUnreferencedLineageChunks(db).bytes;
+      lineageBytes = reclaimUnreferencedLineageChunks(db).bytes;
     } catch (error) {
       reportDiagnostic("store-janitor", "[store-janitor] lineage chunk reclaim skipped:", error);
     }

@@ -3,7 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { initHasher, lineHashes } from "../../src/hashline/hash-identity.js";
 import { applyEdit } from "../../src/hashline/apply.js";
-import type { ServedRow } from "../../src/served-session/serve-render";
+import type { ServedRow } from "../../src/serve-render";
 import {
   withTempFile,
   withTempDir,

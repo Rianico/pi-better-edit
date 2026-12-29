@@ -7,14 +7,9 @@
  * `substr` slice fetch.
  */
 import type { DatabaseSync } from "node:sqlite";
-import { isAnchorCode, isAnchorSpelling } from "./hashline/alphabet.js";
-import { reportDiagnostic } from "./diagnostics.js";
+import { isAnchorCode } from "./hashline/alphabet.js";
 import { SERVED_MAX_LINES } from "./constants.js";
-import {
-  beginTransaction,
-  registerPostRollbackHook,
-  withTransaction,
-} from "./store-kernel/index.js";
+import { registerPostRollbackHook, withTransaction } from "./store-kernel/transaction.js";
 
 export const SNAPSHOT_LINEAGE_BYTES_PER_LINE = 16;
 
@@ -1915,6 +1910,15 @@ export function reclaimUnreferencedLineageChunks(db: DatabaseSync): {
   chunks: number;
   bytes: number;
 } {
+  // Ref: docs/adr/0005-store-janitor-two-root-lifecycle.md — schema readiness lives here, not in callers: a store without the chunked tables/column has nothing to reclaim (the janitor probe's old no-op).
+
+  if (
+    !lineageTableExists(db, "file_snapshots") ||
+    !lineageTableExists(db, "lineage_chunks") ||
+    !lineageColumnExists(db, "file_snapshots", "lineage_mode")
+  ) {
+    return { chunks: 0, bytes: 0 };
+  }
   // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — scan + deletes run in ONE BEGIN IMMEDIATE when the caller is not already in a transaction: a concurrent commit cannot reference a scanned-orphan chunk between the scan and its DELETE. Callers already in a transaction (vacuum) join theirs.
   return withTransaction(
     db,
@@ -1941,334 +1945,53 @@ export function reclaimUnreferencedLineageChunks(db: DatabaseSync): {
   );
 }
 
-function parseLegacyDigest(value: unknown): number | null {
-  if (typeof value !== "string" || !/^\d+$/.test(value)) return null;
-  const parsed = Number(value);
-  if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > 0xffffffff) return null;
-  return parsed >>> 0;
-}
-
-function parseLegacyLineId(value: unknown): number | null {
-  if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 0xffffffff) {
-    return null;
-  }
-  return value >>> 0;
-}
-
-function tableExists(db: DatabaseSync, table: string): boolean {
+function lineageTableExists(db: DatabaseSync, table: string): boolean {
   const row = db
     .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?")
     .get(table) as { name?: string } | undefined;
   return row?.name === table;
 }
 
-function columnExists(db: DatabaseSync, table: string, column: string): boolean {
+function lineageColumnExists(db: DatabaseSync, table: string, column: string): boolean {
   const rows = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
   return rows.some((row) => row.name === column);
 }
 
-interface LegacyLineageRow {
+/** The one snapshot-row-by-id lookup shared by the snapshot store and the served session. */
+export interface SnapshotLineageRow {
   snapshot_id: number;
-  line_number: number;
-  line_id: unknown;
-  canon_hash: unknown;
-  raw_hash: unknown;
-  anchor: unknown;
-}
-
-interface SnapshotTarget {
-  snapshotId: number;
-  path: string;
-  snapshotHash: string;
-  reason: string;
-}
-
-interface PendingSnapshot {
-  path: string;
-  snapshotHash: string;
-  lineCount: number;
-}
-
-interface PackedRepairRow {
-  snapshot_id: number;
-  path: string;
   snapshot_hash: string;
+  lineage: Uint8Array | null;
+  lineage_mode: string | null;
   line_count: number;
 }
 
-function quarantineSnapshots(db: DatabaseSync, targets: readonly SnapshotTarget[]): void {
-  if (targets.length === 0) return;
-  const deleteSnapshot = db.prepare("DELETE FROM file_snapshots WHERE snapshot_id = ?");
-  const deleteLeases = tableExists(db, "served_leases")
-    ? db.prepare("DELETE FROM served_leases WHERE file_path = ? AND served_snapshot_hash = ?")
-    : undefined;
-  for (const target of targets) {
-    reportDiagnostic(
-      "snapshot-lineage",
-      `[snapshot-lineage] quarantined snapshot ${target.snapshotId} (${target.path}): ${target.reason}`,
+const snapshotLineageRowStmts = new WeakMap<DatabaseSync, ReturnType<DatabaseSync["prepare"]>>();
+
+export function snapshotLineageRowBySnapshotId(
+  db: DatabaseSync,
+  snapshotId: number,
+): SnapshotLineageRow | undefined {
+  let stmt = snapshotLineageRowStmts.get(db);
+  if (stmt === undefined) {
+    stmt = db.prepare(
+      "SELECT snapshot_id, snapshot_hash, lineage, lineage_mode, line_count FROM file_snapshots WHERE snapshot_id = ?",
     );
-    deleteSnapshot.run(target.snapshotId);
-    deleteLeases?.run(target.path, target.snapshotHash);
+    snapshotLineageRowStmts.set(db, stmt);
   }
+  return stmt.get(snapshotId) as SnapshotLineageRow | undefined;
 }
 
-function selectPackedRepairRows(db: DatabaseSync): PackedRepairRow[] {
-  const rows = db
-    .prepare(
-      "SELECT snapshot_id, path, snapshot_hash, line_count " +
-        "FROM file_snapshots WHERE lineage IS NULL",
-    )
-    .all();
-  // SAFETY: the SELECT names exactly these columns; node:sqlite rows are untyped.
-  return rows as unknown as PackedRepairRow[];
-}
-
-function applyPackedRepair(db: DatabaseSync, rows: readonly PackedRepairRow[]): void {
-  if (rows.length === 0) return;
-  const updateEmpty = db.prepare(
-    "UPDATE file_snapshots SET lineage = zeroblob(0) WHERE snapshot_id = ?",
-  );
-  const quarantined: SnapshotTarget[] = [];
-  for (const row of rows) {
-    if (row.line_count === 0) {
-      updateEmpty.run(row.snapshot_id);
-      continue;
-    }
-    quarantined.push({
-      snapshotId: row.snapshot_id,
-      path: row.path,
-      snapshotHash: row.snapshot_hash,
-      reason: `NULL lineage for a ${row.line_count}-line snapshot`,
-    });
+/** Sort+dedupe `positions` and split into maximal contiguous runs `[start, endExclusive)`. */
+export function contiguousRunsOf(
+  positions: readonly number[],
+): Array<{ start: number; endExclusive: number }> {
+  const sorted = [...new Set(positions)].sort((a, b) => a - b);
+  const runs: Array<{ start: number; endExclusive: number }> = [];
+  for (const position of sorted) {
+    const last = runs[runs.length - 1];
+    if (last !== undefined && position === last.endExclusive) last.endExclusive = position + 1;
+    else runs.push({ start: position, endExclusive: position + 1 });
   }
-  quarantineSnapshots(db, quarantined);
-}
-
-function repairPackedLineageRows(db: DatabaseSync): void {
-  const rows = selectPackedRepairRows(db);
-  if (rows.length === 0) return;
-  withTransaction(db, () => applyPackedRepair(db, rows), {
-    scope: "snapshot-lineage",
-    rollbackMessage: "[snapshot-lineage] failed to rollback lineage repair:",
-  });
-}
-
-/**
- * Transactional, idempotent migration from the row-oriented `line_lineage` table to one packed
- * `file_snapshots.lineage` blob per committed snapshot. A failure rolls back both the column and
- * the legacy table, leaving the old store usable. Malformed legacy rows quarantine only their own
- * snapshot (and its dependent `served_leases`); healthy snapshots keep migrating.
- */
-export function migrateLineageToPackedColumns(db: DatabaseSync): void {
-  if (!tableExists(db, "file_snapshots")) return;
-  const legacyExists = tableExists(db, "line_lineage");
-  const lineageColumnExists = columnExists(db, "file_snapshots", "lineage");
-  if (!legacyExists && lineageColumnExists) {
-    repairPackedLineageRows(db);
-    return;
-  }
-
-  const tx = beginTransaction(db, {
-    scope: "snapshot-lineage",
-    rollbackMessage: "[snapshot-lineage] failed to rollback lineage migration:",
-  });
-  try {
-    if (!lineageColumnExists) {
-      // pi-lens-ignore: sql-injection -- fixed identifier; no external input
-      db.exec("ALTER TABLE file_snapshots ADD COLUMN lineage BLOB");
-    }
-    if (!legacyExists) {
-      applyPackedRepair(db, selectPackedRepairRows(db));
-      tx.commit();
-      return;
-    }
-    const rawPendingRows = db
-      .prepare(
-        "SELECT snapshot_id, path, snapshot_hash, line_count FROM file_snapshots WHERE lineage IS NULL",
-      )
-      .all();
-    // SAFETY: the SELECT names exactly these columns; node:sqlite rows are untyped.
-    const pendingRows = rawPendingRows as unknown as {
-      snapshot_id: number;
-      path: string;
-      snapshot_hash: string;
-      line_count: number;
-    }[];
-    const pending = new Map<number, PendingSnapshot>(
-      pendingRows.map((row) => [
-        row.snapshot_id,
-        { path: row.path, snapshotHash: row.snapshot_hash, lineCount: row.line_count },
-      ]),
-    );
-    const quarantined: SnapshotTarget[] = [];
-    if (pending.size > 0) {
-      const update = db.prepare("UPDATE file_snapshots SET lineage = ? WHERE snapshot_id = ?");
-      const updateEmpty = db.prepare(
-        "UPDATE file_snapshots SET lineage = zeroblob(0) WHERE snapshot_id = ?",
-      );
-      const legacyColumnExists = columnExists(db, "line_lineage", "raw_hash");
-      const selectRows = legacyColumnExists
-        ? db.prepare(
-            "SELECT snapshot_id, line_number, line_id, canon_hash, raw_hash, anchor " +
-              "FROM line_lineage ORDER BY snapshot_id ASC, line_number ASC",
-          )
-        : db.prepare(
-            "SELECT snapshot_id, line_number, line_id, canon_hash, NULL AS raw_hash, anchor " +
-              "FROM line_lineage ORDER BY snapshot_id ASC, line_number ASC",
-          );
-      let currentSnapshotId: number | undefined;
-      let lines: SnapshotLineageLine[] = [];
-      let corruptReason: string | undefined;
-      let expectedLineNumber = 1;
-
-      const finalize = (snapshotId: number): void => {
-        const meta = pending.get(snapshotId);
-        pending.delete(snapshotId);
-        if (meta === undefined) return;
-        let reason = corruptReason;
-        if (reason === undefined && lines.length !== meta.lineCount) {
-          reason = `legacy lineage count ${lines.length} does not match line_count ${meta.lineCount}`;
-        }
-        if (reason !== undefined) {
-          quarantined.push({
-            snapshotId,
-            path: meta.path,
-            snapshotHash: meta.snapshotHash,
-            reason,
-          });
-        } else {
-          update.run(
-            encodeSnapshotLineageColumns(
-              lines.map((line) => line.anchor),
-              lines.map((line) => line.lineId),
-              lines.map((line) => line.canonHash),
-              lines.map((line) => line.rawHash),
-            ),
-            snapshotId,
-          );
-        }
-        lines = [];
-        corruptReason = undefined;
-      };
-
-      for (const raw of selectRows.iterate() as Iterable<LegacyLineageRow>) {
-        if (raw.snapshot_id !== currentSnapshotId) {
-          if (currentSnapshotId !== undefined) finalize(currentSnapshotId);
-          currentSnapshotId = raw.snapshot_id;
-          lines = [];
-          corruptReason = undefined;
-          expectedLineNumber = 1;
-        }
-        const meta = pending.get(currentSnapshotId);
-        if (meta === undefined) continue;
-        if (corruptReason !== undefined) continue;
-        if (raw.line_number !== expectedLineNumber) {
-          corruptReason = `legacy row line_number ${String(raw.line_number)} is not contiguous at expected ${expectedLineNumber}`;
-          continue;
-        }
-        expectedLineNumber++;
-        const lineId = parseLegacyLineId(raw.line_id);
-        if (lineId === null) {
-          corruptReason = `invalid legacy line_id ${String(raw.line_id)} at line ${raw.line_number}`;
-          continue;
-        }
-        const canonHash = parseLegacyDigest(raw.canon_hash);
-        if (canonHash === null) {
-          corruptReason = `invalid legacy canon_hash ${String(raw.canon_hash)} at line ${raw.line_number}`;
-          continue;
-        }
-        const rawHash = raw.raw_hash === null ? null : parseLegacyDigest(raw.raw_hash);
-        if (raw.raw_hash !== null && rawHash === null) {
-          corruptReason = `invalid legacy raw_hash ${String(raw.raw_hash)} at line ${raw.line_number}`;
-          continue;
-        }
-        if (!isAnchorSpelling(raw.anchor)) {
-          corruptReason = `invalid legacy anchor ${String(raw.anchor)} at line ${raw.line_number}`;
-          continue;
-        }
-        lines.push({ lineId, canonHash, rawHash, anchor: raw.anchor });
-      }
-      if (currentSnapshotId !== undefined) finalize(currentSnapshotId);
-      for (const [snapshotId, meta] of pending) {
-        if (meta.lineCount === 0) {
-          updateEmpty.run(snapshotId);
-        } else {
-          quarantined.push({
-            snapshotId,
-            path: meta.path,
-            snapshotHash: meta.snapshotHash,
-            reason: `no legacy lineage rows for a ${meta.lineCount}-line snapshot`,
-          });
-        }
-      }
-    }
-    quarantineSnapshots(db, quarantined);
-    db.exec("DROP TABLE line_lineage");
-    tx.commit();
-  } catch (error) {
-    tx.rollback();
-    throw error;
-  }
-}
-
-/**
- * Transactional, idempotent migration from legacy packed lineage rows to chunked
- * manifests (#456), run on the stamp-due slow path only (a reopened v18 store does
- * zero writes). Each packed row is validated, cut into 1024-line chunks, deduped into
- * `lineage_chunks`, and swapped for its manifest under an optimistic
- * `lineage_mode IS NULL` guard — all in one transaction, so a failure leaves every
- * packed row readable exactly as before. Rows whose packed bytes do not validate are
- * left packed (their reads already fail closed and heal by content hash).
- */
-export function migrateLineageToChunked(db: DatabaseSync): void {
-  if (!tableExists(db, "file_snapshots")) return;
-  if (!columnExists(db, "file_snapshots", "lineage")) return;
-  // Ref: https://github.com/Rianico/pi-better-edit/issues/456
-  if (columnExists(db, "file_snapshots", "lineage_mode") && tableExists(db, "lineage_chunks")) {
-    const pending = db
-      .prepare(
-        "SELECT 1 FROM file_snapshots WHERE lineage IS NOT NULL AND lineage_mode IS NULL LIMIT 1",
-      )
-      .get();
-    if (pending === undefined) return;
-  }
-  const tx = beginTransaction(db, {
-    scope: "snapshot-lineage",
-    rollbackMessage: "[snapshot-lineage] failed to rollback chunked lineage migration:",
-  });
-  try {
-    db.exec(
-      "CREATE TABLE IF NOT EXISTS lineage_chunks (" +
-        "chunk_hash BLOB PRIMARY KEY, " +
-        "data BLOB NOT NULL" +
-        ")",
-    );
-    if (!columnExists(db, "file_snapshots", "lineage_mode")) {
-      // pi-lens-ignore: sql-injection -- fixed identifier; no external input
-      db.exec("ALTER TABLE file_snapshots ADD COLUMN lineage_mode TEXT");
-    }
-    const rows = db
-      .prepare(
-        "SELECT snapshot_id, lineage, line_count FROM file_snapshots " +
-          "WHERE lineage IS NOT NULL AND lineage_mode IS NULL",
-      )
-      .all() as { snapshot_id: number; lineage: Uint8Array | null; line_count: number }[];
-    const update = db.prepare(
-      "UPDATE file_snapshots SET lineage = ?, lineage_mode = ? " +
-        "WHERE snapshot_id = ? AND lineage_mode IS NULL",
-    );
-    for (const row of rows) {
-      const packed = validateSnapshotLineageBlob(row.lineage, row.line_count);
-      if (packed === null) continue;
-      const manifest = persistLineageChunks(db, packed, undefined, {
-        anchorsValidated: true,
-      });
-      update.run(manifest, SNAPSHOT_LINEAGE_CHUNKED_MODE, row.snapshot_id);
-    }
-    tx.commit();
-  } catch (error) {
-    // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — owned rollback fires the chunk-cache hook (registered at first cache materialization) inside the seam.
-    tx.rollback();
-    throw error;
-  }
+  return runs;
 }

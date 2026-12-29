@@ -1,7 +1,7 @@
 import { abortIf, splitLines } from "../utils.js";
 import { DomainError, buildInsertPlacementHint, formatWarning } from "../domain-errors.js";
 import { HASH_SEP, defaultHashIdentity } from "./hash-identity.js";
-import { type ResolvedRange } from "../served-session/serve-render.js";
+import { type ResolvedRange } from "../serve-render.js";
 import type { SpanMode } from "../span-mode-config.js";
 import {
   findServedHashEcho,
@@ -10,7 +10,7 @@ import {
   buildServedEditPrefixNote,
   LITERAL_BYPASS_NOTICE,
   type ServedAnchorEvidence,
-} from "../served-session/serve-render.js";
+} from "../serve-render.js";
 import { refusalTally } from "../served-session/refusal-tally.js";
 import {
   resolveEditByContent,
@@ -65,8 +65,8 @@ type NoopSpan = {
   currentContent: string;
 };
 
-/** SAFETY: served hash echo predicate lives in `../served-session/serve-render.js` — one evidence predicate for the edit apply path and the write hook. */
-export { findServedHashEcho, ServedHashEchoError } from "../served-session/serve-render.js";
+/** SAFETY: served hash echo predicate lives in `../serve-render.js` — one evidence predicate for the edit apply path and the write hook. */
+export { findServedHashEcho, ServedHashEchoError } from "../serve-render.js";
 
 /**
  * The verification cluster that travels with an edit from the session pipeline

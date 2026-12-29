@@ -26,7 +26,7 @@ import {
   verifyRebasedSpan,
   type FileSnapshotContext,
   type ServedAnchorEvidence,
-} from "../served-session/serve-render.js";
+} from "../serve-render.js";
 import type { SpanMode } from "../span-mode-config.js";
 
 type ReversedAnchorsHeal = {

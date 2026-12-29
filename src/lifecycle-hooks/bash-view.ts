@@ -6,7 +6,7 @@ import {
   SEARCH_MAX_MATCHES,
   SERVED_MAX_LINES,
 } from "../constants.js";
-import { fmtServedRows, type ServedRow } from "../served-session/serve-render.js";
+import { fmtServedRows, type ServedRow } from "../serve-render.js";
 import { commitServe } from "../served-session/serve-commit.js";
 import { snapshotHashFor } from "../snapshot-store";
 import { BASH_VIEW_LABEL } from "../bash-view-banner.js";

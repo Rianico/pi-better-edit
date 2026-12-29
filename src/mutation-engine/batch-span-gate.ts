@@ -18,7 +18,7 @@ import {
   fmtServedRows,
   type ServedAnchorEvidence,
   type ServedRow,
-} from "../served-session/serve-render.js";
+} from "../serve-render.js";
 function serveRowsForEdit(edit: HEdit, originalHashes: string[]): ServedRow[] | undefined {
   const startHash = edit.hash_bounds[0].hash;
   const endHash = edit.hash_bounds[1].hash;

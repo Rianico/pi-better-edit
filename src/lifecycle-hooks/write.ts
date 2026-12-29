@@ -5,7 +5,7 @@ import {
   buildServedWritePrefixNote,
   LITERAL_BYPASS_NOTICE,
   denseServeRows,
-} from "../served-session/serve-render.js";
+} from "../serve-render.js";
 import { refusalTally } from "../served-session/refusal-tally.js";
 import { splitLines } from "../utils.js";
 import { commitServe, recordDiffServes } from "../served-session/serve-commit.js";

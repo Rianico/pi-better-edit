@@ -29,6 +29,9 @@ import {
   snapshotLineageAnchorWords,
   makeLoadedSnapshotViewFromRow,
   rowBoundLoadedViewMeta,
+  contiguousRunsOf,
+  snapshotLineageRowBySnapshotId,
+  type SnapshotLineageRow,
   type LoadedSnapshotView,
   type ValidatedSnapshotLineage,
 } from "../snapshot-lineage.js";
@@ -85,14 +88,6 @@ interface SnapshotRef {
   anchor_generation: number;
   lineage: Uint8Array | null;
   lineage_mode: string | null;
-}
-
-interface SnapshotLineageRow {
-  snapshot_id: number;
-  snapshot_hash: string;
-  lineage: Uint8Array | null;
-  lineage_mode: string | null;
-  line_count: number;
 }
 
 /** The row a stat-identity adoption names: the committed snapshot for one file version (docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md). */
@@ -193,11 +188,8 @@ function buildStmts(db: DatabaseSync): SnapshotStmts {
     "SELECT snapshot_id, line_count, lineage, lineage_mode FROM file_snapshots WHERE path = ? AND committed = 1 AND anchor_generation = ? " +
       "AND snapshot_hash LIKE ? ORDER BY created_at DESC, snapshot_id DESC LIMIT 1",
   );
-  const lineageBySnapshotStmt = db.prepare(
-    "SELECT snapshot_id, snapshot_hash, lineage, lineage_mode, line_count FROM file_snapshots WHERE snapshot_id = ?",
-  );
   const lineageRowOf = (snapshotId: number): SnapshotLineageRow | undefined =>
-    lineageBySnapshotStmt.get(snapshotId) as SnapshotLineageRow | undefined;
+    snapshotLineageRowBySnapshotId(db, snapshotId);
   const lineageOf = (snapshotId: number): Uint8Array | null => {
     const row = lineageRowOf(snapshotId);
     if (row === undefined) return null;
@@ -379,12 +371,8 @@ function buildStmts(db: DatabaseSync): SnapshotStmts {
   };
 }
 
-export function ensureSnapshotSchema(db: DatabaseSync): void {
-  ensureSnapshotTables(db);
-}
-
 onStoreOpen((db) => {
-  ensureSnapshotSchema(db);
+  ensureSnapshotTables(db);
 });
 
 /**
@@ -1067,18 +1055,7 @@ export async function adoptStatSnapshotFor(
         rangesValid = false;
       } else {
         rangesValid = true;
-        const sorted = [...new Set(servedPositions)].sort((a, b) => a - b);
-        let runStart = sorted[0]!;
-        let previous = sorted[0]!;
-        const runs: Array<{ start: number; endExclusive: number }> = [];
-        for (let index = 1; index <= sorted.length; index++) {
-          const position = sorted[index];
-          if (position !== previous + 1) {
-            runs.push({ start: runStart, endExclusive: previous + 1 });
-            runStart = position!;
-          }
-          previous = position ?? previous;
-        }
+        const runs = contiguousRunsOf(servedPositions);
         for (const run of runs) {
           const bytes = resolveSnapshotLineageRangeBytes(
             store.db,

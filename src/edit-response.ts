@@ -1,4 +1,4 @@
-import { denseServeRows, type ServedRow } from "./served-session/serve-render.js";
+import { denseServeRows, type ServedRow } from "./serve-render.js";
 import { formatSize, truncateHead } from "@earendil-works/pi-coding-agent";
 
 import { visLines, clipLine } from "./utils.js";

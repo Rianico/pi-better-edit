@@ -1,10 +1,6 @@
 import { NOOP_LOOP_THRESHOLD } from "./constants.js";
 import { DomainError, formatWarning } from "./domain-errors.js";
-import {
-  buildRangeServeRows,
-  fmtServedRows,
-  type ResolvedRange,
-} from "./served-session/serve-render.js";
+import { buildRangeServeRows, fmtServedRows, type ResolvedRange } from "./serve-render.js";
 
 type NoopLoopEntry = {
   payload: string;

@@ -18,6 +18,7 @@ import {
   DENSE_MIRROR_REFRESH_MS,
 } from "../constants.js";
 import { loadHashStore, onStoreOpen, type HashStore } from "../hash-store.js";
+import { ensureServedSessionMeta } from "../store-kernel/schema.js";
 import {
   withStore,
   withBusyRetry,
@@ -27,8 +28,7 @@ import {
   markRun,
   due,
 } from "../store-kernel/index.js";
-import { vacuumSnapshots } from "../snapshot-store";
-import type { ServedRow } from "./serve-render.js";
+import type { ServedRow } from "../serve-render.js";
 import type { OutlineFoldRange } from "../hashline/resolve.js";
 import type { ServeRecordPolicy, ServedEntry } from "./types.js";
 import { clearPath, clearSession, retireAnchorLine } from "./anchor-line-map.js";
@@ -47,6 +47,8 @@ import {
   visitValidatedSnapshotLineage,
   resolveSnapshotLineageBytes,
   resolveSnapshotLineageRangeBytes,
+  contiguousRunsOf,
+  snapshotLineageRowBySnapshotId,
   decodeSnapshotLineageLines,
   SNAPSHOT_LINEAGE_BYTES_PER_LINE,
 } from "../snapshot-lineage.js";
@@ -245,9 +247,6 @@ interface LeaseLineageRow {
 const LEASE_UPSERT_CHUNK = 400;
 const GRANT_PAGE_MAX = 4096;
 
-function inTransaction(db: DatabaseSync): boolean {
-  return isInTransaction(db);
-}
 const leaseUpsertStmts = new WeakMap<
   DatabaseSync,
   Map<number, ReturnType<DatabaseSync["prepare"]>>
@@ -353,19 +352,7 @@ function buildStmts(db: DatabaseSync): ServedStmts {
   const metaRefreshMirrorUpdatedAtStmt = db.prepare(
     "UPDATE served_session_meta SET updated_at = ? WHERE session_id = ? AND file_path = ? AND (hashes IS NOT NULL OR mirror_mode IS NOT NULL) AND updated_at < ?",
   );
-  const lineageBySnapshotStmt = db.prepare(
-    "SELECT snapshot_id, snapshot_hash, lineage, lineage_mode, line_count FROM file_snapshots WHERE snapshot_id = ?",
-  );
-  const lineageRowOf = (snapshotId: number) =>
-    lineageBySnapshotStmt.get(snapshotId) as
-      | {
-          snapshot_id: number;
-          snapshot_hash: string;
-          lineage: Uint8Array | null;
-          lineage_mode: string | null;
-          line_count: number;
-        }
-      | undefined;
+  const lineageRowOf = (snapshotId: number) => snapshotLineageRowBySnapshotId(db, snapshotId);
   const resolvedLineageOf = (snapshotId: number): Uint8Array | null => {
     const row = lineageRowOf(snapshotId);
     return row === undefined
@@ -406,13 +393,10 @@ function buildStmts(db: DatabaseSync): ServedStmts {
       .sort((a, b) => a - b);
     if (valid.length === 0) return [];
     // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — resolve each contiguous run separately (never one min..max span): a multi-window read fetches only the chunks its windows overlap, and caller-resolved ranges (stat adoption) are decoded in place with no second resolution.
-    const runs: Array<{ start: number; lines: number[] }> = [];
-    for (const lineNumber of valid) {
-      const last = runs[runs.length - 1];
-      if (last !== undefined && lineNumber === last.start + last.lines.length)
-        last.lines.push(lineNumber);
-      else runs.push({ start: lineNumber, lines: [lineNumber] });
-    }
+    const runs = contiguousRunsOf(valid).map((run) => ({
+      start: run.start,
+      lines: Array.from({ length: run.endExclusive - run.start }, (_, i) => run.start + i),
+    }));
     const rows: LeaseLineageRow[] = [];
     for (const run of runs) {
       const startIndex = run.start - 1;
@@ -548,7 +532,7 @@ function buildStmts(db: DatabaseSync): ServedStmts {
     updatedAt: number,
     grants: readonly LeaseGrant[],
   ): boolean => {
-    if (!inTransaction(db)) return false;
+    if (!isInTransaction(db)) return false;
     const rawExisting = existingLeaseIdentitiesStmt.all(sessionKey, path, grants.length + 1);
     // SAFETY: `setReturnArrays(true)` yields rows in the SELECT's exact column order.
     const existing = rawExisting as unknown as Array<
@@ -861,40 +845,7 @@ function buildStmts(db: DatabaseSync): ServedStmts {
   };
 }
 
-export function ensureServedSchema(db: DatabaseSync): void {
-  db.exec(
-    "CREATE TABLE IF NOT EXISTS served_session_meta (" +
-      "session_id TEXT NOT NULL, " +
-      "file_path TEXT NOT NULL, " +
-      "reported TEXT, " +
-      "outline_folds TEXT, " +
-      "hashes TEXT, " +
-      "blocked_hashes TEXT, " +
-      "epoch_id TEXT, " +
-      "mirror_mode TEXT, " +
-      "mirror_snapshot_id INTEGER, " +
-      "mirror_snapshot_hash TEXT, " +
-      "updated_at INTEGER NOT NULL, " +
-      "PRIMARY KEY (session_id, file_path)" +
-      ")",
-  );
-  // SAFETY: node:sqlite returns untyped rows; the PRAGMA lists exactly `name`.
-  const columns = new Set(
-    (db.prepare("PRAGMA table_info(served_session_meta)").all() as { name: string }[]).map(
-      (row) => row.name,
-    ),
-  );
-  const additions: readonly (readonly [string, string])[] = [
-    ["mirror_mode", "TEXT"],
-    ["mirror_snapshot_id", "INTEGER"],
-    ["mirror_snapshot_hash", "TEXT"],
-  ];
-  for (const [column, definition] of additions) {
-    if (columns.has(column)) continue;
-    // pi-lens-ignore: sql-injection -- column/definition come from the closed literal list above
-    db.exec(`ALTER TABLE served_session_meta ADD COLUMN ${column} ${definition}`);
-  }
-}
+export { ensureServedSessionMeta as ensureServedSchema } from "../store-kernel/schema.js";
 
 /**
  * The `meta` key recording when the served-mirror prune last removed rows — the periodic item's own
@@ -928,10 +879,10 @@ function pruneExpiredMirrorRows(db: DatabaseSync): void {
   }
 }
 
+// Ref: docs/adr/0005-store-janitor-two-root-lifecycle.md — no open-time vacuum here: the janitor and commit-triggered retention own snapshot vacuuming, never store open.
 onStoreOpen((db) => {
-  ensureServedSchema(db);
+  ensureServedSessionMeta(db);
   pruneExpiredMirrorRows(db);
-  vacuumSnapshots(db);
 });
 
 function isValidHashList(value: unknown): value is string[] {
@@ -1628,7 +1579,7 @@ function grantLeasesForRows(
 ): void {
   if (!contentHash) return;
   try {
-    if (inTransaction(store.db)) {
+    if (isInTransaction(store.db)) {
       grantLeasesInTransaction(store.db, sessionKey, path, rows, contentHash);
     } else {
       withBusyRetry(() => {

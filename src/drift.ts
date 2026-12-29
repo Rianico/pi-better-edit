@@ -5,8 +5,8 @@ import {
   fmtServedRows,
   type ResolvedRange,
   type ServedAnchorEvidence,
-} from "./served-session/serve-render.js";
-import { servedPositionsOf } from "./served-session/serve-render.js";
+} from "./serve-render.js";
+import { servedPositionsOf } from "./serve-render.js";
 import { canonDigest } from "./hashline/hash-identity.js";
 import { ALPHA, HASH_LEN } from "./hashline/alphabet.js";
 import { currentPositionOfDriftedFromPositions } from "./served-session/drift-helpers.js";

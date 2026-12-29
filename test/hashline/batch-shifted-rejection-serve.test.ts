@@ -22,7 +22,7 @@ import {
 
 vi.mock("../../src/hashline/lease-resolve.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../src/hashline/lease-resolve.js")>();
-  const { makeServedRejection } = await import("../../src/served-session/serve-render.js");
+  const { makeServedRejection } = await import("../../src/serve-render.js");
   return {
     ...actual,
     resolveLeasedEdit: (args: Parameters<typeof actual.resolveLeasedEdit>[0]) => {

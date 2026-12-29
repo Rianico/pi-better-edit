@@ -7,7 +7,7 @@ import {
   findNeverServedAnchorShapes,
   buildNeverServedEditHint,
   ANCHOR_PREFIX_REMEDY,
-} from "../../src/served-session/serve-render";
+} from "../../src/serve-render";
 import { initHasher, lineHashes } from "../../src/hashline/hash-identity.js";
 import { HASH_SEP, canonDigest } from "../../src/hashline/hash-identity";
 import { EDIT_GUIDELINES } from "../../src/payload-contract.js";

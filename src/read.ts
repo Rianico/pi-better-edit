@@ -6,7 +6,7 @@ import { truncateToWidth, visibleWidth, type Component } from "@earendil-works/p
 import { Type, type Static } from "typebox";
 import { MAX_READ_WINDOWS, SERVED_MAX_LINES } from "./constants.js";
 import { HASH_LEN } from "./hashline/alphabet.js";
-import type { ServedRow } from "./served-session/serve-render.js";
+import type { ServedRow } from "./serve-render.js";
 import { loadHashStore, type HashStore } from "./hash-store.js";
 import { scopedTool } from "./store-lifecycle.js";
 import { sessionFromContext, sessionKeyFor } from "./served-session/index.js";

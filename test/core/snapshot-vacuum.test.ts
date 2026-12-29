@@ -561,17 +561,20 @@ describe("global LRU vacuum (spec §3.6.1)", () => {
     });
   });
 
-  it("runs on store open so a restart enforces the budget", async () => {
+  // Ref: docs/adr/0005-store-janitor-two-root-lifecycle.md — updated for C4: open-time vacuum removed; the janitor and commit-triggered retention own vacuuming (this test previously pinned open-time vacuum, contradicting ADR-0005).
+  it("does not vacuum on store open so a restart leaves the budget to the janitor", async () => {
     await withTempHome(async () => {
       const store = await loadHashStore();
       seedBigStore(store.db);
       expect(versions(store.db)).toHaveLength(BIG_FILES);
+      const before = totalBytes(store.db);
+      expect(before).toBeGreaterThan(VACUUM_GLOBAL_BUDGET_BYTES);
 
       shutdownHashStore();
       const reopened = await loadHashStore();
 
-      expect(totalBytes(reopened.db)).toBeLessThanOrEqual(VACUUM_GLOBAL_BUDGET_BYTES);
-      expect(versions(reopened.db)).toHaveLength(4);
+      expect(totalBytes(reopened.db)).toBe(before);
+      expect(versions(reopened.db)).toHaveLength(BIG_FILES);
     });
   });
 

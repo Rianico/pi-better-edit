@@ -16,10 +16,7 @@ import {
   rowBoundLoadedViewMeta,
   snapshotHashFor,
 } from "../snapshot-store";
-import {
-  buildServedAnchorEvidence,
-  type ServedAnchorEvidence,
-} from "../served-session/serve-render.js";
+import { buildServedAnchorEvidence, type ServedAnchorEvidence } from "../serve-render.js";
 import { activeLeasesByAnchor, createLeaseSpanSource } from "./lease-span-source.js";
 import type { LoadedSnapshotView } from "../snapshot-lineage.js";
 

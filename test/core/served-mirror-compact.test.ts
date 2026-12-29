@@ -13,7 +13,7 @@ import { getServed, upsertServed, recordServes } from "../../src/served-session/
 import { createSessionHandle } from "../../src/served-session/session.js";
 import { upsertSnapshot, snapshotHashFor } from "../../src/snapshot-store";
 import { initHasher } from "../../src/hashline/hasher";
-import { denseServeRows } from "../../src/served-session/serve-render.js";
+import { denseServeRows } from "../../src/serve-render.js";
 import { SERVED_MAX_LINES, SERVED_TTL_MS, DENSE_MIRROR_REFRESH_MS } from "../../src/constants.js";
 import { getWritableTempRoot } from "../support/fixtures";
 import { snapshotLineageBlob } from "../support/lineage-fixture";

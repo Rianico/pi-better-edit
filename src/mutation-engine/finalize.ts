@@ -16,7 +16,7 @@ import {
 } from "../eol-config.js";
 import type { HashStore } from "../hash-store.js";
 import { LineTable } from "../hashline/line-table.js";
-import type { ResolvedRange, ServedRow } from "../served-session/serve-render.js";
+import type { ResolvedRange, ServedRow } from "../serve-render.js";
 import { getSnapshotView, isCurrentSnapshotEpoch, rowBoundLoadedViewMeta } from "../snapshot-store";
 import type { SpanMode } from "../span-mode-config.js";
 import { splitLines } from "../utils.js";

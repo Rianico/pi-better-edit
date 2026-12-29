@@ -11,7 +11,7 @@ import { applyEdit } from "../../src/hashline/apply";
 import { contentOnlyHashes } from "../../src/hashline/hash-identity.js";
 import { initHasher } from "../../src/hashline/hasher";
 import type { HEdit, LeaseIdentityView, LeaseSpanSource } from "../../src/hashline/resolve";
-import { verifyRebasedSpan } from "../../src/served-session/serve-render";
+import { verifyRebasedSpan } from "../../src/serve-render";
 import { DomainError } from "../../src/domain-errors.js";
 import type { SpanMode } from "../../src/span-mode-config.js";
 

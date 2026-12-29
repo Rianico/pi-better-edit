@@ -53,7 +53,7 @@ import {
   snapshotChecksumForHolder,
   verifiedSnapshotChecksum,
 } from "../hashline/hasher.js";
-import type { ServedRow } from "../served-session/serve-render.js";
+import type { ServedRow } from "../serve-render.js";
 import type { TruncationResult } from "@earendil-works/pi-coding-agent";
 import type { LineEndingCounts } from "../edit-diff.js";
 import { mergeRanges } from "./line-walker.js";
