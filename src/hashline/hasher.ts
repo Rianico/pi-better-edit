@@ -48,19 +48,12 @@ function rotl32(x: number, r: number): number {
  * falls back to wasm. This is standard XXH32 (including the canonical
  * >=16-byte accumulator merge), and xxhash-wasm implements the same standard
  * algorithm, so the two are bit-exact — test/hashline/xxh32-parity.test.ts
- * pins the equivalence against xxhash-wasm itself as the oracle.
+ * pins the equivalence against xxhash-wasm itself as the oracle. Lane reads
+ * stay hand-inlined: `pnpm run bench:xxh32` measured a helper-lane variant at
+ * instruction parity but far higher cycles, so deduplication is a regression.
  */
 export function xxh32Ascii(input: string, seed = 0): number {
   const len = input.length;
-  for (let i = 0; i < len; i++) {
-    if (input.charCodeAt(i) > 0x7f) return -1;
-  }
-  const lane = (offset: number): number =>
-    input.charCodeAt(offset) |
-    (input.charCodeAt(offset + 1) << 8) |
-    (input.charCodeAt(offset + 2) << 16) |
-    (input.charCodeAt(offset + 3) << 24) |
-    0;
   const s = seed >>> 0;
   let p = 0;
   let h: number;
@@ -71,13 +64,45 @@ export function xxh32Ascii(input: string, seed = 0): number {
     let v4 = (s - XXH32_P1) | 0;
     const limit = len - 16;
     do {
-      v1 = Math.imul(rotl32((v1 + Math.imul(lane(p), XXH32_P2)) | 0, 13), XXH32_P1);
+      let a = input.charCodeAt(p);
+      let b = input.charCodeAt(p + 1);
+      let c = input.charCodeAt(p + 2);
+      let d = input.charCodeAt(p + 3);
+      if ((a | b | c | d) > 0x7f) return -1;
+      v1 = Math.imul(
+        rotl32((v1 + Math.imul(a | (b << 8) | (c << 16) | (d << 24), XXH32_P2)) | 0, 13),
+        XXH32_P1,
+      );
       p += 4;
-      v2 = Math.imul(rotl32((v2 + Math.imul(lane(p), XXH32_P2)) | 0, 13), XXH32_P1);
+      a = input.charCodeAt(p);
+      b = input.charCodeAt(p + 1);
+      c = input.charCodeAt(p + 2);
+      d = input.charCodeAt(p + 3);
+      if ((a | b | c | d) > 0x7f) return -1;
+      v2 = Math.imul(
+        rotl32((v2 + Math.imul(a | (b << 8) | (c << 16) | (d << 24), XXH32_P2)) | 0, 13),
+        XXH32_P1,
+      );
       p += 4;
-      v3 = Math.imul(rotl32((v3 + Math.imul(lane(p), XXH32_P2)) | 0, 13), XXH32_P1);
+      a = input.charCodeAt(p);
+      b = input.charCodeAt(p + 1);
+      c = input.charCodeAt(p + 2);
+      d = input.charCodeAt(p + 3);
+      if ((a | b | c | d) > 0x7f) return -1;
+      v3 = Math.imul(
+        rotl32((v3 + Math.imul(a | (b << 8) | (c << 16) | (d << 24), XXH32_P2)) | 0, 13),
+        XXH32_P1,
+      );
       p += 4;
-      v4 = Math.imul(rotl32((v4 + Math.imul(lane(p), XXH32_P2)) | 0, 13), XXH32_P1);
+      a = input.charCodeAt(p);
+      b = input.charCodeAt(p + 1);
+      c = input.charCodeAt(p + 2);
+      d = input.charCodeAt(p + 3);
+      if ((a | b | c | d) > 0x7f) return -1;
+      v4 = Math.imul(
+        rotl32((v4 + Math.imul(a | (b << 8) | (c << 16) | (d << 24), XXH32_P2)) | 0, 13),
+        XXH32_P1,
+      );
       p += 4;
     } while (p <= limit);
     h = (rotl32(v1, 1) + rotl32(v2, 7) + rotl32(v3, 12) + rotl32(v4, 18)) | 0;
@@ -86,11 +111,21 @@ export function xxh32Ascii(input: string, seed = 0): number {
   }
   h = (h + len) | 0;
   while (p + 4 <= len) {
-    h = Math.imul(rotl32((h + Math.imul(lane(p), XXH32_P3)) | 0, 17), XXH32_P4);
+    const a = input.charCodeAt(p);
+    const b = input.charCodeAt(p + 1);
+    const c = input.charCodeAt(p + 2);
+    const d = input.charCodeAt(p + 3);
+    if ((a | b | c | d) > 0x7f) return -1;
+    h = Math.imul(
+      rotl32((h + Math.imul(a | (b << 8) | (c << 16) | (d << 24), XXH32_P3)) | 0, 17),
+      XXH32_P4,
+    );
     p += 4;
   }
   while (p < len) {
-    h = Math.imul(rotl32((h + Math.imul(input.charCodeAt(p), XXH32_P5)) | 0, 11), XXH32_P1);
+    const c = input.charCodeAt(p);
+    if (c > 0x7f) return -1;
+    h = Math.imul(rotl32((h + Math.imul(c, XXH32_P5)) | 0, 11), XXH32_P1);
     p++;
   }
   h ^= h >>> 15;

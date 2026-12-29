@@ -123,4 +123,34 @@ describe("xxh32 parity with xxhash-wasm", () => {
       }
     }
   });
+
+  it("returns -1 for a non-ASCII code unit at every boundary position", () => {
+    const base = "abcdefghijklmnopqrstuvwxyz0123456789".repeat(3);
+    const seeds = [0, 1, 0xffffffff];
+    const multiBlockLengths = [47, 48, 49, 63, 64, 65];
+    const shortLengths = [...Array.from({ length: 37 }, (_, i) => i), ...multiBlockLengths];
+    for (const bad of ["é", "\u0080", "\u0100"]) {
+      for (const seed of seeds) {
+        for (const len of shortLengths) {
+          for (let pos = 0; pos <= len; pos++) {
+            const input = `${base.slice(0, pos)}${bad}${base.slice(pos, len)}`;
+            expect(xxh32Ascii(input, seed), `len=${len} pos=${pos} seed=${seed}`).toBe(-1);
+            expectParity(input, seed);
+          }
+        }
+      }
+    }
+    for (const bad of ["\ud83d\ude00", "\ud800"]) {
+      const lengths = [0, 1, 3, 4, 15, 16, 17, 31, 32, 33, 47, 48, 49, 63, 64, 65];
+      for (const seed of seeds) {
+        for (const len of lengths) {
+          for (let pos = 0; pos <= len; pos++) {
+            const input = `${base.slice(0, pos)}${bad}${base.slice(pos, len)}`;
+            expect(xxh32Ascii(input, seed), `len=${len} pos=${pos} seed=${seed}`).toBe(-1);
+            expectParity(input, seed);
+          }
+        }
+      }
+    }
+  });
 });
