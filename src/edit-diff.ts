@@ -32,6 +32,25 @@ export function restoreEndings(text: string, ending: LineEnding): string {
   return text;
 }
 
+/** A stored terminator narrowed to the three known endings; anything else reads as absent. */
+export function knownLineEnding(value: string | null | undefined): LineEnding | undefined {
+  return value === "\r\n" || value === "\n" || value === "\r" ? value : undefined;
+}
+
+/**
+ * `bom + restoreEndings(text, ending)` with ending validation: the one serialization
+ * undo and cut repair share, so a stored ending outside the known three refuses
+ * (`undefined`) instead of guessing a terminator.
+ */
+export function serializeWithEnding(
+  text: string,
+  bom: string,
+  ending: string | null | undefined,
+): string | undefined {
+  const known = knownLineEnding(ending);
+  return known === undefined ? undefined : bom + restoreEndings(text, known);
+}
+
 /** Terminator counts by kind: a CRLF pair counts once, never as CR plus LF. */
 export interface LineEndingCounts {
   readonly crlf: number;

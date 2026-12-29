@@ -27,7 +27,14 @@ import { scopedTool } from "./store-lifecycle.js";
 import { readBytes, resolveTarget, writeAtomic } from "./fs-write.js";
 import { toCwd } from "./paths.js";
 import { DEFERRED_STORE_SYNC_WARNING } from "./constants.js";
-import { toLF, stripBOM, genDiffFromLines, restoreEndings, type LineEnding } from "./edit-diff.js";
+import {
+  toLF,
+  stripBOM,
+  genDiffFromLines,
+  knownLineEnding,
+  serializeWithEnding,
+  type LineEnding,
+} from "./edit-diff.js";
 import { visLines, splitLines, errCode } from "./utils.js";
 import { loadP, loadGuide } from "./prompts.js";
 import { buildMetrics, type EditDetails } from "./edit-response.js";
@@ -35,6 +42,9 @@ import { DomainError, withPayloadSubject } from "./domain-errors.js";
 import { ANCHOR_GENERATION } from "./hashline/canon-epoch.js";
 import { lineHashes } from "./hashline/anchor-allocator.js";
 import { endingName } from "./eol-config.js";
+import { anchorWordOf } from "./snapshot-lineage.js";
+import { changedRange } from "./hashline/apply.js";
+import { reportDiagnostic } from "./diagnostics.js";
 
 /**
  * Derives a row's anchors and persists the snapshot through the named store (arch-03).
@@ -99,9 +109,6 @@ function displacedAnchorsOfWords(
   }
   return displaced;
 }
-import { anchorWordOf } from "./snapshot-lineage.js";
-import { changedRange } from "./hashline/apply.js";
-import { reportDiagnostic } from "./diagnostics.js";
 export interface UndoEntry {
   content: string;
   bom: string;
@@ -181,16 +188,11 @@ export async function saveUndo(
   };
 }
 
-/** A row's terminator narrowed to the three known endings; anything else reads as absent. */
-function knownEnding(value: string | null | undefined): LineEnding | undefined {
-  return value === "\r\n" || value === "\n" || value === "\r" ? value : undefined;
-}
-
 export async function getUndo(path: string, sessionKey: string): Promise<UndoEntry | undefined> {
   try {
     const record = await readUndo(path, sessionKey);
     if (!record) return undefined;
-    const originalEnding = knownEnding(record.ending);
+    const originalEnding = knownLineEnding(record.ending);
     if (originalEnding === undefined) {
       await removeUndo(path, sessionKey);
       return undefined;
@@ -199,7 +201,7 @@ export async function getUndo(path: string, sessionKey: string): Promise<UndoEnt
       content: record.content,
       bom: record.bom,
       originalEnding,
-      effectiveEnding: knownEnding(record.effectiveEnding) ?? originalEnding,
+      effectiveEnding: knownLineEnding(record.effectiveEnding) ?? originalEnding,
       preImageMixed: record.preImageMixed === 1,
       hashes: record.hashes,
       resultContent: record.resultContent,
@@ -244,7 +246,7 @@ interface UndoMember {
 }
 
 function toMember(row: UndoRecord & { path: string }, displayPath: string): UndoMember | undefined {
-  const ending = knownEnding(row.ending);
+  const ending = knownLineEnding(row.ending);
   if (ending === undefined) return undefined;
   return {
     absolutePath: row.path,
@@ -252,13 +254,293 @@ function toMember(row: UndoRecord & { path: string }, displayPath: string): Undo
     content: row.content,
     bom: row.bom,
     ending,
-    effectiveEnding: knownEnding(row.effectiveEnding) ?? ending,
+    effectiveEnding: knownLineEnding(row.effectiveEnding) ?? ending,
     preImageMixed: row.preImageMixed === 1,
     hashes: row.hashes,
     resultContent: row.resultContent,
     snapshotHash: row.snapshotHash ?? null,
     rawPre: row.rawPre ?? null,
     anchorGeneration: row.anchorGeneration ?? 0,
+  };
+}
+
+type UndoToolResult = {
+  content: Array<{ type: "text"; text: string }>;
+  isError?: boolean;
+  details: EditDetails | Record<string, never>;
+};
+
+interface UndoRestorePlan {
+  member: UndoMember;
+  restoreBytes: Buffer;
+  diff: string;
+  addedByEdit: number;
+  removedByEdit: number;
+  restoredContentHash: string;
+  restoredLineCount: number;
+  restoredHashes: string[];
+  displacedAnchors: string[];
+  firstChangedLine?: number | undefined;
+  lastChangedLine?: number | undefined;
+}
+
+/**
+ * SAFETY: `UndoRestoreDurability` is the ONLY difference between the single-file and
+ * correlated branches of `regEditUndo`; freshness, anchor loading, multiset counts,
+ * diff/displaced, adoption, and details assembly all live in `restoreUndoMembers`.
+ * SAFETY: error policy stays per-branch at the call sites — single propagates through
+ * `withPayloadSubject`, correlated catches inline (`E_BAD_PAYLOAD` passthrough, else
+ * `E_UNKNOWN`). Both are pinned by tests (`bad-payload-subject`, `edit.foreign-cut-undo`),
+ * so the shared flow throws and never converts errors itself.
+ */
+interface UndoRestoreDurability {
+  /** Correlated reverts write raw pre-image bytes (ADR-0019 §5); single-file undo re-encodes at the effective ending. */
+  byteExact: boolean;
+  /** Runs after every plan is built and freshness proven, before the first write. */
+  beforeWrites: () => Promise<void>;
+  /** Writes the restore bytes; returns a refusal result when the write protocol is defeated, else `undefined`. */
+  writeRestored: (plans: UndoRestorePlan[]) => Promise<UndoToolResult | undefined>;
+  /** Clears the undo record(s) once the writes land. */
+  clearAfterWrites: () => Promise<void>;
+}
+
+/**
+ * SAFETY: the one undo restore flow for single-file undo and correlated cut revert:
+ * exact-byte freshness gate (ADR-0021), restored anchors, multiset counts, diff +
+ * displaced anchors, pinned-snapshot adoption, details/metrics. Branches differ only
+ * in `durability` and caller-side error policy (see `UndoRestoreDurability`).
+ * SAFETY: `firstChangedLine`/`lastChangedLine` align on changed-range-wins, diff-range
+ * fallback (the single-file branch's previous rule, now also in metrics). No undo test
+ * pinned the correlated narrower rule; the fallback fires only when the changed range
+ * is null while the diff still names a range.
+ */
+async function restoreUndoMembers(
+  members: UndoMember[],
+  requestedAbsolutePath: string,
+  sessionKey: string,
+  durability: UndoRestoreDurability,
+): Promise<UndoToolResult> {
+  const currents: { member: UndoMember; raw: string }[] = [];
+  for (const member of members) {
+    let bytes: Buffer | undefined;
+    try {
+      bytes = await readBytes(member.absolutePath);
+    } catch (error) {
+      if (errCode(error) !== "ENOENT") throw error;
+    }
+    if (bytes === undefined) {
+      return {
+        content: [
+          {
+            type: "text" as const,
+            text: new DomainError("E_UNDO_STALE", {
+              path: member.displayPath,
+              reason: "deleted" as const,
+            }).message,
+          },
+        ],
+        isError: true,
+        details: {},
+      };
+    }
+    const expectedPost = serializeWithEnding(
+      member.resultContent,
+      member.bom,
+      member.effectiveEnding,
+    );
+    if (expectedPost === undefined || !bytes.equals(Buffer.from(expectedPost, "utf-8"))) {
+      return {
+        content: [
+          {
+            type: "text" as const,
+            text: new DomainError("E_UNDO_STALE", {
+              path: member.displayPath,
+              reason: "modified" as const,
+            }).message,
+          },
+        ],
+        isError: true,
+        details: {},
+      };
+    }
+    currents.push({ member, raw: bytes.toString("utf-8") });
+  }
+
+  const plans: UndoRestorePlan[] = [];
+  for (const { member, raw } of currents) {
+    const { text: currentStripped } = stripBOM(raw);
+    const currentNormalized = toLF(currentStripped);
+    const rawAnchorsReusable = isCurrentRawAnchorGeneration(member.anchorGeneration);
+    const restoredContentHash = isCurrentSnapshotEpoch(member.snapshotHash)
+      ? member.snapshotHash
+      : snapshotHashFor(member.content);
+    const restoredLineCount = splitLines(member.content).length;
+    const currentHashes = await currentHashesFor(currentNormalized, member.absolutePath);
+    let restoredHashes: string[];
+    let restoredWords: Set<number> | undefined;
+    try {
+      const packed = await anchorsAndAnchorWordsForSnapshotHash(
+        member.absolutePath,
+        restoredContentHash,
+      );
+      if (packed !== undefined) {
+        restoredHashes = packed.anchors;
+        restoredWords = packed.words;
+      } else {
+        restoredHashes = rawAnchorsReusable
+          ? member.hashes
+          : await restoreHashes(member.content, member.absolutePath);
+      }
+    } catch (error) {
+      reportDiagnostic("edit-undo", "Failed to load anchors for undo restore:", error);
+      restoredHashes = rawAnchorsReusable
+        ? member.hashes
+        : await restoreHashes(member.content, member.absolutePath);
+    }
+    const remainingUndoCounts = new Map<string, number>();
+    const restoredLines = visLines(member.content);
+    const currentLines = visLines(currentNormalized);
+    for (const line of restoredLines) {
+      remainingUndoCounts.set(line, (remainingUndoCounts.get(line) ?? 0) + 1);
+    }
+    let linesAddedByEdit = 0;
+    for (const line of currentLines) {
+      const remaining = remainingUndoCounts.get(line) ?? 0;
+      if (remaining > 0) remainingUndoCounts.set(line, remaining - 1);
+      else linesAddedByEdit++;
+    }
+    let linesRemovedByEdit = 0;
+    for (const remaining of remainingUndoCounts.values()) linesRemovedByEdit += remaining;
+    const restoredRange = changedRange(currentNormalized, member.content);
+    const undoDiffResult = genDiffFromLines({
+      oldContent: currentNormalized,
+      newContent: member.content,
+      oldLines: currentLines,
+      newLines: restoredLines,
+      contextLines: 1,
+      newContentHashes: restoredHashes,
+      oldContentHashes: currentHashes,
+    });
+    const displacedAnchors =
+      restoredWords !== undefined
+        ? displacedAnchorsOfWords(currentHashes, restoredWords)
+        : displacedAnchorsOf(currentHashes, restoredHashes);
+    // SAFETY: member endings are narrowed to the known three at load (`knownLineEnding`), so serialization cannot refuse.
+    const serialized = serializeWithEnding(
+      member.content,
+      member.bom,
+      durability.byteExact ? member.ending : member.effectiveEnding,
+    )!;
+    const restoreBytes =
+      durability.byteExact && member.rawPre !== null
+        ? Buffer.from(member.rawPre, "utf-8")
+        : Buffer.from(serialized, "utf-8");
+    plans.push({
+      member,
+      restoreBytes,
+      diff: undoDiffResult.diff,
+      addedByEdit: linesAddedByEdit,
+      removedByEdit: linesRemovedByEdit,
+      restoredContentHash,
+      restoredLineCount,
+      restoredHashes,
+      displacedAnchors,
+      firstChangedLine: restoredRange?.firstChangedLine ?? undoDiffResult.firstChangedLine,
+      lastChangedLine: restoredRange?.lastChangedLine ?? undoDiffResult.lastChangedLine,
+    });
+  }
+
+  await durability.beforeWrites();
+  const writeFailure = await durability.writeRestored(plans);
+  if (writeFailure !== undefined) return writeFailure;
+
+  const deferredSyncWarnings: string[] = [];
+  for (const plan of plans) {
+    const { member } = plan;
+    try {
+      await adoptPinnedSnapshotFor(
+        {
+          path: member.absolutePath,
+          snapshotHash: plan.restoredContentHash,
+          lineCount: plan.restoredLineCount,
+          hashes: plan.restoredHashes,
+          content: member.content,
+        },
+        {
+          retireLeases: true,
+          leases: { sessionKey, denseHashes: plan.restoredHashes },
+          servedMirror: {
+            sessionKey,
+            denseHashes: plan.restoredHashes,
+            shape: { lineCount: plan.restoredLineCount, clearFrom: 0 },
+            retireAnchors: plan.displacedAnchors,
+          },
+        },
+      );
+    } catch (error) {
+      reportDiagnostic("edit-undo", "Failed to commit the undo restore transaction:", error);
+      deferredSyncWarnings.push(DEFERRED_STORE_SYNC_WARNING);
+    }
+  }
+
+  await durability.clearAfterWrites();
+
+  const requested = plans.find((p) => p.member.absolutePath === requestedAbsolutePath) ?? plans[0]!;
+  const names = members.map((m) => m.displayPath).join(", ");
+  const parts: string[] = [`Undone last edit on ${names}.`];
+  for (const plan of plans) {
+    if (plan.addedByEdit > 0 || plan.removedByEdit > 0) {
+      parts.push(
+        `Removed ${plan.addedByEdit} line(s) that were added and restored ${plan.removedByEdit} line(s) that were removed.`,
+      );
+    }
+  }
+  if (!durability.byteExact && requested.member.preImageMixed) {
+    parts.push(
+      `Restored at ${endingName(requested.member.effectiveEnding)}; the pre-edit mixture is not restored.`,
+    );
+  }
+  const revertedNoun = durability.byteExact ? "Files" : "File";
+  parts.push(
+    deferredSyncWarnings.length > 0
+      ? `${revertedNoun} reverted; store synchronization is deferred (see the warning below), so the diff rows are not anchored for follow-up edits until the next read.`
+      : `${revertedNoun} reverted; diff rows carry fresh anchors for follow-up edits.`,
+  );
+  parts.push(...deferredSyncWarnings);
+
+  const totalAdded = plans.reduce((sum, p) => sum + p.addedByEdit, 0);
+  const totalRemoved = plans.reduce((sum, p) => sum + p.removedByEdit, 0);
+  const details: EditDetails = {
+    diff: durability.byteExact
+      ? plans.map((p) => `--- ${p.member.displayPath} ---\n${p.diff}`).join("\n")
+      : requested.diff,
+    ...(requested.firstChangedLine !== undefined
+      ? { firstChangedLine: requested.firstChangedLine }
+      : {}),
+    ...(requested.lastChangedLine !== undefined
+      ? { lastChangedLine: requested.lastChangedLine }
+      : {}),
+    resultLineCount: visLines(requested.member.content).length,
+    contentHash: requested.restoredContentHash,
+    ...(deferredSyncWarnings.length > 0 ? { warnings: deferredSyncWarnings } : {}),
+    metrics: buildMetrics({
+      classification: "applied",
+      editsAttempted: plans.length,
+      noopEditsCount: 0,
+      warningsCount: deferredSyncWarnings.length,
+      ...(requested.firstChangedLine !== undefined
+        ? { firstChangedLine: requested.firstChangedLine }
+        : {}),
+      ...(requested.lastChangedLine !== undefined
+        ? { lastChangedLine: requested.lastChangedLine }
+        : {}),
+      addedLines: totalRemoved,
+      removedLines: totalAdded,
+    }),
+  };
+  return {
+    content: [{ type: "text" as const, text: parts.join("\n") }],
+    details,
   };
 }
 
@@ -316,293 +598,70 @@ async function undoCorrelatedTransaction(
 
   return withSortedMutationQueues(
     members.map((m) => m.absolutePath),
-    async () => {
-      const currents: { member: UndoMember; raw: string }[] = [];
-      for (const member of members) {
-        let bytes: Buffer | undefined;
-        try {
-          bytes = await readBytes(member.absolutePath);
-        } catch (error) {
-          if (errCode(error) !== "ENOENT") throw error;
-        }
-        if (bytes === undefined) {
-          return {
-            content: [
-              {
-                type: "text" as const,
-                text: new DomainError("E_UNDO_STALE", {
-                  path: member.displayPath,
-                  reason: "deleted" as const,
-                }).message,
-              },
-            ],
-            isError: true,
-            details: {},
-          };
-        }
-        const expectedPost =
-          member.bom + restoreEndings(member.resultContent, member.effectiveEnding);
-        if (!bytes.equals(Buffer.from(expectedPost, "utf-8"))) {
-          return {
-            content: [
-              {
-                type: "text" as const,
-                text: new DomainError("E_UNDO_STALE", {
-                  path: member.displayPath,
-                  reason: "modified" as const,
-                }).message,
-              },
-            ],
-            isError: true,
-            details: {},
-          };
-        }
-        currents.push({ member, raw: bytes.toString("utf-8") });
-      }
-
-      const plans: {
-        member: UndoMember;
-        restoreBytes: Buffer;
-        diff: string;
-        addedByEdit: number;
-        removedByEdit: number;
-        restoredContentHash: string;
-        restoredLineCount: number;
-        restoredHashes: string[];
-        displacedAnchors: string[];
-        restoredRange: { firstChangedLine?: number; lastChangedLine?: number } | null;
-      }[] = [];
-      for (const { member, raw } of currents) {
-        const { text: currentStripped } = stripBOM(raw);
-        const currentNormalized = toLF(currentStripped);
-        const rawAnchorsReusable = isCurrentRawAnchorGeneration(member.anchorGeneration);
-        const restoredContentHash = isCurrentSnapshotEpoch(member.snapshotHash)
-          ? member.snapshotHash
-          : snapshotHashFor(member.content);
-        const restoredLineCount = splitLines(member.content).length;
-        const currentHashes = await currentHashesFor(currentNormalized, member.absolutePath);
-        let restoredHashes: string[];
-        let restoredWords: Set<number> | undefined;
-        try {
-          const packed = await anchorsAndAnchorWordsForSnapshotHash(
-            member.absolutePath,
-            restoredContentHash,
-          );
-          if (packed !== undefined) {
-            restoredHashes = packed.anchors;
-            restoredWords = packed.words;
-          } else {
-            restoredHashes = rawAnchorsReusable
-              ? member.hashes
-              : await restoreHashes(member.content, member.absolutePath);
-          }
-        } catch (error) {
-          reportDiagnostic("edit-undo", "Failed to load anchors for undo restore:", error);
-          restoredHashes = rawAnchorsReusable
-            ? member.hashes
-            : await restoreHashes(member.content, member.absolutePath);
-        }
-        const remainingUndoCounts = new Map<string, number>();
-        const restoredLines = visLines(member.content);
-        const currentLines = visLines(currentNormalized);
-        for (const line of restoredLines) {
-          remainingUndoCounts.set(line, (remainingUndoCounts.get(line) ?? 0) + 1);
-        }
-        let linesAddedByEdit = 0;
-        for (const line of currentLines) {
-          const remaining = remainingUndoCounts.get(line) ?? 0;
-          if (remaining > 0) remainingUndoCounts.set(line, remaining - 1);
-          else linesAddedByEdit++;
-        }
-        let linesRemovedByEdit = 0;
-        for (const remaining of remainingUndoCounts.values()) linesRemovedByEdit += remaining;
-        const restoredRange = changedRange(currentNormalized, member.content);
-        const undoDiffResult = genDiffFromLines({
-          oldContent: currentNormalized,
-          newContent: member.content,
-          oldLines: currentLines,
-          newLines: restoredLines,
-          contextLines: 1,
-          newContentHashes: restoredHashes,
-          oldContentHashes: currentHashes,
-        });
-        const displacedAnchors =
-          restoredWords !== undefined
-            ? displacedAnchorsOfWords(currentHashes, restoredWords)
-            : displacedAnchorsOf(currentHashes, restoredHashes);
-        const restoreBytes =
-          member.rawPre !== null && member.rawPre !== undefined
-            ? Buffer.from(member.rawPre, "utf-8")
-            : Buffer.from(member.bom + restoreEndings(member.content, member.ending), "utf-8");
-        plans.push({
-          member,
-          restoreBytes,
-          diff: undoDiffResult.diff,
-          addedByEdit: linesAddedByEdit,
-          removedByEdit: linesRemovedByEdit,
-          restoredContentHash,
-          restoredLineCount,
-          restoredHashes,
-          displacedAnchors,
-          restoredRange,
-        });
-      }
-
-      await saveCutIntent(txnId, requestedAbsolutePath, "revert");
-
-      const undoCtx = ctx as { onBeforeUndoWrites?: () => void | Promise<void> };
-      if (undoCtx?.onBeforeUndoWrites) await undoCtx.onBeforeUndoWrites();
-
-      const reverted = new Set<string>();
-      let defeated: UndoMember | undefined;
-      for (const plan of plans) {
-        try {
-          await writeAtomic(plan.member.absolutePath, plan.restoreBytes);
-          reverted.add(plan.member.absolutePath);
-          const seam = (
-            ctx as { onUndoBetweenWrites?: (writtenAbsolutePath: string) => void | Promise<void> }
-          )?.onUndoBetweenWrites;
-          if (seam) await seam(plan.member.absolutePath);
-        } catch {
-          for (const rest of plans) {
-            if (reverted.has(rest.member.absolutePath)) continue;
+    async () =>
+      restoreUndoMembers(members, requestedAbsolutePath, sessionKey, {
+        byteExact: true,
+        beforeWrites: async () => {
+          await saveCutIntent(txnId, requestedAbsolutePath, "revert");
+          const undoCtx = ctx as { onBeforeUndoWrites?: () => void | Promise<void> };
+          if (undoCtx?.onBeforeUndoWrites) await undoCtx.onBeforeUndoWrites();
+        },
+        writeRestored: async (plans) => {
+          const reverted = new Set<string>();
+          let defeated: UndoMember | undefined;
+          for (const plan of plans) {
             try {
-              await writeAtomic(rest.member.absolutePath, rest.restoreBytes);
-              reverted.add(rest.member.absolutePath);
-            } catch (completionError) {
-              reportDiagnostic(
-                "edit-undo",
-                "Failed to complete the interrupted revert:",
-                completionError,
-              );
-              defeated ??= rest.member;
+              await writeAtomic(plan.member.absolutePath, plan.restoreBytes);
+              reverted.add(plan.member.absolutePath);
+              const seam = (
+                ctx as {
+                  onUndoBetweenWrites?: (writtenAbsolutePath: string) => void | Promise<void>;
+                }
+              )?.onUndoBetweenWrites;
+              if (seam) await seam(plan.member.absolutePath);
+            } catch {
+              for (const rest of plans) {
+                if (reverted.has(rest.member.absolutePath)) continue;
+                try {
+                  await writeAtomic(rest.member.absolutePath, rest.restoreBytes);
+                  reverted.add(rest.member.absolutePath);
+                } catch (completionError) {
+                  reportDiagnostic(
+                    "edit-undo",
+                    "Failed to complete the interrupted revert:",
+                    completionError,
+                  );
+                  defeated ??= rest.member;
+                }
+              }
+              break;
             }
           }
-          break;
-        }
-      }
-      if (defeated !== undefined) {
-        return {
-          content: [
-            {
-              type: "text" as const,
-              text: new DomainError("E_UNDO_REVERT_FAILED", {
-                path: defeated.displayPath,
-              }).message,
-            },
-          ],
-          isError: true,
-          details: {},
-        };
-      }
-
-      const sections: {
-        member: UndoMember;
-        diff: string;
-        addedByEdit: number;
-        removedByEdit: number;
-      }[] = [];
-      const deferredSyncWarnings: string[] = [];
-      let requestedContentHash = "";
-      let requestedLineCount = 0;
-      let requestedRange: { firstChangedLine?: number; lastChangedLine?: number } | null = null;
-      for (const plan of plans) {
-        const { member } = plan;
-        try {
-          await adoptPinnedSnapshotFor(
-            {
-              path: member.absolutePath,
-              snapshotHash: plan.restoredContentHash,
-              lineCount: plan.restoredLineCount,
-              hashes: plan.restoredHashes,
-              content: member.content,
-            },
-            {
-              retireLeases: true,
-              leases: { sessionKey, denseHashes: plan.restoredHashes },
-              servedMirror: {
-                sessionKey,
-                denseHashes: plan.restoredHashes,
-                shape: { lineCount: plan.restoredLineCount, clearFrom: 0 },
-                retireAnchors: plan.displacedAnchors,
-              },
-            },
-          );
-        } catch (error) {
-          // Ref: docs/spec/content-addressed-line-identity-mvcc.md
-          reportDiagnostic("edit-undo", "Failed to commit the undo restore transaction:", error);
-          deferredSyncWarnings.push(DEFERRED_STORE_SYNC_WARNING);
-        }
-
-        if (member.absolutePath === requestedAbsolutePath) {
-          requestedContentHash = plan.restoredContentHash;
-          requestedLineCount = visLines(member.content).length;
-          requestedRange = plan.restoredRange;
-        }
-        sections.push({
-          member,
-          diff: plan.diff,
-          addedByEdit: plan.addedByEdit,
-          removedByEdit: plan.removedByEdit,
-        });
-      }
-
-      await clearUndoTransaction(txnId, sessionKey);
-      try {
-        await dropCutIntent(txnId);
-      } catch (error) {
-        reportDiagnostic("edit-undo", "Failed to clear the revert intent after commit:", error);
-      }
-
-      const names = members.map((m) => m.displayPath).join(", ");
-      const parts: string[] = [`Undone last edit on ${names}.`];
-      for (const section of sections) {
-        if (section.addedByEdit > 0 || section.removedByEdit > 0) {
-          parts.push(
-            `Removed ${section.addedByEdit} line(s) that were added and restored ${section.removedByEdit} line(s) that were removed.`,
-          );
-        }
-      }
-      parts.push(
-        deferredSyncWarnings.length > 0
-          ? "Files reverted; store synchronization is deferred (see the warning below), so the diff rows are not anchored for follow-up edits until the next read."
-          : "Files reverted; diff rows carry fresh anchors for follow-up edits.",
-      );
-      parts.push(...deferredSyncWarnings);
-
-      const totalAdded = sections.reduce((sum, s) => sum + s.addedByEdit, 0);
-      const totalRemoved = sections.reduce((sum, s) => sum + s.removedByEdit, 0);
-      const details: EditDetails = {
-        diff: sections.map((s) => `--- ${s.member.displayPath} ---\n${s.diff}`).join("\n"),
-        ...(requestedRange?.firstChangedLine !== undefined
-          ? { firstChangedLine: requestedRange.firstChangedLine }
-          : {}),
-        ...(requestedRange?.lastChangedLine !== undefined
-          ? { lastChangedLine: requestedRange.lastChangedLine }
-          : {}),
-        resultLineCount: requestedLineCount,
-        contentHash: requestedContentHash,
-        ...(deferredSyncWarnings.length > 0 ? { warnings: deferredSyncWarnings } : {}),
-        metrics: buildMetrics({
-          classification: "applied",
-          editsAttempted: sections.length,
-          noopEditsCount: 0,
-          warningsCount: deferredSyncWarnings.length,
-          ...(requestedRange?.firstChangedLine !== undefined
-            ? { firstChangedLine: requestedRange.firstChangedLine }
-            : {}),
-          ...(requestedRange?.lastChangedLine !== undefined
-            ? { lastChangedLine: requestedRange.lastChangedLine }
-            : {}),
-          addedLines: totalRemoved,
-          removedLines: totalAdded,
-        }),
-      };
-      return {
-        content: [{ type: "text" as const, text: parts.join("\n") }],
-        details,
-      };
-    },
+          if (defeated !== undefined) {
+            return {
+              content: [
+                {
+                  type: "text" as const,
+                  text: new DomainError("E_UNDO_REVERT_FAILED", {
+                    path: defeated.displayPath,
+                  }).message,
+                },
+              ],
+              isError: true,
+              details: {},
+            };
+          }
+          return undefined;
+        },
+        clearAfterWrites: async () => {
+          await clearUndoTransaction(txnId, sessionKey);
+          try {
+            await dropCutIntent(txnId);
+          } catch (error) {
+            reportDiagnostic("edit-undo", "Failed to clear the revert intent after commit:", error);
+          }
+        },
+      }),
   );
 }
 
@@ -687,197 +746,34 @@ export function regEditUndo(pi: ExtensionAPI): void {
             }
           }
 
-          return withFileMutationQueue(mutationTargetPath, async () => {
-            const currentBytes = await readBytes(mutationTargetPath).catch((error: unknown) => {
-              if (errCode(error) === "ENOENT") return undefined;
-              throw error;
-            });
-
-            if (currentBytes === undefined) {
-              return {
-                content: [
-                  {
-                    type: "text",
-                    text: new DomainError("E_UNDO_STALE", { path, reason: "deleted" }).message,
-                  },
-                ],
-                isError: true,
-                details: {},
-              };
-            }
-            if (
-              !currentBytes.equals(
-                Buffer.from(
-                  undo.bom + restoreEndings(undo.resultContent, effectiveEnding),
-                  "utf-8",
-                ),
-              )
-            ) {
-              return {
-                content: [
-                  {
-                    type: "text",
-                    text: new DomainError("E_UNDO_STALE", { path, reason: "modified" }).message,
-                  },
-                ],
-                isError: true,
-                details: {},
-              };
-            }
-            const currentRaw = currentBytes.toString("utf-8");
-
-            const { text: currentStripped } = stripBOM(currentRaw);
-            const currentNormalized = toLF(currentStripped);
-            const rawAnchorsReusable = isCurrentRawAnchorGeneration(undo.anchorGeneration);
-            const restoredContentHash = isCurrentSnapshotEpoch(undo.snapshotHash)
-              ? undo.snapshotHash
-              : snapshotHashFor(undo.content);
-            const restoredLineCount = splitLines(undo.content).length;
-            // Ref: docs/.archive_adrs/0013-pos-free-roundtrip-optimization.md
-            const currentHashes = await currentHashesFor(currentNormalized, mutationTargetPath);
-            let restoredHashes: string[];
-            let restoredWords: Set<number> | undefined;
-            try {
-              const packed = await anchorsAndAnchorWordsForSnapshotHash(
-                mutationTargetPath,
-                restoredContentHash,
-              );
-              if (packed !== undefined) {
-                restoredHashes = packed.anchors;
-                restoredWords = packed.words;
-              } else {
-                restoredHashes = rawAnchorsReusable
-                  ? undo.hashes
-                  : await restoreHashes(undo.content, mutationTargetPath);
-              }
-            } catch (error) {
-              reportDiagnostic("edit-undo", "Failed to load anchors for undo restore:", error);
-              restoredHashes = rawAnchorsReusable
-                ? undo.hashes
-                : await restoreHashes(undo.content, mutationTargetPath);
-            }
-            const remainingUndoCounts = new Map<string, number>();
-            const restoredLines = visLines(undo.content);
-            const currentLines = visLines(currentNormalized);
-            for (const line of restoredLines) {
-              remainingUndoCounts.set(line, (remainingUndoCounts.get(line) ?? 0) + 1);
-            }
-            let linesAddedByEdit = 0;
-            for (const line of currentLines) {
-              const remaining = remainingUndoCounts.get(line) ?? 0;
-              if (remaining > 0) remainingUndoCounts.set(line, remaining - 1);
-              else linesAddedByEdit++;
-            }
-            let linesRemovedByEdit = 0;
-            for (const remaining of remainingUndoCounts.values()) linesRemovedByEdit += remaining;
-            const restoredRange = changedRange(currentNormalized, undo.content);
-            const undoDiffResult = genDiffFromLines({
-              oldContent: currentNormalized,
-              newContent: undo.content,
-              oldLines: currentLines,
-              newLines: restoredLines,
-              contextLines: 1,
-              newContentHashes: restoredHashes,
-              oldContentHashes: currentHashes,
-            });
-            const undoDiff = undoDiffResult.diff;
-            const displacedAnchors =
-              restoredWords !== undefined
-                ? displacedAnchorsOfWords(currentHashes, restoredWords)
-                : displacedAnchorsOf(currentHashes, restoredHashes);
-
-            const deferredSyncWarnings: string[] = [];
-
-            await writeAtomic(
-              mutationTargetPath,
-              undo.bom + restoreEndings(undo.content, effectiveEnding),
-            );
-
-            try {
-              await adoptPinnedSnapshotFor(
-                {
-                  path: mutationTargetPath,
-                  snapshotHash: restoredContentHash,
-                  lineCount: restoredLineCount,
-                  hashes: restoredHashes,
-                  content: undo.content,
-                },
-                {
-                  retireLeases: true,
-                  leases: { sessionKey, denseHashes: restoredHashes },
-                  servedMirror: {
-                    sessionKey,
-                    denseHashes: restoredHashes,
-                    shape: { lineCount: restoredLineCount, clearFrom: 0 },
-                    retireAnchors: displacedAnchors,
-                  },
-                },
-              );
-            } catch (error) {
-              reportDiagnostic(
-                "edit-undo",
-                "Failed to commit the undo restore transaction:",
-                error,
-              );
-              deferredSyncWarnings.push(DEFERRED_STORE_SYNC_WARNING);
-            }
-
-            await clearUndo(mutationTargetPath, sessionKey);
-
-            const parts: string[] = [`Undone last edit on ${path}.`];
-            if (linesAddedByEdit > 0 || linesRemovedByEdit > 0) {
-              parts.push(
-                `Removed ${linesAddedByEdit} line(s) that were added and restored ${linesRemovedByEdit} line(s) that were removed.`,
-              );
-            }
-            if (undo.preImageMixed) {
-              parts.push(
-                `Restored at ${endingName(effectiveEnding)}; the pre-edit mixture is not restored.`,
-              );
-            }
-            parts.push(
-              deferredSyncWarnings.length > 0
-                ? "File reverted; store synchronization is deferred (see the warning below), so the diff rows are not anchored for follow-up edits until the next read."
-                : "File reverted; diff rows carry fresh anchors for follow-up edits.",
-            );
-            parts.push(...deferredSyncWarnings);
-
-            const firstChangedLine =
-              restoredRange?.firstChangedLine ?? undoDiffResult.firstChangedLine;
-            const lastChangedLine =
-              restoredRange?.lastChangedLine ?? undoDiffResult.lastChangedLine;
-            const details: EditDetails = {
-              diff: undoDiff,
-              ...(firstChangedLine !== undefined ? { firstChangedLine } : {}),
-              ...(lastChangedLine !== undefined ? { lastChangedLine } : {}),
-              resultLineCount: visLines(undo.content).length,
-              contentHash: restoredContentHash,
-              ...(deferredSyncWarnings.length > 0 ? { warnings: deferredSyncWarnings } : {}),
-              metrics: buildMetrics({
-                classification: "applied",
-                editsAttempted: 1,
-                noopEditsCount: 0,
-                warningsCount: deferredSyncWarnings.length,
-                ...(restoredRange?.firstChangedLine !== undefined
-                  ? { firstChangedLine: restoredRange.firstChangedLine }
-                  : {}),
-                ...(restoredRange?.lastChangedLine !== undefined
-                  ? { lastChangedLine: restoredRange.lastChangedLine }
-                  : {}),
-                addedLines: linesRemovedByEdit,
-                removedLines: linesAddedByEdit,
-              }),
-            };
-            return {
-              content: [
-                {
-                  type: "text",
-                  text: parts.join("\n"),
-                },
-              ],
-              details,
-            };
-          });
+          const member: UndoMember = {
+            absolutePath: mutationTargetPath,
+            displayPath: path,
+            content: undo.content,
+            bom: undo.bom,
+            ending: undo.originalEnding,
+            effectiveEnding,
+            preImageMixed: undo.preImageMixed === true,
+            hashes: undo.hashes,
+            resultContent: undo.resultContent,
+            snapshotHash: undo.snapshotHash ?? null,
+            rawPre: undo.rawPre ?? null,
+            anchorGeneration: undo.anchorGeneration ?? 0,
+          };
+          return withFileMutationQueue(mutationTargetPath, async () =>
+            restoreUndoMembers([member], mutationTargetPath, sessionKey, {
+              byteExact: false,
+              beforeWrites: async () => undefined,
+              writeRestored: async (plans) => {
+                // SAFETY: single-file durability writes exactly the one plan it was handed.
+                await writeAtomic(mutationTargetPath, plans[0]!.restoreBytes);
+                return undefined;
+              },
+              clearAfterWrites: async () => {
+                await clearUndo(mutationTargetPath, sessionKey);
+              },
+            }),
+          );
         } catch (error) {
           throw withPayloadSubject(error, "undo_last_edit");
         }
