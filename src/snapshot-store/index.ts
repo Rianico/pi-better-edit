@@ -24,7 +24,6 @@ import {
   resolveSnapshotLineageBytes,
   resolveSnapshotLineageRangeBytes,
   persistLineageChunks,
-  clearValidatedLineageChunkCache,
   chunkHashKeysOfManifest,
   SNAPSHOT_LINEAGE_BYTES_PER_LINE,
   snapshotLineageAnchorWords,
@@ -45,7 +44,7 @@ import { DomainError } from "../domain-errors.js";
 import { splitLines } from "../utils.js";
 import { walkLines } from "../file-content/line-walker.js";
 import { loadHashStore, onStoreOpen, ensureSnapshotTables, type HashStore } from "../hash-store.js";
-import { withStore, withBusyRetry, getCached } from "../store-kernel/index.js";
+import { withStore, withBusyRetry, beginTransaction, getCached } from "../store-kernel/index.js";
 import { deleteUndoForPath } from "../undo-store.js";
 import {
   deleteServedByPath,
@@ -1005,7 +1004,10 @@ export async function adoptStatSnapshotFor(
   const store = await loadHashStore();
   const plan = planFor(options);
   return withBusyRetry(() => {
-    store.db.exec("BEGIN IMMEDIATE");
+    const tx = beginTransaction(store.db, {
+      scope: "snapshot-store",
+      rollbackMessage: "[snapshot-store] failed to rollback stat adoption:",
+    });
     try {
       const row = snapshotStmts(store.db).findSnapshotByStat(adoption.path, adoption.statKey);
       if (
@@ -1013,7 +1015,7 @@ export async function adoptStatSnapshotFor(
         row.snapshot_hash !== adoption.snapshotHash ||
         row.anchor_generation !== ANCHOR_GENERATION
       ) {
-        store.db.exec("ROLLBACK");
+        tx.rollback();
         return false;
       }
       // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — range-only validation: fetch+validate ONLY the served span's chunks (leases rows/dense hashes); no full assembly, no minted view. An empty span still fail-closes on an unparseable chunked manifest or invalid legacy blob.
@@ -1094,9 +1096,8 @@ export async function adoptStatSnapshotFor(
         }
       }
       if (!rangesValid) {
-        store.db.exec("ROLLBACK");
-        // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — range fetches above stamped the validated-chunk cache inside this transaction; rollback restores the generation, so drop the cache before any ABA return to a stamped value (#456 round-3 fix B).
-        clearValidatedLineageChunkCache(store.db);
+        // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — range fetches above stamped the validated-chunk cache inside this transaction; the seam's rollback fires the chunk-cache hook before any ABA return to a stamped value (#456 round-3 fix B).
+        tx.rollback();
         return false;
       }
       const now = Date.now();
@@ -1129,16 +1130,11 @@ export async function adoptStatSnapshotFor(
         undefined,
         resolvedRanges,
       );
-      store.db.exec("COMMIT");
+      tx.commit();
       return true;
     } catch (error) {
-      try {
-        store.db.exec("ROLLBACK");
-      } catch (rollbackError: unknown) {
-        console.error("[snapshot-store] failed to rollback stat adoption:", rollbackError);
-      }
-      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — clear AFTER the rollback try-catch (persist/reclaim pattern): a failing ROLLBACK must not skip cache invalidation (round-4).
-      clearValidatedLineageChunkCache(store.db);
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — the seam fires the chunk-cache hook after the rollback attempt (persist/reclaim pattern): a failing ROLLBACK must not skip cache invalidation (round-4).
+      tx.rollback();
       throw error;
     }
   });
@@ -1669,28 +1665,21 @@ function materializeSnapshot(
 ): MaterializedSnapshot {
   for (let attempt = 0; ; attempt++) {
     const materialized = withBusyRetry(() => {
-      store.db.exec("BEGIN IMMEDIATE");
+      const tx = beginTransaction(store.db, {
+        scope: "snapshot-store",
+        rollbackMessage: "[snapshot-store] failed to rollback transaction:",
+      });
       try {
         const committed = materializeSnapshotInTxn(store, descriptor, plan);
         if (committed === undefined) {
-          store.db.exec("ROLLBACK");
-          clearValidatedLineageChunkCache(store.db);
+          tx.rollback();
           return undefined;
         }
-        store.db.exec("COMMIT");
+        tx.commit();
         return committed;
       } catch (error) {
-        try {
-          store.db.exec("ROLLBACK");
-        } catch (rollbackError: unknown) {
-          reportDiagnostic(
-            "snapshot-store",
-            "[snapshot-store] failed to rollback transaction:",
-            rollbackError,
-          );
-        }
-        // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — clear AFTER the rollback try-catch: a failing ROLLBACK must not skip cache invalidation (round-4).
-        clearValidatedLineageChunkCache(store.db);
+        // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — the seam fires the chunk-cache hook after the rollback attempt: a failing ROLLBACK must not skip cache invalidation (round-4).
+        tx.rollback();
         throw error;
       }
     });
@@ -1740,7 +1729,10 @@ function materializeBatch(
 ): number[] {
   for (let attempt = 0; ; attempt++) {
     const materialized = withBusyRetry(() => {
-      store.db.exec("BEGIN IMMEDIATE");
+      const tx = beginTransaction(store.db, {
+        scope: "snapshot-store",
+        rollbackMessage: "[snapshot-store] failed to rollback batch transaction:",
+      });
       try {
         const committed: MaterializedSnapshot[] = [];
         for (const [index, descriptor] of descriptors.entries()) {
@@ -1750,26 +1742,16 @@ function materializeBatch(
           }
           const outcome = materializeSnapshotInTxn(store, descriptor, plan);
           if (outcome === undefined) {
-            store.db.exec("ROLLBACK");
-            clearValidatedLineageChunkCache(store.db);
+            tx.rollback();
             return undefined;
           }
           committed.push(outcome);
         }
-        store.db.exec("COMMIT");
+        tx.commit();
         return committed;
       } catch (error) {
-        try {
-          store.db.exec("ROLLBACK");
-        } catch (rollbackError: unknown) {
-          reportDiagnostic(
-            "snapshot-store",
-            "[snapshot-store] failed to rollback batch transaction:",
-            rollbackError,
-          );
-        }
-        // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — clear AFTER the rollback try-catch: a failing ROLLBACK must not skip cache invalidation (round-4).
-        clearValidatedLineageChunkCache(store.db);
+        // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — the seam fires the chunk-cache hook after the rollback attempt: a failing ROLLBACK must not skip cache invalidation (round-4).
+        tx.rollback();
         throw error;
       }
     });

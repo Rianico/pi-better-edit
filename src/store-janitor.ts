@@ -23,7 +23,14 @@ import {
   loadHashStore,
   servedLeaseExpiryCutoff,
 } from "./hash-store.js";
-import { cachedOpenStore, isBusyError, markRun, due, withBusyRetry } from "./store-kernel/index.js";
+import {
+  cachedOpenStore,
+  isBusyError,
+  isInTransaction,
+  markRun,
+  due,
+  withBusyRetry,
+} from "./store-kernel/index.js";
 import { inStoreScope } from "./store-lifecycle.js";
 import { reclaimUnreferencedLineageChunks } from "./snapshot-lineage.js";
 import { resolveStoreJanitorSettings, type StoreJanitorSettings } from "./store-kernel/settings.js";
@@ -306,10 +313,7 @@ function pragmaNumber(db: DatabaseSync, sql: string): number {
  * torn down (#199). The warning pipeline renders this outcome on the surface its event owns.
  */
 function compactStore(db: DatabaseSync, minFreeBytes: number): CompactionOutcome {
-  // SAFETY: node:sqlite exposes `isTransaction` at runtime although DatabaseSync's public type omits it;
-  // SAFETY: a missing flag reads as autocommit, which is the janitor's own normal state.
-  const inTransaction = (db as unknown as { isTransaction?: boolean }).isTransaction === true;
-  if (inTransaction) {
+  if (isInTransaction(db)) {
     return { ran: false, reason: "in-transaction", freeBytesBefore: 0, reclaimedBytes: 0 };
   }
   const pageSize = pragmaNumber(db, "PRAGMA page_size");

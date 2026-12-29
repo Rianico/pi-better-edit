@@ -10,6 +10,11 @@ import type { DatabaseSync } from "node:sqlite";
 import { isAnchorCode, isAnchorSpelling } from "./hashline/alphabet.js";
 import { reportDiagnostic } from "./diagnostics.js";
 import { SERVED_MAX_LINES } from "./constants.js";
+import {
+  beginTransaction,
+  registerPostRollbackHook,
+  withTransaction,
+} from "./store-kernel/index.js";
 
 export const SNAPSHOT_LINEAGE_BYTES_PER_LINE = 16;
 
@@ -1100,6 +1105,8 @@ function validatedLineageChunkCacheOf(db: DatabaseSync): ValidatedLineageChunkCa
   if (cache === undefined) {
     cache = { byHash: new Map(), totalBytes: 0, highestGenerationSeen: null };
     validatedLineageChunkCaches.set(db, cache);
+    // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — the store-kernel seam fires this after every OWNED rollback on `db` (even a failed ROLLBACK), so stamps taken inside a rolled-back transaction can never survive it. Registered here, at first cache materialization — the earliest point any stamp can exist — instead of forcing every rollback site to clear by hand. Joined frames fire no hook: the outer owner rolls back through the seam and fires then.
+    registerPostRollbackHook(db, clearValidatedLineageChunkCache);
   }
   return cache;
 }
@@ -1117,8 +1124,9 @@ function clearValidatedLineageChunkStamps(db: DatabaseSync): void {
 
 /**
  * Clear the whole validated-chunk cache (bytes and stamps) plus the assembled-lineage cache.
- * Called on rollback paths: stamps taken inside a rolled-back transaction must never survive it,
- * because rollback also decrements the chunk generation back to (or through) the stamped value.
+ * Registered as the store-kernel post-rollback hook for `db` (see `validatedLineageChunkCacheOf`):
+ * stamps taken inside a rolled-back transaction must never survive it, because rollback also
+ * decrements the chunk generation back to (or through) the stamped value.
  */
 export function clearValidatedLineageChunkCache(db: DatabaseSync): void {
   const cache = validatedLineageChunkCacheOf(db);
@@ -1675,28 +1683,11 @@ export function persistLineageChunks(
   predecessor?: PersistLineagePredecessor,
   options?: { anchorsValidated?: boolean },
 ): Uint8Array {
-  const ownedTransaction = !isTransaction(db);
-  if (ownedTransaction) db.exec("BEGIN IMMEDIATE");
-  try {
-    const manifest = persistLineageChunksInTxn(db, packed, predecessor, options);
-    if (ownedTransaction) db.exec("COMMIT");
-    return manifest;
-  } catch (error) {
-    if (ownedTransaction) {
-      try {
-        db.exec("ROLLBACK");
-      } catch (rollbackError: unknown) {
-        reportDiagnostic(
-          "snapshot-lineage",
-          "[snapshot-lineage] failed to rollback lineage chunk persist:",
-          rollbackError,
-        );
-      }
-      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — stamps taken inside the rolled-back transaction must not survive it: rollback decrements the generation, and a later ABA return to the stamped value would trust restored rows (#456 round-3 fix B).
-      clearValidatedLineageChunkCache(db);
-    }
-    throw error;
-  }
+  // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — join-or-begin via the store-kernel seam: owned rollbacks fire the chunk-cache hook registered above (round-3 fix B); joined frames leave rollback to the outer owner.
+  return withTransaction(db, () => persistLineageChunksInTxn(db, packed, predecessor, options), {
+    scope: "snapshot-lineage",
+    rollbackMessage: "[snapshot-lineage] failed to rollback lineage chunk persist:",
+  });
 }
 
 /**
@@ -1925,41 +1916,29 @@ export function reclaimUnreferencedLineageChunks(db: DatabaseSync): {
   bytes: number;
 } {
   // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — scan + deletes run in ONE BEGIN IMMEDIATE when the caller is not already in a transaction: a concurrent commit cannot reference a scanned-orphan chunk between the scan and its DELETE. Callers already in a transaction (vacuum) join theirs.
-  const ownedTransaction = !isTransaction(db);
-  if (ownedTransaction) db.exec("BEGIN IMMEDIATE");
-  try {
-    const orphans = findUnreferencedLineageChunkHashes(db);
-    if (orphans.length === 0) {
-      if (ownedTransaction) db.exec("COMMIT");
-      return { chunks: 0, bytes: 0 };
-    }
-    const deleteChunk = db.prepare(`DELETE FROM lineage_chunks WHERE chunk_hash = ?`);
-    let bytes = 0;
-    for (const hash of orphans) {
-      const row = db
-        .prepare(`SELECT length(data) AS n FROM lineage_chunks WHERE chunk_hash = ?`)
-        .get(hash) as { n?: unknown } | undefined;
-      if (typeof row?.n === "number" && Number.isSafeInteger(row.n) && row.n >= 0) bytes += row.n;
-      deleteChunk.run(hash);
-    }
-    if (ownedTransaction) db.exec("COMMIT");
-    return { chunks: orphans.length, bytes };
-  } catch (error) {
-    if (ownedTransaction) {
-      try {
-        db.exec("ROLLBACK");
-      } catch (rollbackError: unknown) {
-        reportDiagnostic(
-          "snapshot-lineage",
-          "[snapshot-lineage] failed to rollback lineage chunk reclaim:",
-          rollbackError,
-        );
+  return withTransaction(
+    db,
+    () => {
+      const orphans = findUnreferencedLineageChunkHashes(db);
+      if (orphans.length === 0) {
+        return { chunks: 0, bytes: 0 };
       }
-      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — rollback restores generation; drop cache stamps taken in the rolled-back transaction (#456 round-3 fix B).
-      clearValidatedLineageChunkCache(db);
-    }
-    throw error;
-  }
+      const deleteChunk = db.prepare(`DELETE FROM lineage_chunks WHERE chunk_hash = ?`);
+      let bytes = 0;
+      for (const hash of orphans) {
+        const row = db
+          .prepare(`SELECT length(data) AS n FROM lineage_chunks WHERE chunk_hash = ?`)
+          .get(hash) as { n?: unknown } | undefined;
+        if (typeof row?.n === "number" && Number.isSafeInteger(row.n) && row.n >= 0) bytes += row.n;
+        deleteChunk.run(hash);
+      }
+      return { chunks: orphans.length, bytes };
+    },
+    {
+      scope: "snapshot-lineage",
+      rollbackMessage: "[snapshot-lineage] failed to rollback lineage chunk reclaim:",
+    },
+  );
 }
 
 function parseLegacyDigest(value: unknown): number | null {
@@ -1974,11 +1953,6 @@ function parseLegacyLineId(value: unknown): number | null {
     return null;
   }
   return value >>> 0;
-}
-
-function isTransaction(db: DatabaseSync): boolean {
-  // SAFETY: node:sqlite exposes `isTransaction` at runtime although DatabaseSync's public type omits it.
-  return (db as unknown as { isTransaction?: boolean }).isTransaction === true;
 }
 
 function tableExists(db: DatabaseSync, table: string): boolean {
@@ -2073,25 +2047,10 @@ function applyPackedRepair(db: DatabaseSync, rows: readonly PackedRepairRow[]): 
 function repairPackedLineageRows(db: DatabaseSync): void {
   const rows = selectPackedRepairRows(db);
   if (rows.length === 0) return;
-  const ownedTransaction = !isTransaction(db);
-  if (ownedTransaction) db.exec("BEGIN IMMEDIATE");
-  try {
-    applyPackedRepair(db, rows);
-    if (ownedTransaction) db.exec("COMMIT");
-  } catch (error) {
-    if (ownedTransaction) {
-      try {
-        db.exec("ROLLBACK");
-      } catch (rollbackError: unknown) {
-        reportDiagnostic(
-          "snapshot-lineage",
-          "[snapshot-lineage] failed to rollback lineage repair:",
-          rollbackError,
-        );
-      }
-    }
-    throw error;
-  }
+  withTransaction(db, () => applyPackedRepair(db, rows), {
+    scope: "snapshot-lineage",
+    rollbackMessage: "[snapshot-lineage] failed to rollback lineage repair:",
+  });
 }
 
 /**
@@ -2109,8 +2068,10 @@ export function migrateLineageToPackedColumns(db: DatabaseSync): void {
     return;
   }
 
-  const ownedTransaction = !isTransaction(db);
-  if (ownedTransaction) db.exec("BEGIN IMMEDIATE");
+  const tx = beginTransaction(db, {
+    scope: "snapshot-lineage",
+    rollbackMessage: "[snapshot-lineage] failed to rollback lineage migration:",
+  });
   try {
     if (!lineageColumnExists) {
       // pi-lens-ignore: sql-injection -- fixed identifier; no external input
@@ -2118,7 +2079,7 @@ export function migrateLineageToPackedColumns(db: DatabaseSync): void {
     }
     if (!legacyExists) {
       applyPackedRepair(db, selectPackedRepairRows(db));
-      if (ownedTransaction) db.exec("COMMIT");
+      tx.commit();
       return;
     }
     const rawPendingRows = db
@@ -2243,19 +2204,9 @@ export function migrateLineageToPackedColumns(db: DatabaseSync): void {
     }
     quarantineSnapshots(db, quarantined);
     db.exec("DROP TABLE line_lineage");
-    if (ownedTransaction) db.exec("COMMIT");
+    tx.commit();
   } catch (error) {
-    if (ownedTransaction) {
-      try {
-        db.exec("ROLLBACK");
-      } catch (rollbackError: unknown) {
-        reportDiagnostic(
-          "snapshot-lineage",
-          "[snapshot-lineage] failed to rollback lineage migration:",
-          rollbackError,
-        );
-      }
-    }
+    tx.rollback();
     throw error;
   }
 }
@@ -2281,8 +2232,10 @@ export function migrateLineageToChunked(db: DatabaseSync): void {
       .get();
     if (pending === undefined) return;
   }
-  const ownedTransaction = !isTransaction(db);
-  if (ownedTransaction) db.exec("BEGIN IMMEDIATE");
+  const tx = beginTransaction(db, {
+    scope: "snapshot-lineage",
+    rollbackMessage: "[snapshot-lineage] failed to rollback chunked lineage migration:",
+  });
   try {
     db.exec(
       "CREATE TABLE IF NOT EXISTS lineage_chunks (" +
@@ -2312,20 +2265,10 @@ export function migrateLineageToChunked(db: DatabaseSync): void {
       });
       update.run(manifest, SNAPSHOT_LINEAGE_CHUNKED_MODE, row.snapshot_id);
     }
-    if (ownedTransaction) db.exec("COMMIT");
+    tx.commit();
   } catch (error) {
-    if (ownedTransaction) {
-      try {
-        db.exec("ROLLBACK");
-      } catch (rollbackError: unknown) {
-        reportDiagnostic(
-          "snapshot-lineage",
-          "[snapshot-lineage] failed to rollback chunked lineage migration:",
-          rollbackError,
-        );
-      }
-      clearValidatedLineageChunkCache(db);
-    }
+    // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — owned rollback fires the chunk-cache hook (registered at first cache materialization) inside the seam.
+    tx.rollback();
     throw error;
   }
 }

@@ -18,7 +18,15 @@ import {
   DENSE_MIRROR_REFRESH_MS,
 } from "../constants.js";
 import { loadHashStore, onStoreOpen, type HashStore } from "../hash-store.js";
-import { withStore, withBusyRetry, getCached, markRun, due } from "../store-kernel/index.js";
+import {
+  withStore,
+  withBusyRetry,
+  withTransaction,
+  isInTransaction,
+  getCached,
+  markRun,
+  due,
+} from "../store-kernel/index.js";
 import { vacuumSnapshots } from "../snapshot-store";
 import type { ServedRow } from "./serve-render.js";
 import type { OutlineFoldRange } from "../hashline/resolve.js";
@@ -238,8 +246,7 @@ const LEASE_UPSERT_CHUNK = 400;
 const GRANT_PAGE_MAX = 4096;
 
 function inTransaction(db: DatabaseSync): boolean {
-  // SAFETY: node:sqlite exposes `isTransaction` at runtime although DatabaseSync's public type omits it.
-  return (db as unknown as { isTransaction?: boolean }).isTransaction === true;
+  return isInTransaction(db);
 }
 const leaseUpsertStmts = new WeakMap<
   DatabaseSync,
@@ -1073,10 +1080,7 @@ function dropServedState(store: HashStore, sessionKey: string, path: string): vo
     stmts.leaseDelete(sessionKey, path);
     stmts.metaDelete(sessionKey, path);
   };
-  // SAFETY: `isTransaction` is an experimental `node:sqlite` field the read tolerates as absent
-  // SAFETY: (`undefined` reads as not-in-transaction); the read is a boolean guard.
-  const inTransaction = (store.db as unknown as { isTransaction?: boolean }).isTransaction === true;
-  if (inTransaction) drop();
+  if (isInTransaction(store.db)) drop();
   else withStore(drop);
   clearPath(sessionKey, path);
 }
@@ -1628,18 +1632,14 @@ function grantLeasesForRows(
       grantLeasesInTransaction(store.db, sessionKey, path, rows, contentHash);
     } else {
       withBusyRetry(() => {
-        store.db.exec("BEGIN IMMEDIATE");
-        try {
-          grantLeasesInTransaction(store.db, sessionKey, path, rows, contentHash);
-          store.db.exec("COMMIT");
-        } catch (error) {
-          try {
-            store.db.exec("ROLLBACK");
-          } catch (rollbackError) {
-            reportDiagnostic("served-session", "Failed to rollback lease grant:", rollbackError);
-          }
-          throw error;
-        }
+        withTransaction(
+          store.db,
+          () => grantLeasesInTransaction(store.db, sessionKey, path, rows, contentHash),
+          {
+            scope: "served-session",
+            rollbackMessage: "Failed to rollback lease grant:",
+          },
+        );
       });
     }
   } catch (error) {
