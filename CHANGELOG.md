@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Performance Improvements
+
+* **hashline:** fuse the ASCII check into the pure-JS xxh32 lane reads so ASCII lines skip the separate prescan, with anchors and hashes unchanged and non-ASCII lines falling back to wasm. (#471)
+
 ## [2.26.0] - 2026-12-28
 
 ### Features
