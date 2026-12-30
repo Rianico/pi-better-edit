@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { readFile, writeFile } from "fs/promises";
 import { withTempFile, setupIntegrationTest, getText, extractHash } from "../support/fixtures";
-import { initHasher } from "../../src/hashline/hasher";
+import { initHasher } from "../../src/hashline/hasher.js";
 
 /**
  * ADR-0008 heuristic canon healing is retired (spec §3.3). Coordinate realignment across an

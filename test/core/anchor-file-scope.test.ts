@@ -11,16 +11,16 @@
 import { describe, expect, it } from "vitest";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { CANON_VERSION } from "../../src/hashline/canon-epoch.js";
 import {
-  CANON_VERSION,
   DIGIT_ANCHOR_RE,
-  HASH_LEN,
   canonicalAnchorPath,
   fileBaseIndex,
   fileHashesFor,
-} from "../../src/hashline/hash-identity.js";
+} from "../../src/hashline/anchor-allocator.js";
+import { HASH_LEN } from "../../src/hashline/alphabet.js";
 import { ALPHA } from "../../src/hashline/alphabet.js";
-import { canon, canonDigest } from "../../src/hashline/hash-identity.js";
+import { canon, canonDigest } from "../../src/hashline/canon-epoch.js";
 import { xxh32 } from "../../src/hashline/hasher.js";
 import { applyEdit } from "../../src/hashline/apply.js";
 import {

@@ -3,7 +3,7 @@ import { resEdit } from "../../src/hashline/resolve";
 import type { LeaseIdentityView, LeaseSpanSource } from "../../src/hashline/resolve";
 import { resolveLeasedEdit } from "../../src/hashline/lease-resolve";
 import { DomainError } from "../../src/domain-errors.js";
-import { initHasher } from "../../src/hashline/hasher";
+import { initHasher } from "../../src/hashline/hasher.js";
 
 beforeAll(async () => {
   await initHasher();

@@ -1,10 +1,6 @@
 import { NOOP_LOOP_THRESHOLD } from "./constants.js";
 import { DomainError, formatWarning } from "./domain-errors.js";
-import {
-  buildRangeServeRows,
-  fmtServedRows,
-  type ResolvedRange,
-} from "./served-session/serve-render.js";
+import { buildRangeServeRows, fmtServedRows, type ResolvedRange } from "./serve-render.js";
 
 type NoopLoopEntry = {
   payload: string;
@@ -64,6 +60,24 @@ export function _noopLoopHasSession(sessionKey: string): boolean {
   return noopLoopTracker.has(sessionKey);
 }
 
+/**
+ * The changed-batch-buffer refusal note (ADR-0004): a rejection raised after an earlier item of
+ * the same call changed the temporary working buffer names only current-file lines — its rows
+ * come from an uncommitted buffer, are not guaranteed current-file rows, and grant no lease.
+ * `currentLines` are already mapped to pre-batch coordinates by the caller.
+ */
+export function changedBatchBufferRefusalNote(currentLines: readonly number[]): string {
+  const read =
+    currentLines.length > 0
+      ? `An anchored read of current-file lines ${Math.min(...currentLines)}-${Math.max(...currentLines)} would serve that range.`
+      : "None of these rows exist in the current file.";
+  return (
+    "An earlier item of this call had already changed the temporary batch buffer, so this " +
+    "rejection's rows come from an uncommitted buffer and are not guaranteed current-file rows: " +
+    `none are shown, none grant leases and none were recorded as served. ${read}`
+  );
+}
+
 export interface NoopPolicyInput {
   absolutePath: string;
   removeFrom: string;
@@ -103,13 +117,7 @@ export async function runNoopPolicy(input: NoopPolicyInput): Promise<NoopPolicyO
       const currentLines = [input.range.startLine, input.range.endLine]
         .map((line) => baselineLineOf(line))
         .filter((line): line is number => line !== undefined);
-      const read =
-        currentLines.length > 0
-          ? `An anchored read of current-file lines ${Math.min(...currentLines)}-${Math.max(...currentLines)} would serve that range.`
-          : "None of these rows exist in the current file.";
-      const note =
-        "An earlier item of this call had already changed the temporary batch buffer, so this " +
-        `rejection shows no rows and none were recorded as served. ${read}`;
+      const note = changedBatchBufferRefusalNote(currentLines);
       const error = new DomainError("E_NOOP_LOOP", {
         ref: input.ref,
         removeFrom: input.removeFrom,

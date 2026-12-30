@@ -3,6 +3,12 @@
  *
  */
 export { cachedOpenStore, getCached, setCachedOpenStore, withStore } from "./open-gate.js";
+export {
+  beginTransaction,
+  isInTransaction,
+  registerPostRollbackHook,
+  withTransaction,
+} from "./transaction.js";
 export type { BusyBudget } from "./busy.js";
 export {
   busyBackoffMs,

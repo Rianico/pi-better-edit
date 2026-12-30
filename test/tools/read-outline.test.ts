@@ -4,7 +4,7 @@ import { MAX_READ_WINDOWS } from "../../src/constants";
 import { OUTLINE_IGNORED_WINDOWS_WARNING } from "../../src/file-content/admission";
 import { regEdit } from "../../src/edit";
 import { readToolSchema, regRead } from "../../src/read";
-import type { OutlineSymbol } from "../../src/read-expansion/ast-provider";
+import type { OutlineSymbol } from "../../src/read-expansion/provider-contract";
 import {
   anchorRows,
   extractHash,

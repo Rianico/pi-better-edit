@@ -1,8 +1,9 @@
 import { describe, expect, it, beforeAll } from "vitest";
-import { contentOnlyHashes } from "../../src/hashline/hash-identity.js";
-import { initHasher } from "../../src/hashline/hasher";
+import { contentOnlyHashes } from "../../src/hashline/anchor-allocator.js";
+import { initHasher } from "../../src/hashline/hasher.js";
 import { applyEdit, ServedHashEchoError } from "../../src/hashline/apply";
-import { HASH_SEP, canonDigest } from "../../src/hashline/hash-identity";
+import { HASH_SEP } from "../../src/hashline/alphabet.js";
+import { canonDigest } from "../../src/hashline/canon-epoch.js";
 import { parseText } from "../../src/hashline/parse.js";
 import type { HEdit } from "../../src/hashline/resolve";
 import { restoreEndings } from "../../src/edit-diff";

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { DomainError, ERROR_REGISTRY, withPayloadSubject } from "../../src/domain-errors.js";
 import { toCwd } from "../../src/paths.js";
 import { readBytes, resolveTarget, writeAtomic } from "../../src/fs-write.js";
-import { canonicalAnchorPath } from "../../src/hashline/hash-identity.js";
+import { canonicalAnchorPath } from "../../src/hashline/anchor-allocator.js";
 import { genDiff } from "../../src/edit-diff.js";
 import { computeDrift } from "../../src/drift.js";
 import { assertReq, normReq, type NormalizedEditRequest } from "../../src/payload-contract.js";

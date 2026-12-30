@@ -9,7 +9,7 @@ import {
   HASH_PROBE_STRIDE,
   canonicalAnchorPath,
   fileBaseIndex,
-} from "../../src/hashline/hash-identity.js";
+} from "../../src/hashline/anchor-allocator.js";
 import { xxh32 } from "../../src/hashline/hasher.js";
 import { LineTable } from "../../src/hashline/line-table.js";
 

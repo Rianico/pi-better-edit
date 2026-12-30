@@ -79,7 +79,7 @@ describe("noop-loop rejection inside a changed batch buffer (served-or-absent)",
       expect(readEnvelope(caught)?.code).toBe("E_NOOP_LOOP");
       expect(readEnvelope(caught)?.servedRows ?? []).toEqual([]);
       expect(message).not.toContain("Current range:");
-      expect(message).toContain("shows no rows and none were recorded as served");
+      expect(message).toContain("none grant leases and none were recorded as served");
       expect(message).toContain(
         "An anchored read of current-file lines 3-3 would serve that range.",
       );

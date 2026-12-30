@@ -1,18 +1,19 @@
 import { readFile, writeFile, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { loadHashStore } from "../../src/hash-store.js";
+import { loadHashStore, type HashStore } from "../../src/hash-store.js";
 import { ALPHA } from "../../src/hashline/alphabet.js";
 import { LineTable } from "../../src/hashline/line-table.js";
 import {
   canonicalAnchorPath,
   fileBaseIndex,
-  initHasher,
   lineHashes,
-} from "../../src/hashline/hash-identity.js";
+} from "../../src/hashline/anchor-allocator.js";
+import { initHasher } from "../../src/hashline/hasher.js";
 import { xxh32 } from "../../src/hashline/hasher.js";
 import type { MutateLoopState } from "../../src/mutation-engine/mutate-loop.js";
 import type { FinalizeInput } from "../../src/mutation-engine/finalize.js";
+import { TurnFileState } from "../../src/mutation-engine/turn-state.js";
 import { snapshotHashFor, upsertSnapshotFor } from "../../src/snapshot-store";
 import {
   clearDiagnostics,
@@ -68,29 +69,42 @@ function loopState(overrides: Partial<MutateLoopState> = {}): MutateLoopState {
   };
 }
 
+interface FinalizeOverrides {
+  isPreview?: boolean;
+  originalNormalized?: string;
+  originalLines?: readonly string[];
+  originalHashes?: string[];
+  served?: (string | null)[];
+  endingCounts?: FinalizeInput["endingCounts"];
+}
+
 function finalizeInput(
   state: MutateLoopState,
-  store: FinalizeInput["store"],
+  store: HashStore,
   cwd: string,
-  overrides: Partial<FinalizeInput> = {},
+  overrides: FinalizeOverrides = {},
 ): FinalizeInput {
+  const turn = new TurnFileState({
+    store,
+    sessionKey: TEST_SESSION_ID,
+    absolutePath: join(cwd, "sample.ts"),
+    content: overrides.originalNormalized ?? RESULT,
+    ...(overrides.originalLines !== undefined ? { lines: overrides.originalLines } : {}),
+    anchors: overrides.originalHashes ?? ["oo11", "oo22"],
+    served: overrides.served ?? [null, null],
+    canonDigests: [],
+    isPreview: overrides.isPreview ?? false,
+  });
   return {
     state,
     path: "sample.ts",
-    absolutePath: join(cwd, "sample.ts"),
-    originalNormalized: RESULT,
-    originalHashes: ["oo11", "oo22"],
+    turn,
     bom: "",
     originalEnding: "\n",
     effectiveEnding: { value: "\n", source: "file" },
-    endingCounts: { crlf: 0, lf: 2, cr: 0 },
-    served: [null, null],
-    isPreview: false,
-    sessionKey: TEST_SESSION_ID,
-    store,
+    endingCounts: overrides.endingCounts ?? { crlf: 0, lf: 2, cr: 0 },
     foreignCuts: [],
     spanMode: "hint",
-    ...overrides,
   };
 }
 

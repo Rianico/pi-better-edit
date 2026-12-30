@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readFile } from "fs/promises";
-import { lineHashes } from "../../src/hashline/hash-identity.js";
+import { lineHashes } from "../../src/hashline/anchor-allocator.js";
 import { withTempFile, setupIntegrationTest, getText } from "../support/fixtures";
 
 /** The unified batch-rejection verdict line every multi-item rejection carries (spec #329 §4). */

@@ -13,8 +13,8 @@ import {
 import { getSnapshot, upsertSnapshot, snapshotHashFor } from "../../src/snapshot-store";
 import { upsertUndo, getUndoEntry } from "../../src/undo-store";
 import { HASH_STORE_VERSION } from "../../src/store-kernel/index.js";
-import { ANCHOR_GENERATION } from "../../src/hashline/hash-identity.js";
-import { initHasher } from "../../src/hashline/hasher";
+import { ANCHOR_GENERATION } from "../../src/hashline/canon-epoch.js";
+import { initHasher } from "../../src/hashline/hasher.js";
 import { splitLines } from "../../src/utils";
 import { getWritableTempRoot } from "../support/fixtures";
 import { fixtureLineageBytes, fixtureLineageFromAnchors } from "../support/lineage-fixture";

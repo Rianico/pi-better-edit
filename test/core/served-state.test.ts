@@ -10,7 +10,7 @@ import {
 } from "../../src/served-session/index.js";
 import type { ServedEntry } from "../../src/served-session/types.js";
 import { shutdownHashStore } from "../../src/hash-store";
-import { initHasher } from "../../src/hashline/hasher";
+import { initHasher } from "../../src/hashline/hasher.js";
 import { getWritableTempRoot } from "../support/fixtures";
 
 const loadServed = (sessionKey: string, path: string) =>

@@ -1,7 +1,7 @@
 /**
  * SAFETY: snapshot-io — the persistence seam between a hash identity and the snapshot store.
  *
- * `HashIdentity.hashesFor` caches and persists through `HashSnapshotIO`, a three-method interface
+ * `hashesFor` caches and persists through `HashSnapshotIO`, a three-method interface
  * (`get` / `upsert` / `latestLineage`). That seam belongs to the store: it owns the rows, the cache key
  * and the transaction, and identity stays free of store shape — a caller names its store, gets an IO.
  *
@@ -11,7 +11,7 @@
  * (or `persist: false` when they only derive anchors); nothing installs a process-wide IO.
  */
 import type { HashStore } from "../hash-store.js";
-import type { SnapshotChecksumHolder } from "../hashline/hasher.js";
+import type { SnapshotChecksumHolder } from "../hashline/canon-epoch.js";
 import {
   cacheKey,
   getSnapshot,

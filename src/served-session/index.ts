@@ -29,5 +29,5 @@ export {
 } from "./session.js";
 
 export { clearSession, lookupAnchorLine } from "./anchor-line-map.js";
-export { servedPositionsOf } from "./serve-render.js";
+export { servedPositionsOf } from "../serve-render.js";
 export { currentPositionOfDrifted } from "./drift-helpers.js";

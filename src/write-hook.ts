@@ -15,7 +15,7 @@ import { abortIf, splitLines } from "./utils.js";
 import { resolveTarget } from "./fs-write.js";
 import { toCwd } from "./paths.js";
 import { createSessionHandle, sessionKeyFor } from "./served-session/session.js";
-import { findServedHashEcho, buildServedWriteMessage } from "./served-session/serve-render.js";
+import { findServedHashEcho, buildServedWriteMessage } from "./serve-render.js";
 import { refusalTally } from "./served-session/refusal-tally.js";
 import { reportDiagnostic } from "./diagnostics.js";
 import { inStoreScope } from "./store-lifecycle.js";

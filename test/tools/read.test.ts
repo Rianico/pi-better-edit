@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { fmtRegion } from "../../src/hashline/apply.js";
-import { fmtReadPreview } from "../../src/read";
+import { fmtReadPreview } from "../../src/file-content/preview";
 import { useTestHome, withTempFile, setupIntegrationTest } from "../support/fixtures";
 
 const home = useTestHome();

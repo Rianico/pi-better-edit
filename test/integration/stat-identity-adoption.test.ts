@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { anchorRows, getText, setupIntegrationTest, withTempFile } from "../support/fixtures";
 import { snapshotLineageRows } from "../support/lineage-fixture";
 import { loadHashStore } from "../../src/hash-store";
-import { lineHashes } from "../../src/hashline/hash-identity.js";
+import { lineHashes } from "../../src/hashline/anchor-allocator.js";
 import { contentChecksum } from "../../src/hashline/hasher.js";
 import { fileSnap, prepareFile, statKeyOf } from "../../src/file-content/index.js";
 import {

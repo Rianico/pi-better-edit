@@ -73,7 +73,10 @@ describe("file materialization always carries a path (ticket-06 C5/C9)", () => {
         }
       });
     }
-    expect(moduloSites).toEqual(["src/hashline/hash-identity.ts", "src/hashline/hash-identity.ts"]);
-    expect(shiftSites).toEqual(["src/hashline/hash-identity.ts"]);
+    expect(moduloSites).toEqual([
+      "src/hashline/anchor-allocator.ts",
+      "src/hashline/anchor-allocator.ts",
+    ]);
+    expect(shiftSites).toEqual(["src/hashline/anchor-allocator.ts"]);
   });
 });

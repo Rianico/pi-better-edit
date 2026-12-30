@@ -11,16 +11,16 @@ import { parseHashRef } from "../../src/hashline/parse.js";
 import { ALPHA, HASH_RE } from "../../src/hashline/alphabet.js";
 import {
   DIGIT_ANCHOR_RE,
-  HASH_LEN,
   HASH_SPACE,
-  HashIdentity,
   allocateAnchorBit,
   MAX_HASH_LINES,
   USABLE_HASH_SPACE,
   contentOnlyHashes,
   fileHashesFor,
   lineHashes,
-} from "../../src/hashline/hash-identity.js";
+} from "../../src/hashline/anchor-allocator.js";
+import { HASH_LEN } from "../../src/hashline/alphabet.js";
+import { hashesForSync } from "../../src/hashline/anchor-allocator.js";
 import {
   resEdit,
   type LeaseIdentityView,
@@ -128,7 +128,7 @@ describe("all-digit anchor reservation", () => {
     expect(byPathA).not.toEqual(contentOnly);
     expect(byPathB).not.toEqual(contentOnly);
     expect(fileHashesFor("/test/determinism-a.ts", content)).toEqual(byPathA);
-    expect(new HashIdentity().hashesForSync(content, "/test/determinism-a.ts")).toEqual(byPathA);
+    expect(hashesForSync(content, "/test/determinism-a.ts")).toEqual(byPathA);
     for (const h of byPathA) expect(DIGIT_ANCHOR_RE.test(h)).toBe(false);
   });
 

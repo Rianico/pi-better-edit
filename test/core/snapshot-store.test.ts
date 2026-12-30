@@ -13,8 +13,9 @@ import {
   latestLineageFor,
 } from "../../src/snapshot-store";
 import { upsertUndo, getUndoEntry } from "../../src/undo-store";
-import { initHasher, contentChecksum, xxh32 } from "../../src/hashline/hasher";
-import { canon, contentOnlyHashes, lineHashes } from "../../src/hashline/hash-identity.js";
+import { initHasher, contentChecksum, xxh32 } from "../../src/hashline/hasher.js";
+import { canon } from "../../src/hashline/canon-epoch.js";
+import { contentOnlyHashes, lineHashes } from "../../src/hashline/anchor-allocator.js";
 import { splitLines } from "../../src/utils";
 import { getWritableTempRoot } from "../support/fixtures";
 import {

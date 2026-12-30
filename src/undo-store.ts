@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { loadHashStore, onStoreOpen, ensureFileUndoSchema, type HashStore } from "./hash-store.js";
 import { withBusyRetry, getCached } from "./store-kernel/index.js";
-import { ANCHOR_GENERATION } from "./hashline/hash-identity.js";
+import { ANCHOR_GENERATION } from "./hashline/canon-epoch.js";
 import { isValidHashList } from "./hashline/alphabet.js";
 
 export interface UndoRecord {

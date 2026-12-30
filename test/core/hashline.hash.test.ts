@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { applyEdit } from "../../src/hashline/apply.js";
-import { canon, lineHashes } from "../../src/hashline/hash-identity.js";
+import { canon } from "../../src/hashline/canon-epoch.js";
+import { lineHashes } from "../../src/hashline/anchor-allocator.js";
 import { parseText } from "../../src/hashline/parse.js";
 import { splitLines } from "../../src/utils";
 import { useTestHome } from "../support/fixtures";

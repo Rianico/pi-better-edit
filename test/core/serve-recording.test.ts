@@ -26,10 +26,10 @@ function req(input: unknown): NormalizedEditRequest {
 }
 import { planServeRecording } from "../../src/served-session/index.js";
 import { computeDrift, scanDrift } from "../../src/drift";
-import { initHasher } from "../../src/hashline/hash-identity.js";
+import { initHasher } from "../../src/hashline/hasher.js";
 import { getWritableTempRoot, materializedLineHashes } from "../support/fixtures";
 import { snapshotLineageRowsByPathHash } from "../support/lineage-fixture";
-import { canonDigest } from "../../src/hashline/hash-identity.js";
+import { canonDigest } from "../../src/hashline/canon-epoch.js";
 import { readNormFile } from "../../src/file-reader.js";
 import { createLifecycleHooks } from "../../src/lifecycle-hooks/index.js";
 

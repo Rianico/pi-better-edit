@@ -4,6 +4,7 @@
  */
 import { DatabaseSync } from "node:sqlite";
 import { withBusyRetry } from "./busy.js";
+import { withTransaction } from "./transaction.js";
 
 export interface CachedOpenStore {
   readonly path: string;
@@ -34,18 +35,10 @@ export function withStore(fn: () => void): void {
     );
   }
   withBusyRetry(() => {
-    store.db.exec("BEGIN IMMEDIATE");
-    try {
-      fn();
-      store.db.exec("COMMIT");
-    } catch (e) {
-      try {
-        store.db.exec("ROLLBACK");
-      } catch (rollbackError: unknown) {
-        console.error("[hash-store] failed to rollback transaction:", rollbackError);
-      }
-      throw e;
-    }
+    withTransaction(store.db, fn, {
+      scope: "hash-store",
+      rollbackMessage: "[hash-store] failed to rollback transaction:",
+    });
   });
 }
 

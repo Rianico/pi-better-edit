@@ -1,5 +1,7 @@
 export const HASH_LEN = 4;
 
+export const HASH_SEP = "│";
+
 export const ALPHA = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 
 const ALPHA_SAFE = ALPHA.replace(/-/g, "\\-");

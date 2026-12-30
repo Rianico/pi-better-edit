@@ -17,8 +17,16 @@ import {
 import { discardCachedGrammar, requestGrammar, type GrammarCacheOptions } from "./grammar-cache.js";
 import { GRAMMAR_MANIFEST, grammarLanguageForFile } from "./grammar-manifest.js";
 import { hasWebTreeSitterRuntime, loadWebTreeSitterGrammar } from "./grammar-runtime.js";
-import type { OffsetWindow, SpanDecline, SpanProvider, SpanWindow } from "./provider-contract.js";
+import type {
+  OutlineCapableProvider,
+  OutlineChainLevel,
+  OutlineKind,
+  OutlineSymbol,
+  SpanDecline,
+  SpanWindow,
+} from "./provider-contract.js";
 import { createScopeDecorator, type ScopeDecorator } from "./scope-decoration.js";
+import { isOffsetWindow } from "./provider-contract.js";
 import type { SpanKind, SpanKindTable } from "./span-kind.js";
 import { HEADER_CHAIN_MAX_LEVELS } from "./header-name.js";
 import { TYPESCRIPT_DECORATION } from "./typescript-decoration.js";
@@ -47,44 +55,6 @@ export const LANGUAGES: Readonly<Record<string, LanguageScope>> = {
   go: { decorate: createScopeDecorator(GO_DECORATION), kinds: GO_DECORATION.kinds },
   rust: { decorate: createScopeDecorator(RUST_DECORATION), kinds: RUST_DECORATION.kinds },
 };
-
-/** The outline kind set: existing span kinds plus the TypeScript `re-export` row. */
-export type OutlineKind = SpanKind | "re-export";
-
-/** One enclosing symbol on an outline row's chain, outermost first, decorated. */
-export interface OutlineChainLevel {
-  readonly name: string;
-  readonly kind: OutlineKind;
-  readonly startLine: number;
-  readonly endLine: number;
-  readonly exported: boolean;
-}
-
-/**
- * One outline row: its declaration line and decorated span, visibility, and enclosing chain. The
- * declaration line is the scope node's own start row, never the decorated span start, so leading
- * documentation and decorators never move the row and no text beyond the name is pulled. Tranche 2
- * derives point anchors from these raw lines (docs/adr/0013-anchor-identity-derives-from-raw-bytes.md).
- */
-export interface OutlineSymbol {
-  readonly name: string;
-  readonly kind: OutlineKind;
-  readonly line: number;
-  readonly startLine: number;
-  readonly endLine: number;
-  readonly exported: boolean;
-  readonly chain: readonly OutlineChainLevel[];
-  readonly nameCount?: number;
-}
-
-/**
- * The AST provider with the outline seam. `outline` stays off the shared `SpanProvider`
- * contract: only the grammar and Markdown providers can answer it, and the other providers
- * must keep compiling unchanged.
- */
-export interface AstSpanProvider extends SpanProvider {
-  outline(file: string): Promise<readonly OutlineSymbol[]>;
-}
 
 /**
  * The outline vocabulary, in LSP `SymbolKind` terms plus the TypeScript `typeAlias` and `re-export`
@@ -376,10 +346,6 @@ type HandleOutcome =
   | { readonly kind: "ready"; readonly handle: GrammarHandle }
   | { readonly kind: "decline"; readonly decline: SpanDecline };
 
-function isOffsetWindow(window: SpanWindow): window is OffsetWindow {
-  return "offset" in window && "limit" in window;
-}
-
 async function defaultReadText(path: string): Promise<string | undefined> {
   try {
     return await readFile(path, "utf-8");
@@ -411,7 +377,9 @@ function decline(refusal: SpanDecline["refusal"], language?: string): SpanDeclin
  * so two reads in one session parse with one loaded grammar; a new provider still reuses the
  * verified file without a network call.
  */
-export function createAstSpanProvider(options: AstSpanProviderOptions = {}): AstSpanProvider {
+export function createAstSpanProvider(
+  options: AstSpanProviderOptions = {},
+): OutlineCapableProvider {
   const handles = new Map<string, Promise<HandleOutcome>>();
   const loadGrammar = options.loadGrammar ?? loadWebTreeSitterGrammar;
   const readText = options.readTextFile ?? defaultReadText;

@@ -1,15 +1,13 @@
 import { stripBOM, toLF } from "../edit-diff.js";
 import { applySliceOps } from "../bash-classifier.js";
 import { resolveBashMultiFileSettings } from "../bash-multifile-config.js";
-import { fmtServedRows, type ServedRow } from "../served-session/serve-render.js";
-import { commitServe } from "../served-session/serve-commit.js";
-import { snapshotHashFor } from "../snapshot-store";
-import { BASH_VIEW_LABEL } from "../bash-view-banner.js";
+import { fmtServedRows, type ServedRow } from "../serve-render.js";
+import { BASH_VIEW_LABEL } from "./bash-view-banner.js";
 import { formatPageHeader } from "../file-content/served-header.js";
 import { reportWarning } from "../diagnostics.js";
 import type { BashMultiView } from "../bash-classifier.js";
-import { notifyBashViewOnce } from "./bash-notice.js";
-import { singleTextBlock } from "./bash-parse.js";
+import { commitBashServe, type BashServeEntry } from "./bash-serve.js";
+import { numberedLine, singleTextBlock } from "./bash-parse.js";
 import { loadTextTarget } from "./bash-target.js";
 import type { BashDeps, ServedBlocks, ToolContext, ToolResultEvent } from "./types.js";
 
@@ -102,7 +100,7 @@ function multiViewExpectedTexts(
   const plain = rows.map((row) => row.text).join("\n");
   if (!lineNumbered) return [plain];
   const numbered = (number: (row: MultiViewStreamRow) => number): string =>
-    rows.map((row) => `${String(number(row)).padStart(6)}\t${row.text}`).join("\n");
+    rows.map((row) => numberedLine(number(row), row.text)).join("\n");
   const continuous = numbered((row) => row.streamLine);
   const perFile = numbered((row) => row.fileLine);
   return perFile === continuous ? [continuous] : [continuous, perFile];
@@ -129,9 +127,15 @@ export async function handleBashMultiView(
   }> = [];
   for (const display of view.filePaths) {
     const target = await loadTextTarget(deps, display, effCwd);
-    if (target === undefined) return undefined;
+    if (target?.kind !== "text") return undefined;
     if (target.normalized !== "" && !target.normalized.endsWith("\n")) return undefined;
-    files.push({ display, ...target });
+    files.push({
+      display,
+      absolutePath: target.absolutePath,
+      normalized: target.normalized,
+      allLines: target.allLines,
+      fileHashes: target.fileHashes,
+    });
   }
   const lineCounts = files.map((file) => file.allLines.length);
   const totalLines = lineCounts.reduce((sum, count) => sum + count, 0);
@@ -183,25 +187,19 @@ export async function handleBashMultiView(
     });
   }
 
-  const sessionKey = deps.sessionKeyFor(ctx);
   const sections: string[] = [];
+  const serves: BashServeEntry[] = [];
   for (const page of pages) {
     if (page.servedRows.length > 0) {
-      await commitServe({
-        sessionKey,
+      serves.push({
         path: page.file.absolutePath,
         servedRows: page.servedRows,
-        contentHash: snapshotHashFor(page.file.normalized),
-        spans: { kind: "rows" },
-        source: "auto-read",
         content: page.file.normalized,
-        record: { kind: "diff" },
-        recorder: deps.recordDiffServes,
       });
     }
     const rowsText = fmtServedRows(page.servedRows, page.file.allLines);
     sections.push(rowsText === "" ? page.header : `${page.header}\n${rowsText}`);
   }
-  notifyBashViewOnce(ctx, sessionKey);
+  await commitBashServe(deps, ctx, serves);
   return { content: [{ type: "text", text: sections.join("\n") }] };
 }

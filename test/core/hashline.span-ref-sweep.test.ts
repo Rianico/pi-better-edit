@@ -11,8 +11,8 @@
  * up from 150/154/104 when the list grew from 2×n5 + 3×n3 to 4×n5 + 4×n3.
  */
 import { describe, expect, it, beforeAll } from "vitest";
-import { contentOnlyHashes } from "../../src/hashline/hash-identity.js";
-import { initHasher } from "../../src/hashline/hasher";
+import { contentOnlyHashes } from "../../src/hashline/anchor-allocator.js";
+import { initHasher } from "../../src/hashline/hasher.js";
 import { applyEdit, serializeLineList } from "../../src/hashline/apply";
 import { splitLines } from "../../src/utils";
 import type { HEdit } from "../../src/hashline/resolve";

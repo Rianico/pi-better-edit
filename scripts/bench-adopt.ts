@@ -12,7 +12,7 @@ import { mkdtemp, rename, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import register from "../index";
-import { initHasher } from "../src/hashline/hash-identity.js";
+import { initHasher } from "../src/hashline/hasher.js";
 import { shutdownHashStore } from "../src/hash-store";
 import { sandboxEnv } from "./lib/sandbox-env.mjs";
 

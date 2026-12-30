@@ -1,4 +1,4 @@
-import type { OutlineChainLevel, OutlineKind, OutlineSymbol } from "./ast-provider.js";
+import type { OutlineChainLevel, OutlineKind, OutlineSymbol } from "./provider-contract.js";
 import { HEADER_CHAIN_MAX_LEVELS, sanitizeHeaderName } from "./header-name.js";
 import { spanKindLabel, type SpanKind } from "./span-kind.js";
 

@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { loadHashStore } from "../../src/hash-store.js";
-import { initHasher } from "../../src/hashline/hash-identity.js";
+import { initHasher } from "../../src/hashline/hasher.js";
 import { leaseSpanSource } from "../../src/mutation-engine/edit-source.js";
 import { TurnFileState } from "../../src/mutation-engine/turn-state.js";
 import { createSessionHandle } from "../../src/served-session/session.js";

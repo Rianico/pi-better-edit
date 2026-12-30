@@ -5,8 +5,9 @@
 import * as Diff from "diff";
 import { DIFF_REMOVED_CAP, DIFF_REMOVED_EDGE } from "./constants.js";
 import { DomainError } from "./domain-errors.js";
-import { ANCHOR_LEN, HASH_SEP, defaultHashIdentity } from "./hashline/hash-identity.js";
-import type { ServedRow } from "./served-session/serve-render.js";
+import { HASH_LEN, HASH_SEP } from "./hashline/alphabet.js";
+import { hashesForSync } from "./hashline/anchor-allocator.js";
+import type { ServedRow } from "./serve-render.js";
 
 import { invisibleName, scanInvisibleLine } from "./file-content/invisible.js";
 export type LineEnding = "\r\n" | "\n" | "\r";
@@ -29,6 +30,25 @@ export function restoreEndings(text: string, ending: LineEnding): string {
   if (ending === "\r\n") return text.replace(/\n/g, "\r\n");
   if (ending === "\r") return text.replace(/\n/g, "\r");
   return text;
+}
+
+/** A stored terminator narrowed to the three known endings; anything else reads as absent. */
+export function knownLineEnding(value: string | null | undefined): LineEnding | undefined {
+  return value === "\r\n" || value === "\n" || value === "\r" ? value : undefined;
+}
+
+/**
+ * `bom + restoreEndings(text, ending)` with ending validation: the one serialization
+ * undo and cut repair share, so a stored ending outside the known three refuses
+ * (`undefined`) instead of guessing a terminator.
+ */
+export function serializeWithEnding(
+  text: string,
+  bom: string,
+  ending: string | null | undefined,
+): string | undefined {
+  const known = knownLineEnding(ending);
+  return known === undefined ? undefined : bom + restoreEndings(text, known);
 }
 
 /** Terminator counts by kind: a CRLF pair counts once, never as CR plus LF. */
@@ -85,7 +105,7 @@ function subRowForLine(line: string, direction: "removed" | "added"): string | u
     .map((occurrence) => `col ${occurrence.column}: ${entryToken(occurrence.codePoint)}`)
     .join("; ");
   const body = `[${entries} ${direction}]`;
-  const gutter = " ".repeat(ANCHOR_LEN + 1) + HASH_SEP;
+  const gutter = " ".repeat(HASH_LEN + 1) + HASH_SEP;
   const caretForm = `${gutter}${" ".repeat(first.column - 1)}${SUB_ROW_CARET} ${body}`;
   if (Buffer.byteLength(caretForm, "utf-8") > SUB_ROW_BYTE_CAP) return `${gutter} ${body}`;
   return caretForm;
@@ -93,7 +113,7 @@ function subRowForLine(line: string, direction: "removed" | "added"): string | u
 
 function fmtDiffLine(prefix: " " | "+" | "-", line: string, hash: string | undefined): string {
   if (hash === undefined) {
-    return `${prefix}${" ".repeat(ANCHOR_LEN)}${HASH_SEP}${line}`;
+    return `${prefix}${" ".repeat(HASH_LEN)}${HASH_SEP}${line}`;
   }
   return `${prefix}${hash}${HASH_SEP}${line}`;
 }
@@ -641,7 +661,7 @@ export function genDiffFromLines(input: GenDiffFromLinesInput): GenDiffResult {
             message: "genDiff requires precomputed hashes or a file path.",
           });
         })()
-      : defaultHashIdentity.hashesForSync(newContent, filePath));
+      : hashesForSync(newContent, filePath));
 
   const parts = diffPartsFromLines(
     oldContent,

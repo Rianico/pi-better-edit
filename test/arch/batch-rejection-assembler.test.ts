@@ -3,7 +3,8 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { DomainError, type ServedRow } from "../../src/domain-errors.js";
-import { initHasher, lineHashes } from "../../src/hashline/hash-identity.js";
+import { initHasher } from "../../src/hashline/hasher.js";
+import { lineHashes } from "../../src/hashline/anchor-allocator.js";
 import { throwBatchRejection } from "../../src/mutation-engine/batch-rejection.js";
 import {
   addServedSpanObserver,

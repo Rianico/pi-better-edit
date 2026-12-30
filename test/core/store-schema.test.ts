@@ -48,13 +48,12 @@ describe("store — schema ownership", () => {
     vi.stubEnv("XDG_CONFIG_HOME", "");
     try {
       const store = await loadHashStore();
-      const { ensureSnapshotSchema } = await import("../../src/snapshot-store");
-      const { ensureFileUndoSchema } = await import("../../src/hash-store");
+      const { ensureSnapshotTables, ensureFileUndoSchema } = await import("../../src/hash-store");
       const { ensureServedSchema } = await import("../../src/served-session/index.js");
-      expect(() => ensureSnapshotSchema(store.db)).not.toThrow();
+      expect(() => ensureSnapshotTables(store.db)).not.toThrow();
       expect(() => ensureFileUndoSchema(store.db)).not.toThrow();
       expect(() => ensureServedSchema(store.db)).not.toThrow();
-      expect(() => ensureSnapshotSchema(store.db)).not.toThrow();
+      expect(() => ensureSnapshotTables(store.db)).not.toThrow();
     } finally {
       shutdownHashStore();
       vi.unstubAllEnvs();

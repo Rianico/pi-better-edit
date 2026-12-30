@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import register from "../../index";
-import { fmtReadPreview } from "../../src/read";
+import { fmtReadPreview } from "../../src/file-content/preview";
 import { loadHashStore } from "../../src/hash-store";
 import { servedHashEchoDenial } from "../../src/write-hook";
 import { resolveTarget } from "../../src/fs-write";

@@ -6,7 +6,7 @@ import { readNormFile } from "../../src/file-reader.js";
 import { getWritableTempRoot, materializedLineHashes } from "../support/fixtures";
 import { snapshotLineageRowsByPathHash } from "../support/lineage-fixture";
 import { loadHashStore, shutdownHashStore } from "../../src/hash-store";
-import { initHasher } from "../../src/hashline/hasher";
+import { initHasher } from "../../src/hashline/hasher.js";
 import { snapshotHashFor } from "../../src/snapshot-store";
 
 beforeAll(async () => {

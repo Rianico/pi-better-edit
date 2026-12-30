@@ -7,7 +7,7 @@ import { snapshotHashFor } from "../../src/snapshot-store";
 import { getServed, loadLeases } from "../../src/served-session/index.js";
 import { clearSession, lookupAnchorLine } from "../../src/served-session/anchor-line-map.js";
 import { commitServe } from "../../src/served-session/serve-commit.js";
-import { initHasher } from "../../src/hashline/hash-identity.js";
+import { initHasher } from "../../src/hashline/hasher.js";
 import {
   addServedSpanObserver,
   clearServedSpanObserversForTests,

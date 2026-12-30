@@ -11,22 +11,26 @@ import {
   resolveBusyBudget,
   setCachedOpenStore,
   withBusyRetry,
+  withTransaction,
   StoreLifecycleSlot,
   type BusyBudget,
 } from "./store-kernel/index.js";
-import { ANCHOR_GENERATION, CANON_VERSION } from "./hashline/hash-identity.js";
+import {
+  addColumnIfMissing,
+  ensureFileSnapshotsTable,
+  ensureServedSessionMeta,
+  readTableColumns,
+  migrateLineageToChunked,
+  renameGenerationColumn,
+  type DdlTable,
+} from "./store-kernel/schema.js";
+import { ANCHOR_GENERATION, CANON_VERSION } from "./hashline/canon-epoch.js";
 import { DomainError } from "./domain-errors.js";
 import { reportDiagnostic } from "./diagnostics.js";
 
 import { reportInfo } from "./diagnostics.js";
 import { migrateLegacyState } from "./state-migration.js";
-import {
-  migrateLineageToPackedColumns,
-  migrateLineageToChunked,
-  resolveSnapshotLineageBytes,
-  snapshotLineageDedupedMirrorEquals,
-} from "./snapshot-lineage.js";
-import { encodeSpansPayload, parseLegacyServedList } from "./served-session/mirror-codec.js";
+import { migrateLegacyServedMirrors } from "./served-session/mirror-migration.js";
 
 import { stateRoot } from "./config-dir.js";
 export { STORE_CONFIG_DIR_ENV_VAR, configDirOverride, stateRoot } from "./config-dir.js";
@@ -101,7 +105,7 @@ let exitHandlerRegistered = false;
 /**
  * The stamp-due decision of the open that OWNS this connection right now, or `null` between opens:
  * `openStore` moves `buildStore`'s decision here for the hook phase, and the snapshot-store hook's
- * re-entrant `ensureSnapshotSchema` consults it instead of the persisted stamp. The persisted stamp
+ * re-entrant `ensureSnapshotTables` call consults it instead of the persisted stamp. The persisted stamp
  * cannot answer for the hook phase — `openStore` writes it only after the LAST hook — so on the slow path
  * a row-based gate would sweep a SECOND time: every slow open, every upgrade, would pay two sweeps. The
  * decision is spent by the time the hooks run (the sweep's own site, `buildStore`, applies it first), so
@@ -158,90 +162,6 @@ function openDb(storePath: string, budget?: BusyBudget): OpenedDb {
     throw error;
   }
   return { db, stampDue };
-}
-
-const MIGRATION_COLUMNS = {
-  cut_intent: { direction: "TEXT" },
-  file_snapshots: { stat_key: "TEXT", lineage_mode: "TEXT" },
-  file_undo: {
-    snapshot_hash: "TEXT",
-    transaction_id: "TEXT",
-    raw_pre: "TEXT",
-    effective_ending: "TEXT",
-    pre_image_mixed: "INTEGER",
-    session_id: "TEXT",
-  },
-  served_session_meta: {
-    outline_folds: "TEXT",
-    hashes: "TEXT",
-    blocked_hashes: "TEXT",
-    epoch_id: "TEXT",
-    mirror_mode: "TEXT",
-    mirror_snapshot_id: "INTEGER",
-    mirror_snapshot_hash: "TEXT",
-  },
-} as const;
-
-/** Tables carrying a migrated column from the map above. */
-type MigrationTable = keyof typeof MIGRATION_COLUMNS;
-
-/** Tables carrying the `anchor_generation` generation column. */
-type GenerationTable = "file_snapshots" | "file_undo";
-
-/** Every table the DDL helpers may name. */
-type DdlTable = MigrationTable | GenerationTable | "served_leases";
-
-function readTableColumns(db: DatabaseSync, table: DdlTable): Set<string> {
-  const rows = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
-  return new Set(rows.map((row) => row.name));
-}
-
-function tableColumns(db: DatabaseSync, table: DdlTable): Set<string> {
-  try {
-    return readTableColumns(db, table);
-  } catch {
-    return new Set<string>();
-  }
-}
-
-function addColumnIfMissing<T extends MigrationTable>(
-  db: DatabaseSync,
-  table: T,
-  column: keyof (typeof MIGRATION_COLUMNS)[T] & string,
-): void {
-  const definitions: Readonly<Record<string, string>> = MIGRATION_COLUMNS[table];
-  const definition = definitions[column];
-  if (!tableColumns(db, table).has(column)) {
-    // pi-lens-ignore: sql-injection -- the identifier comes from a closed MigrationTable/GenerationTable literal union; no external input
-    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
-  }
-}
-
-function renameGenerationColumn(db: DatabaseSync, table: GenerationTable): void {
-  const cols = tableColumns(db, table);
-  if (cols.has("anchor_generation")) return;
-  if (cols.has("canon_version")) {
-    try {
-      // pi-lens-ignore: sql-injection -- the identifier comes from a closed MigrationTable/GenerationTable literal union; no external input
-      db.exec(`ALTER TABLE ${table} RENAME COLUMN canon_version TO anchor_generation`);
-      return;
-    } catch {
-      // pi-lens-ignore: sql-injection -- the identifier comes from a closed MigrationTable/GenerationTable literal union; no external input
-      db.exec(`ALTER TABLE ${table} ADD COLUMN anchor_generation INTEGER NOT NULL DEFAULT 0`);
-      // pi-lens-ignore: sql-injection -- the identifier comes from a closed MigrationTable/GenerationTable literal union; no external input
-      db.exec(`UPDATE ${table} SET anchor_generation = canon_version`);
-      // Ref: docs/.archive_adrs/0031-file-scoped-anchors-residual-and-generation-discipline.md
-      try {
-        // pi-lens-ignore: sql-injection -- the identifier comes from a closed MigrationTable/GenerationTable literal union; no external input
-        db.exec(`ALTER TABLE ${table} DROP COLUMN canon_version`);
-      } catch (dropError: unknown) {
-        reportDiagnostic("hash-store", "skipped DROP COLUMN canon_version:", dropError);
-      }
-      return;
-    }
-  }
-  // pi-lens-ignore: sql-injection -- the identifier comes from a closed MigrationTable/GenerationTable literal union; no external input
-  db.exec(`ALTER TABLE ${table} ADD COLUMN anchor_generation INTEGER NOT NULL DEFAULT 0`);
 }
 
 /**
@@ -540,62 +460,54 @@ function snapshotChunkBytesCounterReady(db: DatabaseSync): boolean {
 
 function ensureSnapshotChunkBytesCounter(db: DatabaseSync): void {
   if (snapshotChunkBytesCounterReady(db)) return;
-  // SAFETY: node:sqlite exposes `isTransaction` at runtime although DatabaseSync's public type omits it.
-  const inTransaction = (db as unknown as { isTransaction?: boolean }).isTransaction === true;
-  if (!inTransaction) db.exec("BEGIN IMMEDIATE");
-  try {
-    db.exec(SNAPSHOT_CHUNK_BYTES_DDL);
-    const columnNames = (
-      db.prepare("PRAGMA table_info(snapshot_chunk_bytes)").all() as { name?: unknown }[]
-    ).map((column) => column.name);
-    if (!columnNames.includes("generation")) {
-      db.exec("ALTER TABLE snapshot_chunk_bytes ADD COLUMN generation INTEGER NOT NULL DEFAULT 0");
-    }
-    for (const drop of SNAPSHOT_CHUNK_BYTES_TRIGGER_DROPS) db.exec(drop);
-    for (const trigger of SNAPSHOT_CHUNK_BYTES_TRIGGERS) db.exec(trigger.sql);
-    const existing = db
-      .prepare("SELECT bytes, generation FROM snapshot_chunk_bytes WHERE id = 1")
-      .get() as { bytes?: unknown; generation?: unknown } | undefined;
-    const existingGeneration = existing?.generation;
-    const preservedGeneration =
-      typeof existingGeneration === "number" &&
-      Number.isSafeInteger(existingGeneration) &&
-      existingGeneration >= 0
-        ? existingGeneration
-        : 0;
-    // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — when the repair actually re-prices drifted bytes (out-of-band REPLACE), bump the generation so every process-local cache keyed on it misses (#456 round-3).
-    const actualBytes = (
-      db.prepare("SELECT COALESCE(SUM(length(data)), 0) AS n FROM lineage_chunks").get() as
-        | {
-            n?: unknown;
-          }
-        | undefined
-    )?.n;
-    const repairedGeneration =
-      typeof existing?.bytes === "number" &&
-      typeof actualBytes === "number" &&
-      existing.bytes !== actualBytes
-        ? preservedGeneration + 1
-        : preservedGeneration;
-    db.prepare(
-      "INSERT OR REPLACE INTO snapshot_chunk_bytes (id, bytes, generation) " +
-        "SELECT 1, COALESCE(SUM(length(data)), 0), ? FROM lineage_chunks",
-    ).run(repairedGeneration);
-    if (!inTransaction) db.exec("COMMIT");
-  } catch (error) {
-    if (!inTransaction) {
-      try {
-        db.exec("ROLLBACK");
-      } catch (rollbackError: unknown) {
-        reportDiagnostic(
-          "hash-store",
-          "[hash-store] failed to rollback chunk byte counter init:",
-          rollbackError,
+  withTransaction(
+    db,
+    () => {
+      db.exec(SNAPSHOT_CHUNK_BYTES_DDL);
+      const columnNames = (
+        db.prepare("PRAGMA table_info(snapshot_chunk_bytes)").all() as { name?: unknown }[]
+      ).map((column) => column.name);
+      if (!columnNames.includes("generation")) {
+        db.exec(
+          "ALTER TABLE snapshot_chunk_bytes ADD COLUMN generation INTEGER NOT NULL DEFAULT 0",
         );
       }
-    }
-    throw error;
-  }
+      for (const drop of SNAPSHOT_CHUNK_BYTES_TRIGGER_DROPS) db.exec(drop);
+      for (const trigger of SNAPSHOT_CHUNK_BYTES_TRIGGERS) db.exec(trigger.sql);
+      const existing = db
+        .prepare("SELECT bytes, generation FROM snapshot_chunk_bytes WHERE id = 1")
+        .get() as { bytes?: unknown; generation?: unknown } | undefined;
+      const existingGeneration = existing?.generation;
+      const preservedGeneration =
+        typeof existingGeneration === "number" &&
+        Number.isSafeInteger(existingGeneration) &&
+        existingGeneration >= 0
+          ? existingGeneration
+          : 0;
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — when the repair actually re-prices drifted bytes (out-of-band REPLACE), bump the generation so every process-local cache keyed on it misses (#456 round-3).
+      const actualBytes = (
+        db.prepare("SELECT COALESCE(SUM(length(data)), 0) AS n FROM lineage_chunks").get() as
+          | {
+              n?: unknown;
+            }
+          | undefined
+      )?.n;
+      const repairedGeneration =
+        typeof existing?.bytes === "number" &&
+        typeof actualBytes === "number" &&
+        existing.bytes !== actualBytes
+          ? preservedGeneration + 1
+          : preservedGeneration;
+      db.prepare(
+        "INSERT OR REPLACE INTO snapshot_chunk_bytes (id, bytes, generation) " +
+          "SELECT 1, COALESCE(SUM(length(data)), 0), ? FROM lineage_chunks",
+      ).run(repairedGeneration);
+    },
+    {
+      scope: "hash-store",
+      rollbackMessage: "[hash-store] failed to rollback chunk byte counter init:",
+    },
+  );
 }
 
 function normalizeTriggerSql(sql: string): string {
@@ -649,33 +561,23 @@ function snapshotCommittedBytesCounterReady(db: DatabaseSync): boolean {
  */
 function ensureSnapshotCommittedBytesCounter(db: DatabaseSync): void {
   if (snapshotCommittedBytesCounterReady(db)) return;
-  // SAFETY: node:sqlite exposes `isTransaction` at runtime although DatabaseSync's public type omits it.
-  const inTransaction = (db as unknown as { isTransaction?: boolean }).isTransaction === true;
-  if (!inTransaction) db.exec("BEGIN IMMEDIATE");
-  try {
-    db.exec(SNAPSHOT_COMMITTED_BYTES_DDL);
-    for (const drop of SNAPSHOT_COMMITTED_BYTES_TRIGGER_DROPS) db.exec(drop);
-    for (const trigger of SNAPSHOT_COMMITTED_BYTES_TRIGGERS) db.exec(trigger.sql);
-    db.prepare(
-      "INSERT OR REPLACE INTO snapshot_committed_bytes (id, bytes) " +
-        "SELECT 1, COALESCE(SUM(CASE WHEN committed = 1 THEN COALESCE(length(lineage), 0) ELSE 0 END), 0) " +
-        "FROM file_snapshots",
-    ).run();
-    if (!inTransaction) db.exec("COMMIT");
-  } catch (error) {
-    if (!inTransaction) {
-      try {
-        db.exec("ROLLBACK");
-      } catch (rollbackError: unknown) {
-        reportDiagnostic(
-          "hash-store",
-          "[hash-store] failed to rollback snapshot byte counter init:",
-          rollbackError,
-        );
-      }
-    }
-    throw error;
-  }
+  withTransaction(
+    db,
+    () => {
+      db.exec(SNAPSHOT_COMMITTED_BYTES_DDL);
+      for (const drop of SNAPSHOT_COMMITTED_BYTES_TRIGGER_DROPS) db.exec(drop);
+      for (const trigger of SNAPSHOT_COMMITTED_BYTES_TRIGGERS) db.exec(trigger.sql);
+      db.prepare(
+        "INSERT OR REPLACE INTO snapshot_committed_bytes (id, bytes) " +
+          "SELECT 1, COALESCE(SUM(CASE WHEN committed = 1 THEN COALESCE(length(lineage), 0) ELSE 0 END), 0) " +
+          "FROM file_snapshots",
+      ).run();
+    },
+    {
+      scope: "hash-store",
+      rollbackMessage: "[hash-store] failed to rollback snapshot byte counter init:",
+    },
+  );
 }
 
 /**
@@ -687,43 +589,11 @@ function ensureSnapshotCommittedBytesCounter(db: DatabaseSync): void {
  * whose snapshot the sweep (or vacuum) removed drops fail-closed on that read instead of
  * serving wrong anchors; the mirror row itself is not swept here.
  * The four deletes commit as one `BEGIN IMMEDIATE` unit. The fast-path gate lives HERE because both
- * sweep call sites — `buildStore` and the snapshot-store hook's `ensureSnapshotSchema` — reach the
+ * sweep call sites — `buildStore` and the snapshot-store hook's `ensureSnapshotTables` — reach the
  * sweep through this function; `openStamp` settles the same decision during an open's hook phase.
  */
 export function ensureSnapshotTables(db: DatabaseSync): void {
-  db.exec(
-    "CREATE TABLE IF NOT EXISTS file_snapshots (" +
-      "snapshot_id INTEGER PRIMARY KEY AUTOINCREMENT, " +
-      "path TEXT NOT NULL, " +
-      "snapshot_hash TEXT NOT NULL, " +
-      "line_count INTEGER NOT NULL, " +
-      "created_at INTEGER NOT NULL, " +
-      "committed INTEGER NOT NULL DEFAULT 1, " +
-      "lineage BLOB, " +
-      "UNIQUE (path, snapshot_hash)" +
-      ")",
-  );
-  db.exec("CREATE INDEX IF NOT EXISTS idx_snapshots_created ON file_snapshots (created_at)");
-  db.exec(
-    "CREATE TABLE IF NOT EXISTS line_id_counters (" +
-      "path TEXT PRIMARY KEY, " +
-      "next_id INTEGER NOT NULL" +
-      ")",
-  );
-  // Ref: https://github.com/Rianico/pi-better-edit/issues/420
-  migrateLineageToPackedColumns(db);
-  renameGenerationColumn(db, "file_snapshots");
-  // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md
-  addColumnIfMissing(db, "file_snapshots", "stat_key");
-  // Ref: https://github.com/Rianico/pi-better-edit/issues/456
-  addColumnIfMissing(db, "file_snapshots", "lineage_mode");
-  db.exec(
-    "CREATE TABLE IF NOT EXISTS lineage_chunks (" +
-      "chunk_hash BLOB PRIMARY KEY, " +
-      "data BLOB NOT NULL" +
-      ")",
-  );
-  db.exec("CREATE INDEX IF NOT EXISTS idx_snapshots_path_stat ON file_snapshots (path, stat_key)");
+  ensureFileSnapshotsTable(db);
   if (!sweepSettledByOpen(db) && !storeStampMatches(db)) {
     const hasTable = (table: DdlTable): boolean => {
       try {
@@ -750,38 +620,19 @@ export function ensureSnapshotTables(db: DatabaseSync): void {
         db.exec(`DELETE FROM served_leases WHERE ${DANGLING_LEASE_SQL}`);
       }
     };
-    // SAFETY: `isTransaction` is an experimental `node:sqlite` field the read tolerates as absent
-    // SAFETY: (`undefined` reads as not-in-transaction); the read is a boolean guard.
-    // SAFETY: `BEGIN IMMEDIATE` cannot nest, so a caller already inside a transaction runs the sweep
-    // SAFETY: on that transaction instead of opening its own.
-    // SAFETY: the runtime floor is engines.node >= 24, so the read is present on every supported
-    // SAFETY: runtime; the same read guards the vacuum-evict and dropServedState paths.
-    const inSweepTransaction =
-      (db as unknown as { isTransaction?: boolean }).isTransaction === true;
-    if (inSweepTransaction) {
-      sweepGenerations();
-      ensureSnapshotCommittedBytesCounter(db);
-      ensureSnapshotChunkBytesCounter(db);
-    } else {
-      db.exec("BEGIN IMMEDIATE");
-      try {
+    // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — join-or-begin via the store-kernel seam: a caller already inside a transaction runs the sweep on that transaction instead of opening its own (BEGIN IMMEDIATE cannot nest).
+    withTransaction(
+      db,
+      () => {
         sweepGenerations();
         ensureSnapshotCommittedBytesCounter(db);
         ensureSnapshotChunkBytesCounter(db);
-        db.exec("COMMIT");
-      } catch (error) {
-        try {
-          db.exec("ROLLBACK");
-        } catch (rollbackError: unknown) {
-          reportDiagnostic(
-            "hash-store",
-            "[hash-store] failed to rollback sweep transaction:",
-            rollbackError,
-          );
-        }
-        throw error;
-      }
-    }
+      },
+      {
+        scope: "hash-store",
+        rollbackMessage: "[hash-store] failed to rollback sweep transaction:",
+      },
+    );
   } else {
     ensureSnapshotCommittedBytesCounter(db);
     ensureSnapshotChunkBytesCounter(db);
@@ -863,27 +714,21 @@ function rebuildFileUndoTable(db: DatabaseSync): void {
     ") SELECT " +
     FILE_UNDO_COLUMNS +
     " FROM file_undo";
-  db.exec("BEGIN IMMEDIATE");
-  try {
-    db.exec("DROP TABLE IF EXISTS file_undo_new");
-    db.exec(FILE_UNDO_REBUILD_DDL);
-    // pi-lens-ignore: sql-injection -- the column list is a module-level constant built from literals; no external input
-    db.exec(copyColumns);
-    db.exec("DROP TABLE file_undo");
-    db.exec("ALTER TABLE file_undo_new RENAME TO file_undo");
-    db.exec("COMMIT");
-  } catch (error) {
-    try {
-      db.exec("ROLLBACK");
-    } catch (rollbackError: unknown) {
-      reportDiagnostic(
-        "hash-store",
-        "[hash-store] failed to rollback file_undo rebuild:",
-        rollbackError,
-      );
-    }
-    throw error;
-  }
+  withTransaction(
+    db,
+    () => {
+      db.exec("DROP TABLE IF EXISTS file_undo_new");
+      db.exec(FILE_UNDO_REBUILD_DDL);
+      // pi-lens-ignore: sql-injection -- the column list is a module-level constant built from literals; no external input
+      db.exec(copyColumns);
+      db.exec("DROP TABLE file_undo");
+      db.exec("ALTER TABLE file_undo_new RENAME TO file_undo");
+    },
+    {
+      scope: "hash-store",
+      rollbackMessage: "[hash-store] failed to rollback file_undo rebuild:",
+    },
+  );
 }
 
 const CUT_INTENT_DDL =
@@ -908,105 +753,6 @@ export function ensureFileUndoSchema(db: DatabaseSync): void {
   db.exec("CREATE INDEX IF NOT EXISTS idx_file_undo_path ON file_undo (path)");
   db.exec(CUT_INTENT_DDL);
   addColumnIfMissing(db, "cut_intent", "direction");
-}
-
-/**
- * SAFETY: the one-time served-mirror migration (#455), called only on the stamp-due slow path, so
- * a re-opened upgraded store performs zero rewrite work. Legacy JSON-array rows become spans rows
- * losslessly to dense when a committed snapshot for the path carries exactly the row's
- * duplicate-resolved lineage, else to spans where the spans payload is smaller; rows neither
- * (or that do not parse) stay legacy-readable and convert lazily on their next write.
- * rows, so a crash mid-migration re-runs idempotently on the next slow open.
- */
-function migrateLegacyServedMirrors(db: DatabaseSync): void {
-  if (!tableColumns(db, "served_session_meta").has("mirror_mode")) return;
-  // SAFETY: node:sqlite returns untyped rows; the SELECT lists exactly these columns.
-  const rows = db
-    .prepare(
-      "SELECT session_id, file_path, hashes FROM served_session_meta " +
-        "WHERE mirror_mode IS NULL AND hashes IS NOT NULL",
-    )
-    .all() as unknown as { session_id: string; file_path: string; hashes: string }[];
-  if (rows.length === 0) return;
-  const update = db.prepare(
-    "UPDATE served_session_meta SET hashes = ?, mirror_mode = 'spans', " +
-      "mirror_snapshot_id = NULL, mirror_snapshot_hash = NULL " +
-      "WHERE session_id = ? AND file_path = ? AND mirror_mode IS NULL AND hashes = ?",
-  );
-  const denseUpdate = db.prepare(
-    "UPDATE served_session_meta SET hashes = NULL, mirror_mode = 'dense', " +
-      "mirror_snapshot_id = ?, mirror_snapshot_hash = ? " +
-      "WHERE session_id = ? AND file_path = ? AND mirror_mode IS NULL AND hashes = ?",
-  );
-  const snapshotsForPath = tableColumns(db, "file_snapshots").has("lineage")
-    ? db.prepare(
-        "SELECT snapshot_id, snapshot_hash, lineage, lineage_mode, line_count FROM file_snapshots " +
-          "WHERE path = ? AND committed = 1 AND anchor_generation = ? ORDER BY created_at DESC",
-      )
-    : undefined;
-  // SAFETY: `isTransaction` is absent-when-false per the sweep guards above; nested callers join.
-  const inTransaction = (db as unknown as { isTransaction?: boolean }).isTransaction === true;
-  if (!inTransaction) db.exec("BEGIN IMMEDIATE");
-  try {
-    for (const row of rows) {
-      const parsed = parseLegacyServedList(row.hashes);
-      if (parsed === undefined) continue;
-      let bound = false;
-      if (snapshotsForPath !== undefined && parsed.length > 0) {
-        // SAFETY: node:sqlite returns untyped rows; the SELECT lists exactly these columns.
-        const candidates = snapshotsForPath.all(row.file_path, ANCHOR_GENERATION) as unknown as {
-          snapshot_id: number;
-          snapshot_hash: string;
-          lineage: Uint8Array | null;
-          lineage_mode: string | null;
-          line_count: number;
-        }[];
-        for (const candidate of candidates) {
-          const candidateBytes =
-            candidate.line_count === parsed.length
-              ? resolveSnapshotLineageBytes(
-                  db,
-                  candidate.lineage_mode,
-                  candidate.lineage,
-                  candidate.line_count,
-                )
-              : null;
-          if (
-            candidateBytes !== null &&
-            snapshotLineageDedupedMirrorEquals(candidateBytes, parsed)
-          ) {
-            denseUpdate.run(
-              candidate.snapshot_id,
-              candidate.snapshot_hash,
-              row.session_id,
-              row.file_path,
-              row.hashes,
-            );
-            bound = true;
-            break;
-          }
-        }
-      }
-      if (bound) continue;
-      const payload = encodeSpansPayload(parsed);
-      if (payload.length >= row.hashes.length) continue;
-      update.run(payload, row.session_id, row.file_path, row.hashes);
-    }
-    if (!inTransaction) db.exec("COMMIT");
-  } catch (error) {
-    if (!inTransaction) {
-      try {
-        db.exec("ROLLBACK");
-      } catch (rollbackError: unknown) {
-        reportDiagnostic(
-          "hash-store",
-          "[hash-store] failed to rollback served-mirror migration:",
-          rollbackError,
-        );
-      }
-    }
-    throw error;
-  }
 }
 
 function buildStore(db: DatabaseSync): boolean {
@@ -1052,30 +798,8 @@ function buildStore(db: DatabaseSync): boolean {
     "CREATE INDEX IF NOT EXISTS idx_leases_session_anchor " +
       "ON served_leases (session_id, anchor)",
   );
-  db.exec(
-    "CREATE TABLE IF NOT EXISTS served_session_meta (" +
-      "session_id TEXT NOT NULL, " +
-      "file_path TEXT NOT NULL, " +
-      "reported TEXT, " +
-      "outline_folds TEXT, " +
-      "hashes TEXT, " +
-      "blocked_hashes TEXT, " +
-      "epoch_id TEXT, " +
-      "mirror_mode TEXT, " +
-      "mirror_snapshot_id INTEGER, " +
-      "mirror_snapshot_hash TEXT, " +
-      "updated_at INTEGER NOT NULL, " +
-      "PRIMARY KEY (session_id, file_path)" +
-      ")",
-  );
+  ensureServedSessionMeta(db);
   ensureFileUndoSchema(db);
-  addColumnIfMissing(db, "served_session_meta", "outline_folds");
-  addColumnIfMissing(db, "served_session_meta", "hashes");
-  addColumnIfMissing(db, "served_session_meta", "blocked_hashes");
-  addColumnIfMissing(db, "served_session_meta", "epoch_id");
-  addColumnIfMissing(db, "served_session_meta", "mirror_mode");
-  addColumnIfMissing(db, "served_session_meta", "mirror_snapshot_id");
-  addColumnIfMissing(db, "served_session_meta", "mirror_snapshot_hash");
 
   if (!stampDue) return false;
   migrateLegacyServedMirrors(db);

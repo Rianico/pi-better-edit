@@ -8,22 +8,22 @@
  * fail-closed with E_STALE_RANGE; realignment belongs exclusively to MVCC `pairSnapshots` +
  * `line_lineage` upstream. The lease seam verifies every edit by lease identity (#151); the former
  * mirror-vs-mirror table (`ServedVerification`, `verifyServedRange`) had no live caller, retired (#10).
- * The unserved-interior headline lives in `../unserved-span-message.js` for both voices.
+ * The unserved-interior headline lives in `./unserved-span-message.js` for both voices.
  */
-import { HASH_LEN, HASH_RE } from "../hashline/alphabet.js";
-import { formatUnservedSpanMessage } from "../unserved-span-message.js";
-import { HASH_SEP } from "../hashline/hash-identity.js";
-import { canonDigest } from "../hashline/hash-identity.js";
-import { SERVED_ROWS_CAP } from "../constants.js";
+import { HASH_LEN, HASH_RE } from "./hashline/alphabet.js";
+import { formatUnservedSpanMessage } from "./unserved-span-message.js";
+import { HASH_SEP } from "./hashline/alphabet.js";
+import { canonDigest } from "./hashline/canon-epoch.js";
+import { SERVED_ROWS_CAP } from "./constants.js";
 import {
   DomainError,
   UNVERIFIED_HEADLINE,
   formatWarning,
   type RangeCause,
   type ServedRow,
-} from "../domain-errors.js";
-import type { LeaseIdentityView, OutlineFoldRange } from "../hashline/resolve.js";
-import type { SpanMode } from "../span-mode-config.js";
+} from "./domain-errors.js";
+import type { LeaseIdentityView, OutlineFoldRange } from "./hashline/resolve.js";
+import type { SpanMode } from "./span-mode-config.js";
 
 export { UNVERIFIED_HEADLINE, type RangeCause, type ServedRow };
 

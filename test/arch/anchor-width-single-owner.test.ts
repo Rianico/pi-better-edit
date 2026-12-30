@@ -3,7 +3,7 @@
  * count-word-space, class-quantifier (`N-char(s)`, `N chars`, `[class]{N}` off the live
  * width). Src-wide with zero live hits, because they name the former owner exactly:
  * anchor-assign and stride-assign (`ANCHOR_WIDTH = 3`, `HASH_PROBE_STRIDE = 3907`).
- * Anchor-shape surface only (`src/hashline/**` plus `src/served-session/serve-render.ts`),
+ * Anchor-shape surface only (`src/hashline/**` plus `src/serve-render.ts`),
  * since those shapes match innocent code elsewhere: text-index, slice-prefix,
  * slice-offset, length-cmp (`text[3]`, `slice(0, 3)`, `slice(4)`, `length < 4`). Across the
  * shipped contract text (src/, prompts/, package.json description, README.md,
@@ -16,12 +16,11 @@ import { parse } from "@babel/parser";
 import { describe, expect, it } from "vitest";
 import { ALPHA, HASH_CLASS, HASH_LEN, HASH_RE } from "../../src/hashline/alphabet.js";
 import {
-  ANCHOR_LEN,
   HASH_SPACE,
   MAX_HASH_LINES,
   USABLE_HASH_SPACE,
-} from "../../src/hashline/hash-identity.js";
-import { HASH_PROBE_STRIDE } from "../../src/hashline/hash-identity.js";
+} from "../../src/hashline/anchor-allocator.js";
+import { HASH_PROBE_STRIDE } from "../../src/hashline/anchor-allocator.js";
 
 function tsFiles(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -197,8 +196,7 @@ function contractTexts(): { label: string; text: string }[] {
 
 function scanSrcFile(file: string, text: string): string[] {
   const hashlineSurface =
-    file.startsWith(join("src", "hashline") + "/") ||
-    file === join("src", "served-session", "serve-render.ts");
+    file.startsWith(join("src", "hashline") + "/") || file === join("src", "serve-render.ts");
   const violations: string[] = [];
   for (const raw of text.split("\n")) {
     const line = raw.trim();
@@ -224,7 +222,6 @@ describe("anchor width single owner", () => {
     expect(HASH_SPACE).toBe(ALPHA.length ** HASH_LEN);
     expect(USABLE_HASH_SPACE).toBe(HASH_SPACE - 10 ** HASH_LEN);
     expect(MAX_HASH_LINES).toBe(USABLE_HASH_SPACE);
-    expect(ANCHOR_LEN).toBe(HASH_LEN);
     expect(HASH_CLASS).toBe(`[${ALPHA.replace(/-/g, "\\-")}]{${HASH_LEN}}`);
     const sample = [...ALPHA.replace(/-/g, "")].slice(0, HASH_LEN).join("");
     expect(sample).toHaveLength(HASH_LEN);
@@ -317,7 +314,7 @@ describe("anchor width single owner", () => {
     );
     expect(dispatchPositional.some((v) => v.includes("text-index"))).toBe(true);
     const movedPositional = scanSrcFile(
-      join("src", "served-session", "serve-render.ts"),
+      join("src", "serve-render.ts"),
       "if (text[3] !== HASH_SEP) return undefined;",
     );
     expect(movedPositional.some((v) => v.includes("text-index"))).toBe(true);

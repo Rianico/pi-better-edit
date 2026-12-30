@@ -1,7 +1,5 @@
-import { assertNever } from "../utils.js";
 import { SEARCH_MAX_MATCHES, SEARCH_MAX_TOTAL_ROWS } from "../constants.js";
-import type { ServedRow } from "../served-session/serve-render.js";
-import type { BashSearchContext, SliceOp } from "../bash-classifier.js";
+import type { BashSearchContext } from "../bash-classifier.js";
 import type { ToolResultEvent } from "./types.js";
 
 /** One `FILE:LINE:content` row of a multi-file / recursive search (item 10). The file
@@ -148,28 +146,7 @@ export function searchRowsWithinBudget(
   return matchLines;
 }
 
-export function applySliceToServedRows(rows: ServedRow[], ops: SliceOp[]): ServedRow[] {
-  let shown = rows;
-  for (const op of ops) {
-    switch (op.kind) {
-      case "first":
-        shown = shown.slice(0, Math.max(0, op.n));
-        break;
-      case "last":
-        shown = op.n <= 0 ? [] : shown.slice(Math.max(0, shown.length - op.n));
-        break;
-      case "from":
-        shown = shown.slice(Math.max(0, op.n - 1));
-        break;
-      case "dropLast":
-        shown = shown.slice(0, Math.max(0, shown.length - op.n));
-        break;
-      case "range":
-        shown = shown.slice(Math.max(0, op.from - 1), Math.max(0, op.to));
-        break;
-      default:
-        return assertNever(op);
-    }
-  }
-  return shown;
+/** `cat -n`/`nl -ba` stdout geometry: a blank-padded 1-indexed number, a tab, the line content. One formatter for the compound-peel prediction and the multi-file candidates, which must render byte-identical numbering. */
+export function numberedLine(lineNumber: number, text: string): string {
+  return `${String(lineNumber).padStart(6)}\t${text}`;
 }

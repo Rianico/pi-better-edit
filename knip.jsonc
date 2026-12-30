@@ -14,7 +14,7 @@
   // every same-module alias pair as a duplicate export. Exemption is scoped to this one file and
   // this one issue type; duplicates elsewhere in the repo still fail the run.
   "ignoreIssues": {
-    "src/hashline/hash-identity.ts": ["duplicates"],
+    "src/hashline/anchor-allocator.ts": ["duplicates"],
   },
   "ignoreDependencies": [
     // knip DOES read .releaserc.json — its semantic-release plugin maps config.plugins

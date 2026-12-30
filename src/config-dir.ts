@@ -7,7 +7,7 @@
  * path is spelled here too: `test/arch/config-ladder-single-owner.test.ts` pins one naming module.
  *
  * WHY its own module: the diagnostics sink reads it on its first line and `hash-store.ts` is a
- * caller, so the import made a cycle (diagnostics → hash-store → hash-identity → diagnostics)
+ * caller, so the import made a cycle (diagnostics → hash-store → anchor-allocator → diagnostics)
  * whose partial initialisation reached the schema as `undefined` columns.
  */
 import { homedir } from "node:os";

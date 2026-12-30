@@ -10,7 +10,8 @@ import { createEditTool } from "../../src/edit-tool.js";
 import { getServed, loadLeases } from "../../src/served-session/index.js";
 import { loadHashStore } from "../../src/hash-store";
 import { getSnapshot } from "../../src/snapshot-store";
-import { contentOnlyHashes, initHasher } from "../../src/hashline/hash-identity.js";
+import { contentOnlyHashes } from "../../src/hashline/anchor-allocator.js";
+import { initHasher } from "../../src/hashline/hasher.js";
 import {
   anchorRows,
   extractHash,

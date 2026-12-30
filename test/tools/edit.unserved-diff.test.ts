@@ -8,7 +8,9 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { join } from "node:path";
 import { execute, isMutationFailure, isMutationSuccess } from "../../src/mutation-engine/index.js";
 import { assertReq, normReq, type NormalizedEditRequest } from "../../src/payload-contract.js";
-import { ANCHOR_LEN, HASH_SEP, initHasher, lineHashes } from "../../src/hashline/hash-identity.js";
+import { HASH_LEN, HASH_SEP } from "../../src/hashline/alphabet.js";
+import { initHasher } from "../../src/hashline/hasher.js";
+import { lineHashes } from "../../src/hashline/anchor-allocator.js";
 import { SPAN_MODE_ENV_VAR } from "../../src/span-mode-config.js";
 import {
   setupIntegrationTest,
@@ -33,7 +35,7 @@ function admit(raw: unknown): NormalizedEditRequest {
   return canonical as NormalizedEditRequest;
 }
 
-const GUTTER = " ".repeat(ANCHOR_LEN) + HASH_SEP;
+const GUTTER = " ".repeat(HASH_LEN) + HASH_SEP;
 
 const GAP_CONTENT = "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\n";
 
@@ -89,10 +91,10 @@ describe("unserved removals in the hint-mode diff", () => {
       ]);
       const added = rows.filter((line) => line.startsWith("+"));
       expect(added).toHaveLength(5);
-      expect(added.map((line) => line.slice(ANCHOR_LEN + 2))).toEqual(["X", "Y", "Z", "W", "V"]);
-      for (const row of added) expect(row.slice(1, ANCHOR_LEN + 1)).toMatch(/^[A-Za-z0-9]{4}$/);
+      expect(added.map((line) => line.slice(HASH_LEN + 2))).toEqual(["X", "Y", "Z", "W", "V"]);
+      for (const row of added) expect(row.slice(1, HASH_LEN + 1)).toMatch(/^[A-Za-z0-9]{4}$/);
       for (const row of rows.filter((line) => line.includes(HASH_SEP))) {
-        expect(row.indexOf(HASH_SEP)).toBe(ANCHOR_LEN + 1);
+        expect(row.indexOf(HASH_SEP)).toBe(HASH_LEN + 1);
       }
     });
   });
@@ -173,7 +175,7 @@ describe("unserved removals in the hint-mode diff", () => {
         `-${h[49]}│line 50 unique`,
       ]);
       for (const row of rows.filter((line) => line.includes(HASH_SEP))) {
-        expect(row.indexOf(HASH_SEP)).toBe(ANCHOR_LEN + 1);
+        expect(row.indexOf(HASH_SEP)).toBe(HASH_LEN + 1);
       }
     });
   });

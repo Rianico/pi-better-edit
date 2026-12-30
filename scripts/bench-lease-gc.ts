@@ -19,7 +19,7 @@ import { vacuumSnapshots } from "../src/snapshot-store";
 import { STORE_JANITOR_DEFAULTS } from "../src/store-kernel/settings.js";
 import { runJanitor } from "../src/store-janitor";
 import { SERVED_TTL_MS } from "../src/constants";
-import { CANON_VERSION, ANCHOR_GENERATION } from "../src/hashline/hash-identity.js";
+import { CANON_VERSION, ANCHOR_GENERATION } from "../src/hashline/canon-epoch.js";
 import { sandboxEnv } from "./lib/sandbox-env.mjs";
 
 const PATHS = 200;

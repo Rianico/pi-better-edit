@@ -13,12 +13,9 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { loadHashStore } from "../../src/hash-store.js";
 import { upsertUndo } from "../../src/undo-store.js";
-import {
-  ANCHOR_GENERATION,
-  CANON_VERSION,
-  fileHashesFor,
-  initHasher,
-} from "../../src/hashline/hash-identity.js";
+import { ANCHOR_GENERATION, CANON_VERSION } from "../../src/hashline/canon-epoch.js";
+import { fileHashesFor } from "../../src/hashline/anchor-allocator.js";
+import { initHasher } from "../../src/hashline/hasher.js";
 import { contentChecksum } from "../../src/hashline/hasher.js";
 import { snapshotHashFor, upsertSnapshot } from "../../src/snapshot-store";
 import { splitLines } from "../../src/utils.js";

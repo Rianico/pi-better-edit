@@ -5,12 +5,13 @@ import {
   fmtServedRows,
   type ResolvedRange,
   type ServedAnchorEvidence,
-} from "./served-session/serve-render.js";
-import { servedPositionsOf } from "./served-session/serve-render.js";
-import { canonDigest } from "./hashline/hash-identity.js";
+} from "./serve-render.js";
+import { servedPositionsOf } from "./serve-render.js";
+import { canonDigest } from "./hashline/canon-epoch.js";
 import { ALPHA, HASH_LEN } from "./hashline/alphabet.js";
 import { currentPositionOfDriftedFromPositions } from "./served-session/drift-helpers.js";
 import { createSessionHandle } from "./served-session/session.js";
+import type { HashStore } from "./hash-store.js";
 const DRIFT_NOTICE_HEADING = "[USER] drift:";
 
 /**
@@ -463,8 +464,10 @@ export async function scanDrift(input: {
   servedCanonDigests?: (string | null)[];
   servedEvidence?: ServedAnchorEvidence;
   resultCanonHashes?: Uint32Array | (() => Uint32Array);
+  /** The store the drift-reported set and episode records belong to; omitted, the process-wide store serves. */
+  store?: HashStore;
 }): Promise<DriftScan | undefined> {
-  const handle = createSessionHandle(input.sessionKey, input.path);
+  const handle = createSessionHandle(input.sessionKey, input.path, input.store);
   const reported = await handle.driftReported();
   const servedCanonDigests =
     input.servedCanonDigests ??

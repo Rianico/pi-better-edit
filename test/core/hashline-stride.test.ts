@@ -5,7 +5,7 @@ import {
   USABLE_HASH_SPACE,
   contentOnlyHashes,
   lineHashes,
-} from "../../src/hashline/hash-identity.js";
+} from "../../src/hashline/anchor-allocator.js";
 import { useTestHome } from "../support/fixtures";
 
 const home = useTestHome();

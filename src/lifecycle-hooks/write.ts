@@ -5,7 +5,7 @@ import {
   buildServedWritePrefixNote,
   LITERAL_BYPASS_NOTICE,
   denseServeRows,
-} from "../served-session/serve-render.js";
+} from "../serve-render.js";
 import { refusalTally } from "../served-session/refusal-tally.js";
 import { splitLines } from "../utils.js";
 import { commitServe, recordDiffServes } from "../served-session/serve-commit.js";
@@ -16,7 +16,7 @@ import {
   sessionKeyFor as defaultSessionKeyFor,
 } from "../served-session/session.js";
 import { snapshotHashFor } from "../snapshot-store";
-import { BASH_AUTO_READ_LABEL } from "../bash-view-banner.js";
+import { BASH_AUTO_READ_LABEL } from "./bash-view-banner.js";
 import { formatPageHeader } from "../file-content/served-header.js";
 import { readNormFile as defaultReadNormFile } from "../file-reader.js";
 import { loadFileKindAndText as defaultLoadFileKindAndText } from "../file-kind.js";
@@ -24,7 +24,7 @@ import { toCwd as defaultToCwd } from "../paths.js";
 import { resolveTarget as defaultResolveTarget } from "../fs-write.js";
 import { valAccess as defaultValAccess } from "../validation.js";
 import { visLines as defaultVisLines } from "../utils.js";
-import { fmtReadPreview as defaultFmtReadPreview } from "../read.js";
+import { fmtReadPreview as defaultFmtReadPreview } from "../file-content/preview.js";
 import { reportDiagnostic } from "../diagnostics.js";
 import { AUTO_READ_MAX, SERVED_MAX_LINES } from "../constants.js";
 import type { WriteDeps, ServedBlocks, ToolContext, ToolResultEvent } from "./types.js";

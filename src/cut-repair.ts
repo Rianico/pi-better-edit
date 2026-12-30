@@ -1,4 +1,4 @@
-import { restoreEndings, type LineEnding } from "./edit-diff.js";
+import { serializeWithEnding } from "./edit-diff.js";
 import { readBytes, writeAtomic } from "./fs-write.js";
 import { withSortedMutationQueues } from "./mutation-queue.js";
 import { errCode } from "./utils.js";
@@ -29,14 +29,11 @@ import { reportDiagnostic } from "./diagnostics.js";
 type MemberRow = UndoRecord & { path: string };
 type MemberState = "pre" | "post" | "other";
 
-const VALID_ENDINGS = new Set<string>(["\n", "\r\n", "\r"]);
-
 // Ref: docs/.archive_adrs/0028-correlated-multifile-cut-transaction-durability.md
 function serialized(row: MemberRow, which: "pre" | "post"): string | undefined {
   const ending = which === "post" ? (row.effectiveEnding ?? row.ending) : row.ending;
-  if (!VALID_ENDINGS.has(ending)) return undefined;
   const text = which === "pre" ? row.content : row.resultContent;
-  return row.bom + restoreEndings(text, ending as LineEnding);
+  return serializeWithEnding(text, row.bom, ending);
 }
 
 function candidateFor(row: MemberRow, which: "pre" | "post"): Buffer | undefined {

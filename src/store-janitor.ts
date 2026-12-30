@@ -23,7 +23,14 @@ import {
   loadHashStore,
   servedLeaseExpiryCutoff,
 } from "./hash-store.js";
-import { cachedOpenStore, isBusyError, markRun, due, withBusyRetry } from "./store-kernel/index.js";
+import {
+  cachedOpenStore,
+  isBusyError,
+  isInTransaction,
+  markRun,
+  due,
+  withBusyRetry,
+} from "./store-kernel/index.js";
 import { inStoreScope } from "./store-lifecycle.js";
 import { reclaimUnreferencedLineageChunks } from "./snapshot-lineage.js";
 import { resolveStoreJanitorSettings, type StoreJanitorSettings } from "./store-kernel/settings.js";
@@ -249,17 +256,10 @@ function collectGarbage(
       [servedLeaseExpiryCutoff(now)],
       batchSize,
     );
-    // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — reclaim chunks orphaned by the snapshot deletes above in the same GC pass (shared chunks survive via the manifest scan); guarded so pre-chunked stores skip instead of failing the pass.
+    // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — reclaim chunks orphaned by the snapshot deletes above in the same GC pass (shared chunks survive via the manifest scan); reclaim itself no-ops on pre-chunked stores.
     let lineageBytes = 0;
     try {
-      const hasChunks =
-        db
-          .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'lineage_chunks'")
-          .get() !== undefined &&
-        (db.prepare("PRAGMA table_info(file_snapshots)").all() as { name?: unknown }[]).some(
-          (column) => column.name === "lineage_mode",
-        );
-      if (hasChunks) lineageBytes = reclaimUnreferencedLineageChunks(db).bytes;
+      lineageBytes = reclaimUnreferencedLineageChunks(db).bytes;
     } catch (error) {
       reportDiagnostic("store-janitor", "[store-janitor] lineage chunk reclaim skipped:", error);
     }
@@ -306,10 +306,7 @@ function pragmaNumber(db: DatabaseSync, sql: string): number {
  * torn down (#199). The warning pipeline renders this outcome on the surface its event owns.
  */
 function compactStore(db: DatabaseSync, minFreeBytes: number): CompactionOutcome {
-  // SAFETY: node:sqlite exposes `isTransaction` at runtime although DatabaseSync's public type omits it;
-  // SAFETY: a missing flag reads as autocommit, which is the janitor's own normal state.
-  const inTransaction = (db as unknown as { isTransaction?: boolean }).isTransaction === true;
-  if (inTransaction) {
+  if (isInTransaction(db)) {
     return { ran: false, reason: "in-transaction", freeBytesBefore: 0, reclaimedBytes: 0 };
   }
   const pageSize = pragmaNumber(db, "PRAGMA page_size");

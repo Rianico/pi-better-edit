@@ -10,8 +10,8 @@ import {
   shutdownHashStore,
 } from "../../src/hash-store";
 import { snapshotHashFor, upsertSnapshotsFor, vacuumSnapshots } from "../../src/snapshot-store";
-import { ANCHOR_GENERATION } from "../../src/hashline/hash-identity.js";
-import { initHasher } from "../../src/hashline/hasher";
+import { ANCHOR_GENERATION } from "../../src/hashline/canon-epoch.js";
+import { initHasher } from "../../src/hashline/hasher.js";
 import { getWritableTempRoot } from "../support/fixtures";
 
 beforeAll(async () => {

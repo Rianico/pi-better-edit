@@ -19,7 +19,7 @@ import {
   sessionKeyFor,
 } from "../../src/served-session/session";
 import { prepareSnapshotLineage } from "../../src/snapshot-lineage.js";
-import { lineHashes } from "../../src/hashline/hash-identity.js";
+import { lineHashes } from "../../src/hashline/anchor-allocator.js";
 import { SERVED_LEASE_REFRESH_INTERVAL_MS } from "../../src/constants";
 
 describe("sparse lease grant (#395)", () => {

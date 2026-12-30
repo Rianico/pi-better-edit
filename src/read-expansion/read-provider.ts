@@ -1,19 +1,46 @@
 /** The one provider the read tool receives: Markdown, paragraphs, data, shell or AST by path. */
-import {
-  createAstSpanProvider,
-  type AstSpanProviderOptions,
-  type OutlineSymbol,
-} from "./ast-provider.js";
+import { createAstSpanProvider, type AstSpanProviderOptions } from "./ast-provider.js";
 import { createBashSpanProvider, isShellPath } from "./bash-provider.js";
 import { grammarLanguageForFile } from "./grammar-manifest.js";
 import { createMarkdownSpanProvider, isMarkdownPath } from "./markdown-provider.js";
 import { createParagraphSpanProvider, isDataPath, isPlainTextPath } from "./paragraph-provider.js";
-import type { SpanProvider, SpanSource } from "./provider-contract.js";
-import {
-  DEFAULT_QUALIFIED_NAME_TIMEOUT_MS,
-  withQualifiedNames,
-  type QualifiedNameResolver,
-} from "./qualified-names.js";
+import type { OutlineCapableProvider, SpanSource } from "./provider-contract.js";
+
+type ProviderSlot = "markdown" | "none" | "paragraph" | "bash" | "ast";
+
+interface ProviderRoute {
+  readonly slot: ProviderSlot;
+  /** The source this path's provider answers with, or `undefined` when no provider is registered. */
+  readonly source: SpanSource | undefined;
+}
+
+/**
+ * The one path-dispatch ladder, in priority order. `providerSourceFor` (the read's pre-lookup
+ * gate, which must decline a data file or unregistered extension before any provider is called)
+ * and `createReadSpanProvider`'s dispatch both read this table, so the two cannot drift.
+ */
+const PROVIDER_LADDER: ReadonlyArray<{
+  readonly matches: (file: string) => boolean;
+  readonly route: ProviderRoute;
+}> = [
+  { matches: (file) => isMarkdownPath(file), route: { slot: "markdown", source: "md" } },
+  { matches: (file) => isDataPath(file), route: { slot: "none", source: undefined } },
+  { matches: (file) => isPlainTextPath(file), route: { slot: "paragraph", source: "text" } },
+  { matches: (file) => isShellPath(file), route: { slot: "bash", source: "ast" } },
+  {
+    matches: (file) => grammarLanguageForFile(file) !== undefined,
+    route: { slot: "ast", source: "ast" },
+  },
+];
+
+function routeFor(file: string): ProviderRoute {
+  return (
+    PROVIDER_LADDER.find((entry) => entry.matches(file))?.route ?? {
+      slot: "none",
+      source: undefined,
+    }
+  );
+}
 
 /**
  * The source this path's provider answers with, or `undefined` when no provider is registered.
@@ -22,40 +49,22 @@ import {
  * provider is called, so an ordinary read pays no parse work and writes no log row.
  */
 export function providerSourceFor(file: string): SpanSource | undefined {
-  if (isMarkdownPath(file)) return "md";
-  if (isDataPath(file)) return undefined;
-  if (isPlainTextPath(file)) return "text";
-  if (isShellPath(file)) return "ast";
-  return grammarLanguageForFile(file) === undefined ? undefined : "ast";
+  return routeFor(file).source;
 }
 
-export interface ReadSpanProviderOptions extends AstSpanProviderOptions {
-  /** An already-attached server resolver, or undefined when no server is attached. */
-  qualifiedNameResolver?: QualifiedNameResolver;
-  /** Upper bound on the optional resolver; ignored when no resolver is injected. */
-  qualifiedNameTimeoutMs?: number;
-}
-
-/** The read provider plus the tranche-1 outline seam (kept off the shared `SpanProvider` contract). */
-export interface OutlineCapableProvider extends SpanProvider {
-  outline(file: string): Promise<readonly OutlineSymbol[]>;
-}
+export type ReadSpanProviderOptions = AstSpanProviderOptions;
 
 /** Compose the text-shaped and AST providers behind the existing read seam. */
 export function createReadSpanProvider(
   options: ReadSpanProviderOptions = {},
 ): OutlineCapableProvider {
   const ast = createAstSpanProvider(options);
-  const markdown = createMarkdownSpanProvider(
-    options.readTextFile === undefined ? {} : { readTextFile: options.readTextFile },
-  );
-  const paragraph = createParagraphSpanProvider(
-    options.readTextFile === undefined ? {} : { readTextFile: options.readTextFile },
-  );
-  const bash = createBashSpanProvider(
-    options.readTextFile === undefined ? {} : { readTextFile: options.readTextFile },
-  );
-  const base: SpanProvider = {
+  const textOptions =
+    options.readTextFile === undefined ? {} : { readTextFile: options.readTextFile };
+  const markdown = createMarkdownSpanProvider(textOptions);
+  const paragraph = createParagraphSpanProvider(textOptions);
+  const bash = createBashSpanProvider(textOptions);
+  return {
     get runtimeAbsent() {
       return ast.runtimeAbsent === true;
     },
@@ -63,31 +72,21 @@ export function createReadSpanProvider(
       return ast.prefetch?.(cwd);
     },
     enclosingChain(file, window) {
-      if (isMarkdownPath(file)) return markdown.enclosingChain(file, window);
-      if (isDataPath(file)) return { refusal: "no_provider" };
-      if (isPlainTextPath(file)) return paragraph.enclosingChain(file, window);
-      if (isShellPath(file)) return bash.enclosingChain(file, window);
-      return ast.enclosingChain(file, window);
+      switch (routeFor(file).slot) {
+        case "markdown":
+          return markdown.enclosingChain(file, window);
+        case "none":
+          return { refusal: "no_provider" };
+        case "paragraph":
+          return paragraph.enclosingChain(file, window);
+        case "bash":
+          return bash.enclosingChain(file, window);
+        case "ast":
+          return ast.enclosingChain(file, window);
+      }
     },
-  };
-  const outline = (file: string): Promise<readonly OutlineSymbol[]> =>
-    isMarkdownPath(file) ? markdown.outline(file) : ast.outline(file);
-  const wrapped = withQualifiedNames(
-    base,
-    options.qualifiedNameResolver,
-    options.qualifiedNameTimeoutMs ?? DEFAULT_QUALIFIED_NAME_TIMEOUT_MS,
-  );
-  if (wrapped === base) return Object.assign(base, { outline });
-  return {
-    get runtimeAbsent() {
-      return wrapped.runtimeAbsent === true;
+    outline(file) {
+      return routeFor(file).slot === "markdown" ? markdown.outline(file) : ast.outline(file);
     },
-    prefetch(cwd?: string) {
-      return wrapped.prefetch?.(cwd);
-    },
-    enclosingChain(file, window) {
-      return wrapped.enclosingChain(file, window);
-    },
-    outline,
   };
 }

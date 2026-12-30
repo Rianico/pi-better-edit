@@ -15,7 +15,8 @@ import {
   finalizeResult,
   finalizeToolResult,
 } from "../../src/edit-response.js";
-import { initHasher, lineHashes } from "../../src/hashline/hash-identity.js";
+import { initHasher } from "../../src/hashline/hasher.js";
+import { lineHashes } from "../../src/hashline/anchor-allocator.js";
 import { createLifecycleHooks } from "../../src/lifecycle-hooks/index.js";
 import { loadHashStore } from "../../src/hash-store.js";
 import { getServed, sessionKeyFor } from "../../src/served-session/session.js";
