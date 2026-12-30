@@ -6,6 +6,10 @@
 
 * **read:** restore fail-closed malformed-window handling in the read-expansion providers — a shared finite-number `isOffsetWindow` guard declines anchor-shaped, keyless, and NaN/Infinity windows with `provider_declined` in all four providers instead of fabricating spans, and the provider-contract arch guard now catches outline types imported from `ast-provider` and re-exported from consumer modules.
 
+### Performance Improvements
+
+* **hashline:** fuse the ASCII check into the pure-JS xxh32 lane reads so ASCII lines skip the separate prescan, with anchors and hashes unchanged and non-ASCII lines falling back to wasm. (#471)
+
 ### Code Refactoring
 
 * **read:** unwrap the dead multi-file scaffolding in the single-file read pipeline (`OrderedOutcome`/`routedContent` and the 1-element result loops) into a linear admit→plan→load→render→record flow, move the outline fold helpers (`outlineFoldRanges`, `outlineFoldMarkerWindows`) into the read-plan seam, and import `fmtReadPreview` directly from `file-content/preview` in the bash/write lifecycle hooks and tests; observable behaviour (truncation, warnings, outline folds, recording, retired-shape history rendering) is unchanged.
