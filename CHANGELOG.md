@@ -16,7 +16,7 @@
 
 * **served-session:** replace the Map and doubly-pass allocation in `dedupServedAnchors` with a bounded typed open-addressing table keyed by the packed anchor word, falling back to the exact Map implementation for small, non-Latin1, non-4-char, or over-capacity inputs. (#485)
 
-* **snapshot-lineage:** decode loaded-view anchors and line IDs with explicit loops and drop the redundant anchor-list revalidation in `getSnapshotView`, with packed-lineage validation and corrupt-row refusal unchanged.
+* **snapshot-lineage:** decode loaded-view anchors and line IDs with explicit loops and drop the redundant anchor-list revalidation in `getSnapshotView`, with packed-lineage validation and corrupt-row refusal unchanged. (#486)
 
 ### Code Refactoring
 
