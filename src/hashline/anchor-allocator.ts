@@ -190,6 +190,9 @@ export interface SparseUsedIndexSet {
 /** Non-reserved entries a sparse used-anchor set holds before promotion to the full bitset (#453 round-3): the size crossover where sparse-table bytes meet bitset bytes. The bitset is `BITSET_WORDS` words (461,761 words ≈ 1.85MiB); the sparse table is a power-of-two `Uint32Array` grown at >50% load, so at the 131,072-entry threshold its length is 262,144 slots × 4B = 1MiB — past that the dense bitset is no larger, so promote there. A 100k-line file (262,144 sparse slots) stays sparse. */
 export const SPARSE_USED_THRESHOLD = 2 ** Math.floor(Math.log2(BITSET_WORDS)) / 2;
 
+/** Cap on a pre-sized sparse table (#481): 262,144 slots = 1 MiB, the table size at the crossover threshold above. An expected count past the cap pre-sizes at the cap and promotes at `promoteAt` during marking exactly as a default-grown set does — never a larger sparse table, never an eager dense bitset. */
+export const SPARSE_TABLE_MAX_SLOTS = 262_144;
+
 /** Expected used entries above which a *cold-start* used-set (`newDenseUsedBits`) starts as the full bitset instead of sparse (#453 follow-up: sparse only wins below ~1k entries on a cold walk; measured cold-read-30k +101M instructions with `Set`-based sparse at 30k). Whole-file cold walks (content-only, file-scoped, alignment) take this branch once expected >1024 — cache-miss/drift loads included; the edit/splice paths (stable remap, `LineTable` splice) start sparse via `newSparseUsedBits` instead. */
 export const BITSET_MIN_EXPECTED_USED = 1024;
 const DIGIT_INDEX: readonly boolean[] = (() => {
@@ -239,8 +242,19 @@ function sparseGrow(set: SparseUsedIndexSet): void {
   set.table = grown;
 }
 
-function newSparseIndexSet(promoteAt: number): SparseUsedIndexSet {
-  return { table: new Uint32Array(16).fill(SPARSE_INDEX_EMPTY), size: 0, promoteAt };
+function sparseSlotsForExpected(expectedCount: number): number {
+  let slots = 16;
+  const target = Math.min(2 * expectedCount, SPARSE_TABLE_MAX_SLOTS);
+  while (slots < target) slots *= 2;
+  return slots;
+}
+
+function newSparseIndexSet(promoteAt: number, expectedCount = 0): SparseUsedIndexSet {
+  return {
+    table: new Uint32Array(sparseSlotsForExpected(expectedCount)).fill(SPARSE_INDEX_EMPTY),
+    size: 0,
+    promoteAt,
+  };
 }
 
 function fullUsedBits(): UsedBits {
@@ -256,11 +270,11 @@ function newDenseUsedBits(expectedUsed = 0): UsedBits {
 }
 
 /** Sparse used-set regardless of expected size (#453 round-2): the splice/edit path clones this per span, so it must never allocate the 1.85MB bitset for a large file; promotion past `SPARSE_USED_THRESHOLD` (the sparse/bitset byte crossover, ~131k entries) falls back to the full bitset. `promoteAt` exists so tests can pin promotion at a small threshold without filling the hash space. */
-function newSparseUsedBits(promoteAt: number = SPARSE_USED_THRESHOLD): UsedBits {
+function newSparseUsedBits(promoteAt: number = SPARSE_USED_THRESHOLD, expectedCount = 0): UsedBits {
   return {
     bits: new Uint32Array(0),
     count: RESERVED_HASH_SPELLINGS,
-    sparse: newSparseIndexSet(promoteAt),
+    sparse: newSparseIndexSet(promoteAt, expectedCount),
   };
 }
 
@@ -423,9 +437,12 @@ export function newDenseAnchorUsedBits(expectedUsed = 0): AnchorUsedBits {
   return newDenseUsedBits(expectedUsed);
 }
 
-/** Sparse-first used-set for the LineTable splice path (#453 round-2): never eager-dense for a large expected count. `promoteAt` is a test seam for pinning promotion at a small threshold. */
-export function newSparseAnchorUsedBits(promoteAt: number = SPARSE_USED_THRESHOLD): AnchorUsedBits {
-  return newSparseUsedBits(promoteAt);
+/** Sparse-first used-set for the LineTable splice path (#453 round-2): never eager-dense for a large expected count. `promoteAt` is a test seam for pinning promotion at a small threshold. `expectedCount` (#481) pre-sizes the sparse table once at the final power-of-two size (≥2× expected, capped at `SPARSE_TABLE_MAX_SLOTS`) instead of rehash-growing from 16 slots; no-arg construction keeps the 16-slot default. */
+export function newSparseAnchorUsedBits(
+  promoteAt: number = SPARSE_USED_THRESHOLD,
+  expectedCount = 0,
+): AnchorUsedBits {
+  return newSparseUsedBits(promoteAt, expectedCount);
 }
 
 export function cloneAnchorUsedBits(used: AnchorUsedBits): AnchorUsedBits {
