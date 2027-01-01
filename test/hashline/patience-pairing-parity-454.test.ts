@@ -318,6 +318,29 @@ function lines(specs: readonly (readonly [string, string | undefined])[]): Linea
   return specs.map(([canonHash, rawHash], i) => ({ lineNumber: i + 1, canonHash, rawHash }));
 }
 
+function countEntrySorts(run: () => void): number {
+  const originalSort = Array.prototype.sort;
+  let entrySorts = 0;
+  Array.prototype.sort = function <T>(this: T[], compareFn?: (a: T, b: T) => number): T[] {
+    const self = this as unknown[];
+    if (
+      self.length > 1 &&
+      Array.isArray(self[0]) &&
+      self[0].length === 2 &&
+      typeof self[0][0] === "number" &&
+      typeof self[0][1] === "number"
+    )
+      entrySorts++;
+    return originalSort.call(this, compareFn) as T[];
+  } as typeof Array.prototype.sort;
+  try {
+    run();
+  } finally {
+    Array.prototype.sort = originalSort;
+  }
+  return entrySorts;
+}
+
 describe("pairLineage parity (#454)", () => {
   it("matches the frozen oracle across an exhaustive small corpus", () => {
     const alphabet: readonly (readonly [string, string])[] = [
@@ -384,7 +407,7 @@ describe("pairLineage parity (#454)", () => {
     expect(sorted(oraclePairLineage(prev, curr, { trim: false }))).toEqual([[1, 1]]);
   });
 
-  it("sorts pairing entries exactly once per pairLineage call (single-sort contract)", () => {
+  it("sorts pairing entries at most once per pairLineage call (single-sort contract, #480)", () => {
     const prev = lines([
       ["A", "a"],
       ["B", "b"],
@@ -397,27 +420,154 @@ describe("pairLineage parity (#454)", () => {
       ["C", "c"],
       ["D", "d"],
     ]);
-    const originalSort = Array.prototype.sort;
-    let entrySorts = 0;
-    Array.prototype.sort = function <T>(this: T[], compareFn?: (a: T, b: T) => number): T[] {
-      const self = this as unknown[];
-      if (
-        self.length > 1 &&
-        Array.isArray(self[0]) &&
-        self[0].length === 2 &&
-        typeof self[0][0] === "number" &&
-        typeof self[0][1] === "number"
-      )
-        entrySorts++;
-      return originalSort.call(this, compareFn) as T[];
-    } as typeof Array.prototype.sort;
-    try {
-      const result = pairLineage(prev, curr);
-      expect(result.size).toBeGreaterThan(1);
-    } finally {
-      Array.prototype.sort = originalSort;
+    let result: Map<number, number> | undefined;
+    const entrySorts = countEntrySorts(() => {
+      result = pairLineage(prev, curr);
+    });
+    expect(result!.size).toBeGreaterThan(1);
+    expect(entrySorts).toBeLessThanOrEqual(1);
+    expect(sorted(result!)).toEqual(sorted(oraclePairLineage(prev, curr)));
+  });
+
+  it("sorts zero times on monotonic insertion, oracle-identical (#480 shortcut b)", () => {
+    const prev = lines([
+      ["A", "a"],
+      ["B", "b"],
+      ["C", "c"],
+      ["D", "d"],
+    ]);
+    const curr = lines([
+      ["A", "a"],
+      ["X", "x"],
+      ["B", "b"],
+      ["C", "c"],
+      ["Y", "y"],
+      ["D", "d"],
+    ]);
+    let result: Map<number, number> | undefined;
+    const entrySorts = countEntrySorts(() => {
+      result = pairLineage(prev, curr);
+    });
+    expect(entrySorts).toBe(0);
+    expect(sorted(result!)).toEqual(sorted(oraclePairLineage(prev, curr)));
+    expect(result!.size).toBe(prev.length);
+  });
+
+  it("matches the oracle on boundary-duplicate, moved-block, edge, homogeneous, and empty cases (#480 shortcuts a/c)", () => {
+    const cases: [LineageLine[], LineageLine[]][] = [
+      [
+        lines([
+          ["A", "a"],
+          ["A", "a"],
+          ["B", "b"],
+        ]),
+        lines([
+          ["A", "a"],
+          ["A", "a"],
+          ["B", "b"],
+        ]),
+      ],
+      [
+        lines([
+          ["B", "b"],
+          ["A", "a"],
+          ["A", "a"],
+        ]),
+        lines([
+          ["X", "x"],
+          ["B", "b"],
+          ["A", "a"],
+          ["A", "a"],
+        ]),
+      ],
+      [
+        lines([
+          ["A", "a"],
+          ["B", "b"],
+          ["C", "c"],
+          ["D", "d"],
+        ]),
+        lines([
+          ["C", "c"],
+          ["D", "d"],
+          ["A", "a"],
+          ["B", "b"],
+        ]),
+      ],
+      [
+        lines([
+          ["B", "b"],
+          ["C", "c"],
+        ]),
+        lines([
+          ["A", "a"],
+          ["B", "b"],
+          ["C", "c"],
+          ["D", "d"],
+        ]),
+      ],
+      [
+        lines([
+          ["A", "a"],
+          ["B", "b"],
+          ["C", "c"],
+          ["D", "d"],
+        ]),
+        lines([
+          ["B", "b"],
+          ["C", "c"],
+        ]),
+      ],
+      [
+        lines([
+          ["A", "a"],
+          ["}", "}"],
+          ["}", "}"],
+          ["B", "b"],
+        ]),
+        lines([
+          ["A", "a"],
+          ["}", "}"],
+          ["}", "}"],
+          ["}", "}"],
+          ["B", "b"],
+        ]),
+      ],
+      [
+        lines([
+          ["A", "a"],
+          ["}", "}"],
+          ["}", "}"],
+          ["}", "}"],
+          ["B", "b"],
+        ]),
+        lines([
+          ["A", "a"],
+          ["}", "}"],
+          ["B", "b"],
+        ]),
+      ],
+      [lines([]), lines([])],
+      [lines([]), lines([["A", "a"]])],
+      [lines([["A", "a"]]), lines([])],
+      [
+        lines([
+          ["A", "a"],
+          ["B", "b"],
+        ]),
+        lines([
+          ["A", "a"],
+          ["X", "x"],
+          ["B", "b"],
+        ]),
+      ],
+    ];
+    for (const [prev, curr] of cases) {
+      expect(sorted(pairLineage(prev, curr))).toEqual(sorted(oraclePairLineage(prev, curr)));
+      expect(sorted(pairLineage(prev, curr, { trim: false }))).toEqual(
+        sorted(oraclePairLineage(prev, curr, { trim: false })),
+      );
     }
-    expect(entrySorts).toBe(1);
   });
 
   it("pairLineageCurrDigests (typed arrays) equals pairLineage on the same digests", () => {

@@ -557,28 +557,34 @@ function alignToLatestLineage(
   };
   const isPaired = (lineNumber: number): boolean =>
     pairedFlags !== undefined ? pairedFlags[lineNumber] === 1 : pairedSet!.has(lineNumber);
+  // Ref: docs/adr/0013-anchor-identity-derives-from-raw-bytes.md — markHashUsed only raises the hint to max(marked)+stride, so marking during the pair loop yields the identical used set and hint as latest-order marking.
+  const allPairedContiguous = contiguous && pairing.size === latest.length;
+  const used = newDenseUsedBits(lines.length + latest.length + (blockedHashes?.size ?? 0));
+  const hint = { value: 0 };
+  let pairedRows = 0;
   for (const [prevLine, currLine] of pairing) {
     const row = contiguous ? latest[prevLine - 1] : byLineNumber!.get(prevLine);
     if (row === undefined) continue;
     newHashes[currLine - 1] = row.anchor;
     lineIds[currLine - 1] = row.lineId;
     markPaired(prevLine);
+    pairedRows++;
+    if (allPairedContiguous) markHashUsed(row.anchor, used, hint);
   }
 
-  const seenCanons = new Set<number>();
-  const twinCanons = new Set<number>();
   const retiredCandidates: string[] = [];
-  for (const row of latest) {
-    if (seenCanons.has(row.canonHash)) twinCanons.add(row.canonHash);
-    else seenCanons.add(row.canonHash);
-    if (!isPaired(row.lineNumber)) retiredCandidates.push(row.anchor);
-  }
-
-  const used = newDenseUsedBits(lines.length + latest.length + (blockedHashes?.size ?? 0));
-  const hint = { value: 0 };
-  for (const row of latest) {
-    if (isPaired(row.lineNumber) || twinCanons.has(row.canonHash)) {
-      markHashUsed(row.anchor, used, hint);
+  if (!(allPairedContiguous && pairedRows === latest.length)) {
+    const seenCanons = new Set<number>();
+    const twinCanons = new Set<number>();
+    for (const row of latest) {
+      if (seenCanons.has(row.canonHash)) twinCanons.add(row.canonHash);
+      else seenCanons.add(row.canonHash);
+      if (!isPaired(row.lineNumber)) retiredCandidates.push(row.anchor);
+    }
+    for (const row of latest) {
+      if (isPaired(row.lineNumber) || twinCanons.has(row.canonHash)) {
+        markHashUsed(row.anchor, used, hint);
+      }
     }
   }
   if (blockedHashes) {

@@ -1792,3 +1792,41 @@ describe("edit-load readNormFile checksum bound (#453 round-2)", () => {
     });
   });
 });
+
+describe("alignToLatestLineage all-paired contiguous fast path (#480 shortcut d)", () => {
+  it("keeps paired anchors/lineIds, retires nothing, and allocates the insertion fresh outside paired+blocked anchors", async () => {
+    const prevLines = ["alpha", "beta", "gamma"];
+    const anchors = [anchorAt(2000), anchorAt(2001), anchorAt(2002)];
+    const ids = [11, 22, 33];
+    const io: HashSnapshotIO = {
+      get: async () => undefined,
+      upsert: async () => {},
+      latestLineage: async () =>
+        prevLines.map((line, i) => ({
+          lineNumber: i + 1,
+          lineId: ids[i]!,
+          anchor: anchors[i]!,
+          canonHash: canonDigestU32(line),
+          rawHash: rawDigestU32(line),
+        })),
+    };
+    const contentLines = ["alpha", "inserted", "beta", "gamma"];
+    const result = await hashesForDetailed(`${contentLines.join("\n")}\n`, {
+      path: "/align-fast.ts",
+      persist: false,
+      snapshotIO: io,
+      lines: contentLines,
+      blockedHashes: new Set([anchorAt(2001)]),
+    });
+    expect(result.hashes[0]).toBe(anchors[0]);
+    expect(result.hashes[2]).toBe(anchors[1]);
+    expect(result.hashes[3]).toBe(anchors[2]);
+    expect(result.lineIds).toEqual([11, null, 22, 33]);
+    expect(result.retiredHashes).toEqual([]);
+    expect(new Set(result.hashes).size).toBe(4);
+    expect(result.canonHashes).toEqual(
+      Uint32Array.from(contentLines, (line) => canonDigestU32(line)),
+    );
+    expect(result.rawHashes).toEqual(Uint32Array.from(contentLines, (line) => rawDigestU32(line)));
+  });
+});
