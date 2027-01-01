@@ -71,14 +71,14 @@ export function createReadSpanProvider(
     prefetch(cwd?: string) {
       return ast.prefetch?.(cwd);
     },
-    enclosingChain(file, window) {
+    enclosingChain(file, window, context) {
       switch (routeFor(file).slot) {
         case "markdown":
           return markdown.enclosingChain(file, window);
         case "none":
           return { refusal: "no_provider" };
         case "paragraph":
-          return paragraph.enclosingChain(file, window);
+          return paragraph.enclosingChain(file, window, context);
         case "bash":
           return bash.enclosingChain(file, window);
         case "ast":

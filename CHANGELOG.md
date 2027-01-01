@@ -24,6 +24,7 @@
 * **pairing:** probe the forced boundary before building frequency maps (duplicate-canon sets only on a boundary match, full maps lazily when the engine reuses them), skip the entry sort when pairing insertion is already monotonic, skip the homogeneous carry when every previous line is paired, and mark paired anchors during the alignment pair loop on the contiguous all-paired path — pairings, anchors, retired hashes, and line identities byte-identical. (#489)
 
 * **hashline:** pre-size the sparse used-anchor index in `LineTable.ensureUsedBits` from the anchors plus blocked-seed count, allocating the final power-of-two table once (capped at 262,144 slots) instead of rehash-growing from 16 slots, with promotion, reserved-index handling, and anchor allocation unchanged. (#490)
+* **read:** reuse the read path's already-decoded normalized text in the selection-note paragraph provider instead of re-reading plain-text files whole, with the direct file-read fallback and all refusal semantics unchanged.
 
 
 ### Code Refactoring

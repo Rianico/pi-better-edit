@@ -17,6 +17,7 @@ import {
   type ChainAnswer,
   type EnclosingChain,
   type SpanProvider,
+  type SpanContext,
   type SpanSource,
 } from "./provider-contract.js";
 import { providerSourceFor } from "./read-provider.js";
@@ -63,6 +64,9 @@ export interface SelectionRangeNoteInput {
   readonly provider: SpanProvider | undefined;
   /** The reader's setting; `off` silences the note without any provider work. */
   readonly enabled: boolean;
+  /** Already-decoded normalized file text from the read path; forwarded to the provider so it
+   * need not re-read the file whole. Absent keeps the provider's own file-read fallback. */
+  readonly resolvedText?: string;
   /** Test seam; the shipped lookup uses `NOTE_LOOKUP_TIMEOUT_MS`. */
   readonly timeoutMs?: number;
 }
@@ -201,10 +205,12 @@ async function lookup(
   source: SpanSource,
   window: OffsetWindow,
 ): Promise<Lookup> {
+  const context: SpanContext | undefined =
+    input.resolvedText === undefined ? undefined : { resolvedText: input.resolvedText };
   let answer: ChainAnswer | typeof TIMED_OUT;
   try {
     answer = await withTimeout(
-      Promise.resolve(input.provider!.enclosingChain(input.file, window)),
+      Promise.resolve(input.provider!.enclosingChain(input.file, window, context)),
       input.timeoutMs ?? NOTE_LOOKUP_TIMEOUT_MS,
     );
   } catch {

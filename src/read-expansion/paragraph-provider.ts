@@ -38,10 +38,10 @@ export function createParagraphSpanProvider(
 ): SpanProvider {
   const readText = options.readTextFile ?? defaultReadText;
   return {
-    async enclosingChain(file, window) {
+    async enclosingChain(file, window, context) {
       if (!isOffsetWindow(window)) return { refusal: "provider_declined" };
       if (!isPlainTextPath(file)) return { refusal: "no_provider" };
-      const text = await readText(file);
+      const text = context?.resolvedText ?? (await readText(file));
       if (text === undefined) return { refusal: "provider_declined" };
       const paragraph = findParagraph(text, window.offset, window.offset + window.limit - 1);
       if (paragraph === null) return { refusal: "boundary_crossing" };

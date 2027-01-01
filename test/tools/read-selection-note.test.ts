@@ -449,3 +449,64 @@ describe("selection-range note: hardening", () => {
     });
   });
 });
+
+describe("selection-range note: resolved text reuse (#482)", () => {
+  it("performs no extra full-file read for a windowed .txt note", async () => {
+    const raw = "\uFEFFone\r\ntwo\r\n\r\nthree\r\nfour\r\n";
+    let providerReads = 0;
+    const provider = createReadSpanProvider({
+      readTextFile: async () => {
+        providerReads += 1;
+        return raw;
+      },
+    });
+    await withTempFile("note.txt", raw, async ({ cwd, path }) => {
+      const result = await run(reader(provider), cwd, {
+        file: path,
+        windows: [{ offset: 1, limit: 1 }],
+      });
+      expect(headerOf(result)).toContain("; in paragraph (L1-2))]");
+      expect(providerReads).toBe(0);
+    });
+  });
+
+  it("forwards resolvedText to the provider and falls back to one read without it", async () => {
+    const seen: unknown[] = [];
+    const capturing: SpanProvider = {
+      enclosingChain: (_file, _window, context) => {
+        seen.push(context);
+        return {
+          spans: [{ start: 1, end: 2, kind: "paragraph", name: "lines 1-2", source: "text" }],
+        };
+      },
+    };
+    const note = await selectionRangeNote({
+      file: "note.txt",
+      windows: [{ offset: 1, limit: 1 }],
+      totalLines: 5,
+      provider: capturing,
+      enabled: true,
+      resolvedText: "one\ntwo\n\nthree\nfour\n",
+    });
+    expect(note.clauses[0]).toContain("; in paragraph (L1-2)");
+    expect(seen).toEqual([{ resolvedText: "one\ntwo\n\nthree\nfour\n" }]);
+
+    const raw = "one\ntwo\n\nthree\nfour\n";
+    let providerReads = 0;
+    const fallback = createReadSpanProvider({
+      readTextFile: async () => {
+        providerReads += 1;
+        return raw;
+      },
+    });
+    const fallbackNote = await selectionRangeNote({
+      file: "note.txt",
+      windows: [{ offset: 1, limit: 1 }],
+      totalLines: 5,
+      provider: fallback,
+      enabled: true,
+    });
+    expect(fallbackNote.clauses[0]).toContain("; in paragraph (L1-2)");
+    expect(providerReads).toBe(1);
+  });
+});
