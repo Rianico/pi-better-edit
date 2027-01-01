@@ -4,6 +4,10 @@
 
 ### Bug Fixes
 
+* **read:** disclose the inherited 2000-line / 50KB read-page truncation caps and the `windows: [{ offset, limit }]` paging path in the `read` tool description, matching pi's built-in read disclosure; runtime limits are unchanged. (#474)
+
+* **deps:** bump the `ws` and `js-yaml` overrides (dev-time toolchain transitive dependencies) to clear the current high-severity `pnpm audit` advisories; no runtime dependency change. (#474)
+
 * **read:** restore fail-closed malformed-window handling in the read-expansion providers — a shared finite-number `isOffsetWindow` guard declines anchor-shaped, keyless, and NaN/Infinity windows with `provider_declined` in all four providers instead of fabricating spans, and the provider-contract arch guard now catches outline types imported from `ast-provider` and re-exported from consumer modules. (#472)
 
 ### Performance Improvements
