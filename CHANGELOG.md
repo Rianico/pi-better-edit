@@ -14,7 +14,7 @@
 
 * **hashline:** fuse the ASCII check into the pure-JS xxh32 lane reads so ASCII lines skip the separate prescan, with anchors and hashes unchanged and non-ASCII lines falling back to wasm. (#471)
 
-* **served-session:** replace the Map and doubly-pass allocation in `dedupServedAnchors` with a bounded typed open-addressing table keyed by the packed anchor word, falling back to the exact Map implementation for small, non-Latin1, non-4-char, or over-capacity inputs.
+* **served-session:** replace the Map and doubly-pass allocation in `dedupServedAnchors` with a bounded typed open-addressing table keyed by the packed anchor word, falling back to the exact Map implementation for small, non-Latin1, non-4-char, or over-capacity inputs. (#485)
 
 ### Code Refactoring
 
