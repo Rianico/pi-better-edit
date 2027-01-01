@@ -48,12 +48,25 @@ export function isOffsetWindow(window: SpanWindow): window is OffsetWindow {
 }
 
 /**
+ * Optional caller-supplied context for one lookup. `resolvedText` is the read path's already-
+ * decoded, normalized file text (BOM stripped, CRLF/CR folded to LF): a provider that would
+ * otherwise re-read the file whole reuses it instead. Absent means the provider reads as before.
+ */
+export interface SpanContext {
+  readonly resolvedText?: string;
+}
+
+/**
  * The boundary provider seam. A provider may answer synchronously now and asynchronously once a
  * grammar has to be fetched, so the read path always awaits it. `around_anchor` windows reach the
  * provider already resolved to an offset window by `read` admission.
  */
 export interface SpanProvider {
-  enclosingChain(file: string, window: SpanWindow): ChainAnswer | Promise<ChainAnswer>;
+  enclosingChain(
+    file: string,
+    window: SpanWindow,
+    context?: SpanContext,
+  ): ChainAnswer | Promise<ChainAnswer>;
   readonly runtimeAbsent?: boolean;
   /** Start grammar fetches off the read path; session_start calls this without awaiting. */
   prefetch?: (cwd?: string) => void | Promise<void>;

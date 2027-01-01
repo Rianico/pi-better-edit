@@ -663,6 +663,7 @@ export function regRead(
                   ),
                   provider: spanProvider,
                   enabled: true,
+                  resolvedText: resolvedText.normalized,
                 })
               : undefined;
           if (note?.failure !== undefined && noteMode !== undefined) {
