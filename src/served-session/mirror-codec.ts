@@ -91,19 +91,32 @@ export function decodeMirrorPayload(raw: string): (string | null)[] | undefined 
  * memory stays ~2 MiB instead of growing to 16 MiB at 1M anchors).
  */
 export function dedupServedAnchors(anchors: readonly string[]): (string | null)[] {
-  return dedupServedAnchorsInner(anchors).values;
+  return dedupServedAnchorsInner(anchors, false);
 }
 
 /** Test-only seam reporting which path a dedup took; the public function delegates here. */
+let lastDedupPath: "typed" | "map" = "map";
 export function dedupServedAnchorsForTests(anchors: readonly string[]): {
   values: (string | null)[];
   path: "typed" | "map";
 } {
-  return dedupServedAnchorsInner(anchors);
+  const values = dedupServedAnchorsInner(anchors, true);
+  return { values, path: lastDedupPath };
 }
 
 const DEDUP_TYPED_MIN = 64;
 const DEDUP_TYPED_MAX_CAPACITY = 262144;
+
+/**
+ * Typed-table capacity for `n` anchors, or `undefined` when the caller must fall back to Map.
+ * The bound is checked before doubling so `capacity <<= 1` can never wrap at 2^30 for huge `n`.
+ */
+export function dedupTypedCapacity(n: number): number | undefined {
+  if (n > DEDUP_TYPED_MAX_CAPACITY / 2) return undefined;
+  let capacity = DEDUP_TYPED_MIN;
+  while (capacity < n * 2) capacity <<= 1;
+  return capacity > DEDUP_TYPED_MAX_CAPACITY ? undefined : capacity;
+}
 
 function dedupViaMap(anchors: readonly string[]): (string | null)[] {
   const out: (string | null)[] = Array.from({ length: anchors.length }, () => null);
@@ -118,45 +131,47 @@ function dedupViaMap(anchors: readonly string[]): (string | null)[] {
   return out;
 }
 
-function dedupServedAnchorsInner(anchors: readonly string[]): {
-  values: (string | null)[];
-  path: "typed" | "map";
-} {
+function dedupServedAnchorsInner(anchors: readonly string[], observe: boolean): (string | null)[] {
   const n = anchors.length;
-  if (n < DEDUP_TYPED_MIN) return { values: dedupViaMap(anchors), path: "map" };
-  let capacity = DEDUP_TYPED_MIN;
-  while (capacity < n * 2) capacity <<= 1;
-  if (capacity > DEDUP_TYPED_MAX_CAPACITY) return { values: dedupViaMap(anchors), path: "map" };
+  if (n < DEDUP_TYPED_MIN) {
+    if (observe) lastDedupPath = "map";
+    return dedupViaMap(anchors);
+  }
+  const capacity = dedupTypedCapacity(n);
+  if (capacity === undefined) {
+    if (observe) lastDedupPath = "map";
+    return dedupViaMap(anchors);
+  }
   const mask = capacity - 1;
-  const keys = new Uint32Array(capacity);
-  const positions = new Int32Array(capacity).fill(-1);
-  const out: (string | null)[] = [];
-  out.length = n;
+  const keys = new Int32Array(capacity);
+  const values = new Int32Array(capacity);
+  const out: (string | null)[] = new Array(n);
   for (let i = 0; i < n; i++) {
     const anchor = anchors[i]!;
-    if (anchor.length !== 4) return { values: dedupViaMap(anchors), path: "map" };
+    if (anchor.length !== 4) {
+      if (observe) lastDedupPath = "map";
+      return dedupViaMap(anchors);
+    }
     const c0 = anchor.charCodeAt(0);
     const c1 = anchor.charCodeAt(1);
     const c2 = anchor.charCodeAt(2);
     const c3 = anchor.charCodeAt(3);
-    if (c0 > 0xff || c1 > 0xff || c2 > 0xff || c3 > 0xff) {
-      return { values: dedupViaMap(anchors), path: "map" };
+    if ((c0 | c1 | c2 | c3) > 0xff) {
+      if (observe) lastDedupPath = "map";
+      return dedupViaMap(anchors);
     }
-    const word = (c0 | (c1 << 8) | (c2 << 16) | (c3 << 24)) >>> 0;
-    let slot = Math.imul(word, 0x9e3779b1) & mask;
-    while (positions[slot] !== -1) {
-      if (keys[slot] === word) {
-        out[positions[slot]!] = null;
-        positions[slot] = i;
-        break;
-      }
+    const word = c0 | (c1 << 8) | (c2 << 16) | (c3 << 24);
+    let slot = (Math.imul(word, 0x9e3779b1) >>> 0) & mask;
+    while (values[slot] !== 0) {
+      if (keys[slot] === word) break;
       slot = (slot + 1) & mask;
     }
-    if (positions[slot] === -1) {
-      keys[slot] = word;
-      positions[slot] = i;
-    }
+    const previous = values[slot]!;
+    if (previous !== 0) out[previous - 1] = null;
+    keys[slot] = word;
+    values[slot] = i + 1;
     out[i] = anchor;
   }
-  return { values: out, path: "typed" };
+  if (observe) lastDedupPath = "typed";
+  return out;
 }

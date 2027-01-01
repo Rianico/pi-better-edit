@@ -13,6 +13,7 @@ import { getServed, upsertServed, recordServes } from "../../src/served-session/
 import {
   dedupServedAnchors,
   dedupServedAnchorsForTests,
+  dedupTypedCapacity,
 } from "../../src/served-session/mirror-codec.js";
 import { createSessionHandle } from "../../src/served-session/session.js";
 import { upsertSnapshot, snapshotHashFor } from "../../src/snapshot-store";
@@ -1186,5 +1187,15 @@ describe("dedupServedAnchors (#476 typed dedup table)", () => {
         expect(dedupServedAnchors(anchors).length).toBe(anchors.length);
       }
     }
+  });
+
+  it("bounds typed capacity before growth so huge n cannot wrap the shift loop (red-control)", () => {
+    expect(dedupTypedCapacity(536_870_913)).toBeUndefined();
+    expect(dedupTypedCapacity(131_073)).toBeUndefined();
+    expect(dedupTypedCapacity(131_072)).toBe(262_144);
+    expect(dedupTypedCapacity(65_537)).toBe(262_144);
+    expect(dedupTypedCapacity(64)).toBe(128);
+    expect(dedupTypedCapacity(32)).toBe(64);
+    expect(dedupTypedCapacity(33)).toBe(128);
   });
 });
