@@ -7,7 +7,8 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { genDiff } from "../../src/edit-diff";
 import { DIFF_REMOVED_CAP, DIFF_REMOVED_EDGE } from "../../src/constants.js";
-import { contentOnlyHashes, initHasher } from "../../src/hashline/hash-identity.js";
+import { contentOnlyHashes } from "../../src/hashline/anchor-allocator.js";
+import { initHasher } from "../../src/hashline/hasher.js";
 
 beforeAll(async () => {
   await initHasher();

@@ -17,8 +17,8 @@ import {
   type StoreJanitorSettings,
 } from "../../src/store-kernel/settings.js";
 import { SERVED_TTL_MS } from "../../src/constants";
-import { ANCHOR_GENERATION, CANON_VERSION } from "../../src/hashline/hash-identity.js";
-import { initHasher } from "../../src/hashline/hasher";
+import { ANCHOR_GENERATION, CANON_VERSION } from "../../src/hashline/canon-epoch.js";
+import { initHasher } from "../../src/hashline/hasher.js";
 import { getWritableTempRoot } from "../support/fixtures";
 
 beforeAll(async () => {

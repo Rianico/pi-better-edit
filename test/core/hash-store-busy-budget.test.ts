@@ -12,7 +12,7 @@ import {
   type BusyBudget,
 } from "../../src/store-kernel/index.js";
 import { HASH_STORE_BUSY_TIMEOUT } from "../../src/store-kernel/index.js";
-import { initHasher } from "../../src/hashline/hasher";
+import { initHasher } from "../../src/hashline/hasher.js";
 import { getWritableTempRoot } from "../support/fixtures";
 import vitestConfig from "../../vitest.config";
 

@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import type { Function as BashFunction, ParsedScript } from "unbash";
 import { lineSpanForOffsets } from "./line-arithmetic.js";
 import type { SpanProvider } from "./provider-contract.js";
+import { isOffsetWindow } from "./provider-contract.js";
 
 export interface BashSpanProviderOptions {
   /** Override file reading (tests can supply source directly). */
@@ -81,7 +82,7 @@ export function createBashSpanProvider(options: BashSpanProviderOptions = {}): S
   const readText = options.readTextFile ?? defaultReadText;
   return {
     async enclosingChain(file, window) {
-      if (!("offset" in window) || !("limit" in window)) return { refusal: "provider_declined" };
+      if (!isOffsetWindow(window)) return { refusal: "provider_declined" };
       if (!isShellPath(file)) return { refusal: "no_provider" };
       const text = await readText(file);
       if (text === undefined) return { refusal: "provider_declined" };

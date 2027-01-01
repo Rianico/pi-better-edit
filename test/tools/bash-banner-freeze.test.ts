@@ -7,7 +7,7 @@ import {
   BASH_SEARCH_ROOT,
   BASH_VIEW_LABEL,
   bashBanner,
-} from "../../src/bash-view-banner.js";
+} from "../../src/lifecycle-hooks/bash-view-banner.js";
 
 describe("bash banner freeze (#150)", () => {
   it("pins the frozen root and label literals byte-identically", () => {

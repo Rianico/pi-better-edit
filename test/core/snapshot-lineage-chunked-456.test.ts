@@ -11,8 +11,8 @@ import { join } from "path";
 import { DatabaseSync, StatementSync } from "node:sqlite";
 
 import { loadHashStore, shutdownHashStore, hashStorePath } from "../../src/hash-store";
-import { ANCHOR_GENERATION } from "../../src/hashline/hash-identity.js";
-import { initHasher } from "../../src/hashline/hasher";
+import { ANCHOR_GENERATION } from "../../src/hashline/canon-epoch.js";
+import { initHasher } from "../../src/hashline/hasher.js";
 import {
   getSnapshot,
   latestLineageFor,

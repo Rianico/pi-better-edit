@@ -11,9 +11,8 @@ import {
   parseChunkManifest,
   deleteUnreferencedLineageChunks,
   findUnreferencedLineageChunkHashes,
-  clearValidatedLineageChunkCache,
 } from "../snapshot-lineage.js";
-import { getCached, withBusyRetry } from "../store-kernel/index.js";
+import { getCached, withBusyRetry, withTransaction } from "../store-kernel/index.js";
 import { SERVED_TTL_MS } from "../constants.js";
 import { reportDiagnostic } from "../diagnostics.js";
 
@@ -563,31 +562,17 @@ function deleteVacuumSnapshots(
     if (!hasOrphans) return;
   }
   withBusyRetry(() => {
-    // SAFETY: node:sqlite exposes `isTransaction` at runtime although DatabaseSync's public type omits it.
-    const inTransaction = (db as unknown as { isTransaction?: boolean }).isTransaction === true;
-    if (inTransaction) {
-      for (const id of snapshotIds) stmts.deleteSnapshot(id);
-      reclaimUnreferencedChunks(db);
-      return;
-    }
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      for (const id of snapshotIds) stmts.deleteSnapshot(id);
-      reclaimUnreferencedChunks(db);
-      db.exec("COMMIT");
-    } catch (error) {
-      try {
-        db.exec("ROLLBACK");
-      } catch (rollbackError: unknown) {
-        reportDiagnostic(
-          "snapshot-store",
-          "[snapshot-store] failed to rollback vacuum transaction:",
-          rollbackError,
-        );
-      }
-      // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — clear AFTER the rollback try-catch: a failing ROLLBACK must not skip cache invalidation (round-4).
-      clearValidatedLineageChunkCache(db);
-      throw error;
-    }
+    // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — join-or-begin via the store-kernel seam: joined callers run on the outer transaction; owned rollbacks fire the chunk-cache hook inside the seam (even after a failed ROLLBACK, round-4).
+    withTransaction(
+      db,
+      () => {
+        for (const id of snapshotIds) stmts.deleteSnapshot(id);
+        reclaimUnreferencedChunks(db);
+      },
+      {
+        scope: "snapshot-store",
+        rollbackMessage: "[snapshot-store] failed to rollback vacuum transaction:",
+      },
+    );
   });
 }

@@ -33,8 +33,8 @@ import {
 import { upsertUndo, getUndoEntry } from "../../src/undo-store";
 import { SERVED_TTL_MS } from "../../src/constants";
 import { HASH_STORE_VERSION } from "../../src/store-kernel/index.js";
-import { initHasher } from "../../src/hashline/hasher";
-import { canonDigest } from "../../src/hashline/hash-identity.js";
+import { initHasher } from "../../src/hashline/hasher.js";
+import { canonDigest } from "../../src/hashline/canon-epoch.js";
 import { getWritableTempRoot, materializedLineHashes } from "../support/fixtures";
 import { snapshotLineageRowsByPathHash } from "../support/lineage-fixture";
 

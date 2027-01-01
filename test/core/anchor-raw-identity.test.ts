@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { ANCHOR_GENERATION, contentOnlyHashes } from "../../src/hashline/hash-identity.js";
-import { initHasher } from "../../src/hashline/hasher";
+import { ANCHOR_GENERATION } from "../../src/hashline/canon-epoch.js";
+import { contentOnlyHashes } from "../../src/hashline/anchor-allocator.js";
+import { initHasher } from "../../src/hashline/hasher.js";
 
 /**
  * The identity half of the canon split ([ADR-0013](../../docs/adr/0013-anchor-identity-derives-from-raw-bytes.md)):

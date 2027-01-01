@@ -4,10 +4,10 @@ import { join } from "path";
 import { finalizeToolResult } from "../../src/edit-response";
 import { createSessionHandle } from "../../src/served-session/index.js";
 import { applyEdit } from "../../src/hashline/apply.js";
-import { contentOnlyHashes } from "../../src/hashline/hash-identity.js";
+import { contentOnlyHashes } from "../../src/hashline/anchor-allocator.js";
 import type { HEdit } from "../../src/hashline/resolve.js";
 import { shutdownHashStore } from "../../src/hash-store";
-import { initHasher } from "../../src/hashline/hasher";
+import { initHasher } from "../../src/hashline/hasher.js";
 import { getWritableTempRoot } from "../support/fixtures";
 
 beforeAll(async () => {

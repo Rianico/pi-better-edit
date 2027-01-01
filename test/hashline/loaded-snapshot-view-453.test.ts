@@ -35,18 +35,20 @@ import {
   HASH_SPACE,
   SPARSE_INDEX_EMPTY,
   SPARSE_USED_THRESHOLD,
-  canonDigestU32,
   canonicalAnchorPath,
   cloneAnchorUsedBits,
-  defaultHashIdentity,
-  isBrandedLineDigests,
   markAnchorUsedBit,
   newAnchorUsedBits,
   newDenseAnchorUsedBits,
   newSparseAnchorUsedBits,
   type SparseUsedIndexSet,
+} from "../../src/hashline/anchor-allocator.js";
+import {
+  canonDigestU32,
+  isBrandedLineDigests,
   rawDigestU32,
-} from "../../src/hashline/hash-identity.js";
+} from "../../src/hashline/canon-epoch.js";
+import { hashesFor, hashesForDetailed } from "../../src/hashline/anchor-allocator.js";
 import { xxh32 } from "../../src/hashline/hasher.js";
 import { LineTable } from "../../src/hashline/line-table.js";
 import {
@@ -478,7 +480,7 @@ describe("hashesFor checksum threading (#453)", () => {
       const path = "/checksum-thread.ts";
       const content = "alpha\nbeta\n";
       const io = snapshotIOFor(store);
-      const warm = await defaultHashIdentity.hashesFor(content, {
+      const warm = await hashesFor(content, {
         path,
         persist: true,
         snapshotIO: io,
@@ -487,22 +489,19 @@ describe("hashesFor checksum threading (#453)", () => {
       const precomputed = snapshotHashFor(content);
       checksumCalls.length = 0;
 
-      const viewOut: { view?: import("../../src/snapshot-lineage.js").LoadedSnapshotView } = {};
-      const digestsOut: { canonHashes?: Uint32Array; rawHashes?: Uint32Array } = {};
-      const hit = await defaultHashIdentity.hashesFor(content, {
+      const result = await hashesForDetailed(content, {
         path,
         persist: true,
         snapshotIO: io,
         lines: ["alpha", "beta"],
         snapshotHash: precomputed,
-        snapshotViewOut: viewOut,
-        digestsOut,
       });
+      const hit = result.hashes;
       expect(hit).toEqual(warm);
       expect(checksumCalls).toHaveLength(1);
-      expect(viewOut.view).toBeDefined();
-      expect(viewOut.view!.anchors()).toEqual(warm);
-      expect(digestsOut.canonHashes).toEqual(
+      expect(result.view).toBeDefined();
+      expect(result.view!.anchors()).toEqual(warm);
+      expect(result.canonHashes).toEqual(
         Uint32Array.from(["alpha", "beta"], (line) => canonDigestU32(line)),
       );
     });
@@ -511,7 +510,7 @@ describe("hashesFor checksum threading (#453)", () => {
     await withTempHome(async (store) => {
       const path = "/miss-thread.ts";
       const io = snapshotIOFor(store);
-      await defaultHashIdentity.hashesFor("alpha\nbeta\n", {
+      await hashesFor("alpha\nbeta\n", {
         path,
         persist: true,
         snapshotIO: io,
@@ -520,22 +519,19 @@ describe("hashesFor checksum threading (#453)", () => {
       const drifted = "alpha\nbravo\ncharlie\n";
       const precomputed = snapshotHashFor(drifted);
       checksumCalls.length = 0;
-      const lineIdsOut: { lineIds?: (number | null)[] } = {};
-      const digestsOut: { canonHashes?: Uint32Array; rawHashes?: Uint32Array } = {};
-      const hit = await defaultHashIdentity.hashesFor(drifted, {
+      const result = await hashesForDetailed(drifted, {
         path,
         persist: true,
         snapshotIO: io,
         lines: ["alpha", "bravo", "charlie"],
         snapshotHash: precomputed,
-        digestsOut,
-        lineIdsOut,
       });
+      const hit = result.hashes;
       expect(hit).toHaveLength(3);
       expect(checksumCalls.length).toBeLessThanOrEqual(2);
-      expect(lineIdsOut.lineIds).toHaveLength(3);
-      expect(lineIdsOut.lineIds![0]).not.toBeNull();
-      expect(digestsOut.canonHashes).toHaveLength(3);
+      expect(result.lineIds).toHaveLength(3);
+      expect(result.lineIds![0]).not.toBeNull();
+      expect(result.canonHashes).toHaveLength(3);
     });
   });
 
@@ -544,7 +540,7 @@ describe("hashesFor checksum threading (#453)", () => {
       const path = "/malformed-hash.ts";
       const content = "alpha\nbeta\n";
       const io = snapshotIOFor(store);
-      const warm = await defaultHashIdentity.hashesFor(content, {
+      const warm = await hashesFor(content, {
         path,
         persist: true,
         snapshotIO: io,
@@ -559,7 +555,7 @@ describe("hashesFor checksum threading (#453)", () => {
         "4:2:zzzzzzzzzzzzzzzz",
       ]) {
         checksumCalls.length = 0;
-        const hit = await defaultHashIdentity.hashesFor(content, {
+        const hit = await hashesFor(content, {
           path,
           persist: false,
           snapshotIO: io,
@@ -930,7 +926,7 @@ describe("clean-hit upsert skip provenance (#453 round-1 M3)", () => {
       const io = snapshotIOFor(store);
       const content = "alpha\nbravo\n";
       const staleKey = snapshotHashFor("gamma\ndelta\n");
-      const hashes = await defaultHashIdentity.hashesFor(content, {
+      const hashes = await hashesFor(content, {
         path: stalePath,
         persist: true,
         snapshotIO: io,
@@ -1164,29 +1160,26 @@ describe("digest provenance token (#453 round-2)", () => {
   it("materialize trusts alignment-branded digests without rehashing, from registry copies immune to caller mutation", async () => {
     await withTempHome(async (store) => {
       const io = snapshotIOFor(store);
-      await defaultHashIdentity.hashesFor("alpha\nbravo\ncharlie\n", {
+      await hashesFor("alpha\nbravo\ncharlie\n", {
         path,
         persist: true,
         snapshotIO: io,
         lines: ["alpha", "bravo", "charlie"],
       });
-      const digestsOut: { canonHashes?: Uint32Array; rawHashes?: Uint32Array } = {};
-      const lineIdsOut: { lineIds?: (number | null)[] } = {};
-      const alignedHashes = await defaultHashIdentity.hashesFor(content, {
+      const result = await hashesForDetailed(content, {
         path,
         persist: false,
         snapshotIO: io,
         lines,
         snapshotHash: snapshotHashFor(content),
-        digestsOut,
-        lineIdsOut,
       });
-      const expectedCanon = Uint32Array.from(digestsOut.canonHashes!);
-      const expectedRaw = Uint32Array.from(digestsOut.rawHashes!);
-      expect(isBrandedLineDigests(digestsOut.canonHashes!, digestsOut.rawHashes!)).toBe(true);
+      const alignedHashes = result.hashes;
+      const expectedCanon = Uint32Array.from(result.canonHashes!);
+      const expectedRaw = Uint32Array.from(result.rawHashes!);
+      expect(isBrandedLineDigests(result.canonHashes!, result.rawHashes!)).toBe(true);
       expect(isBrandedLineDigests(expectedCanon, expectedRaw)).toBe(false);
-      digestsOut.canonHashes![0] = 0xdead;
-      digestsOut.rawHashes![0] = 0xbeef;
+      result.canonHashes![0] = 0xdead;
+      result.rawHashes![0] = 0xbeef;
       const targetHash = snapshotHashFor(content);
       xxh32Calls.length = 0;
       upsertSnapshot(store, {
@@ -1196,9 +1189,9 @@ describe("digest provenance token (#453 round-2)", () => {
         hashes: alignedHashes,
         content,
         lines,
-        lineIds: lineIdsOut.lineIds!,
-        canonHashes: digestsOut.canonHashes!,
-        rawHashes: digestsOut.rawHashes!,
+        lineIds: result.lineIds!,
+        canonHashes: result.canonHashes!,
+        rawHashes: result.rawHashes!,
       });
       expect(xxh32Calls).toHaveLength(0);
       const view = getSnapshotView(store, path, content)!;

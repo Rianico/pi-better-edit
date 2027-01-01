@@ -4,13 +4,13 @@ import { prepareFile } from "../../src/file-content/index.js";
 import { readFileSync } from "node:fs";
 import {
   contentOnlyHashes,
-  HASH_LEN,
   HASH_SPACE,
   USABLE_HASH_SPACE,
   lineHashes,
   MAX_HASH_LINES,
-} from "../../src/hashline/hash-identity.js";
-import { HASH_SPACE_EXHAUSTED_PAYLOAD } from "../../src/hashline/hash-identity.js";
+} from "../../src/hashline/anchor-allocator.js";
+import { HASH_LEN } from "../../src/hashline/alphabet.js";
+import { HASH_SPACE_EXHAUSTED_PAYLOAD } from "../../src/hashline/anchor-allocator.js";
 import { SERVED_MAX_LINES } from "../../src/constants.js";
 import { useTestHome, withTempFile, setupReadTest } from "../support/fixtures";
 
@@ -100,7 +100,7 @@ describe("hashline limits", () => {
         limitKind: "hash-space",
         limit: USABLE_HASH_SPACE,
       });
-      const producer = stripComments(readFileSync("src/hashline/hash-identity.ts", "utf-8"));
+      const producer = stripComments(readFileSync("src/hashline/anchor-allocator.ts", "utf-8"));
       expect(
         /^\s*throw new DomainError\(\s*"E_LARGE_FILE",\s*HASH_SPACE_EXHAUSTED_PAYLOAD\s*,?\s*\)/m.test(
           producer,

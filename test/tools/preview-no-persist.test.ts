@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFile, writeFile } from "fs/promises";
 import { DatabaseSync } from "node:sqlite";
-import { lineHashes } from "../../src/hashline/hash-identity.js";
+import { lineHashes } from "../../src/hashline/anchor-allocator.js";
 import { compPreview } from "../../src/edit";
 import { loadHashStore } from "../../src/hash-store";
 import { getSnapshot, snapshotHashFor } from "../../src/snapshot-store";

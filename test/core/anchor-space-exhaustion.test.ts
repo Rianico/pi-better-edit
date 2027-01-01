@@ -10,14 +10,15 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { ALPHA } from "../../src/hashline/alphabet.js";
 import {
   DIGIT_ANCHOR_RE,
-  HASH_LEN,
   HASH_SPACE,
   HASH_SPACE_EXHAUSTED_PAYLOAD,
-  HashIdentity,
   nextFreeBit,
   USABLE_HASH_SPACE,
   contentOnlyHashes,
-} from "../../src/hashline/hash-identity.js";
+  allocateAnchorBit,
+} from "../../src/hashline/anchor-allocator.js";
+import { HASH_LEN } from "../../src/hashline/alphabet.js";
+import { hashesForSync } from "../../src/hashline/anchor-allocator.js";
 import { initHasher } from "../../src/hashline/hasher.js";
 import { DomainError } from "../../src/domain-errors.js";
 
@@ -31,11 +32,6 @@ interface Used {
 }
 
 const WORDS = Math.ceil(HASH_SPACE / 32);
-
-// SAFETY: the cast exposes the private per-line allocator the public paths call, the only way to reach the last usable bit without 14.7M anchors.
-const allocator = new HashIdentity() as unknown as {
-  assignHash(used: Used, baseIdx: number, hint: { value: number }): string;
-};
 
 function spellingOf(idx: number): string {
   const base = ALPHA.length;
@@ -105,12 +101,12 @@ describe("hash-space boundary (#389)", () => {
     const free = HASH_SPACE - 1;
     const used = occupiedExcept(free);
 
-    expect(allocator.assignHash(used, free, { value: 0 })).toBe(spellingOf(free));
+    expect(allocateAnchorBit(used, free, { value: 0 }).anchor).toBe(spellingOf(free));
     expect(used.count).toBe(HASH_SPACE);
 
     let thrown: unknown;
     try {
-      allocator.assignHash(used, 0, { value: 0 });
+      allocateAnchorBit(used, 0, { value: 0 }).anchor;
     } catch (error) {
       thrown = error;
     }
@@ -135,7 +131,7 @@ describe("hash-space boundary (#389)", () => {
   });
 
   it("seeds occupancy at one factory, three cold dense sites plus one sparse site, and writes bits in one place", () => {
-    const source = stripComments(readFileSync("src/hashline/hash-identity.ts", "utf-8"));
+    const source = stripComments(readFileSync("src/hashline/anchor-allocator.ts", "utf-8"));
     expect(source.match(/\.set\(RESERVED_BITS\)/g)).toHaveLength(1);
     expect(source.match(/const used = newDenseUsedBits\(/g)).toHaveLength(3);
     expect(source.match(/const used = newSparseUsedBits\(/g)).toHaveLength(1);

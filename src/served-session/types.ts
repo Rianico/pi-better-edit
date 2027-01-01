@@ -5,7 +5,7 @@
  * Keeps fact authority (what this session saw) inside the module.
  */
 
-import type { ServedRow } from "./serve-render.js";
+import type { ServedRow } from "../serve-render.js";
 import type { OutlineFoldRange } from "../hashline/resolve.js";
 
 /**

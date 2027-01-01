@@ -10,12 +10,11 @@ import { splitLines } from "../utils.js";
 import { SERVED_MAX_LINES } from "../constants.js";
 import type { LineEnding, LineEndingCounts } from "../edit-diff.js";
 import type { HashStore } from "../hash-store.js";
-import type { SnapshotChecksumHolder } from "../hashline/hasher.js";
+import type { SnapshotChecksumHolder } from "../hashline/canon-epoch.js";
 import type { LeaseSpanSource } from "../hashline/resolve.js";
 import { createSessionHandle } from "../served-session/session.js";
 import { snapshotHashFor, positionsByIdentity } from "../snapshot-store";
 import { DomainError } from "../domain-errors.js";
-import { identityPositions } from "./batch-span-gate.js";
 import { createLeaseSpanSource } from "./lease-span-source.js";
 import { reportDiagnostic } from "../diagnostics.js";
 
@@ -79,11 +78,11 @@ export async function loadEditFile(source: EditFileSource): Promise<LoadedEditFi
     ...(source.store !== undefined ? { store: source.store } : {}),
     ...(source.noPersist !== undefined ? { noPersist: source.noPersist } : {}),
   });
-  const served = await createSessionHandle(source.sessionKey, absolutePath).load();
+  const handle = createSessionHandle(source.sessionKey, absolutePath, source.store);
+  const served = await handle.load();
   let blockedHashes: ReadonlySet<string> = new Set();
   let canonDigests: (string | null)[] = [];
   try {
-    const handle = createSessionHandle(source.sessionKey, absolutePath, source.store);
     try {
       blockedHashes = await handle.loadBlockedHashes();
     } catch (error) {
@@ -241,4 +240,17 @@ export function requireSessionKey(sessionKey: string | undefined): string {
     throw new Error("edit pipeline requires options.sessionKey — entrypoints must carry a session");
   }
   return sessionKey;
+}
+
+/**
+ * Inverts a working buffer's `line_id` map into the `line_id` -> current-line lookup the lease seam
+ * consumes. `null` marks a line the batch created, which carries no identity to resolve yet.
+ */
+function identityPositions(currentIds: readonly (number | null)[]): Map<number, number> {
+  const positions = new Map<number, number>();
+  for (let index = 0; index < currentIds.length; index++) {
+    const lineId = currentIds[index];
+    if (typeof lineId === "number") positions.set(lineId, index + 1);
+  }
+  return positions;
 }

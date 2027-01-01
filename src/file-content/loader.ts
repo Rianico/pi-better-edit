@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
 import { stat } from "node:fs/promises";
-import { defaultHashIdentity } from "../hashline/hash-identity.js";
+import { anchorsForWalk, hashesForDetailed } from "../hashline/anchor-allocator.js";
 import { loadFileKindAndText, type FileStats, type LFile } from "./detection.js";
 import { resolveTarget } from "../fs-write.js";
 import { toCwd } from "../paths.js";
@@ -10,9 +10,9 @@ import { valKind, valAccess } from "../validation.js";
 import { visibleLineTotal } from "./line-walker.js";
 import { decodeTextPass, decodeTextPassCounts } from "./decode.js";
 import { loadHashStore, type HashStore } from "../hash-store.js";
-import type { AnchorWalk } from "../hashline/hash-identity.js";
+import type { AnchorWalk } from "../hashline/anchor-allocator.js";
 import { cacheKey, snapshotIOFor } from "../snapshot-store";
-import { snapshotChecksumForHolder, type SnapshotChecksumHolder } from "../hashline/hasher.js";
+import { snapshotChecksumForHolder, type SnapshotChecksumHolder } from "../hashline/canon-epoch.js";
 import type { NormFile, NormText } from "./types.js";
 
 export type { NormFile, NormText } from "./types.js";
@@ -230,34 +230,27 @@ export async function readNormFile(
 ): Promise<NormFile> {
   const norm = await decodeNormText(path, cwd, options);
   const hashStore = options?.store ?? (await loadHashStore());
-  const retired = new Set<string>();
   // Ref: docs/spec/content-addressed-line-identity-mvcc.md — mint the holder token here, at the decode site that computed the hash from `norm`'s own content, so downstream verification is a lookup.
   const snapshotHash = cacheKey(snapshotChecksumForHolder(norm, norm.normalized));
-  const viewOut: { view?: import("../snapshot-lineage.js").LoadedSnapshotView } = {};
-  const digestsOut: { canonHashes?: Uint32Array; rawHashes?: Uint32Array } = {};
-  const lineIdsOut: { lineIds?: (number | null)[] } = {};
-  const fileHashes = await defaultHashIdentity.hashesFor(norm.normalized, {
+  const result = await hashesForDetailed(norm.normalized, {
     path: norm.absolutePath,
     persist: options?.noPersist !== true,
     snapshotIO: snapshotIOFor(hashStore),
     retireLeases: true,
-    retiredHashes: retired,
     snapshotHash,
     snapshotHashHolder: norm,
-    snapshotViewOut: viewOut,
-    digestsOut,
-    lineIdsOut,
     ...(norm.lines !== undefined ? { lines: norm.lines } : {}),
   });
+  const fileHashes = result.hashes;
   return {
     ...norm,
     fileHashes,
     snapshotHash,
-    ...(viewOut.view !== undefined ? { snapshotView: viewOut.view } : {}),
-    ...(digestsOut.canonHashes !== undefined ? { canonHashes: digestsOut.canonHashes } : {}),
-    ...(digestsOut.rawHashes !== undefined ? { rawHashes: digestsOut.rawHashes } : {}),
-    ...(lineIdsOut.lineIds !== undefined ? { lineIds: lineIdsOut.lineIds } : {}),
-    ...(retired.size > 0 ? { retiredHashes: [...retired] } : {}),
+    ...(result.view !== undefined ? { snapshotView: result.view } : {}),
+    ...(result.canonHashes !== undefined ? { canonHashes: result.canonHashes } : {}),
+    ...(result.rawHashes !== undefined ? { rawHashes: result.rawHashes } : {}),
+    ...(result.lineIds !== undefined ? { lineIds: result.lineIds } : {}),
+    ...(result.retiredHashes.length > 0 ? { retiredHashes: result.retiredHashes } : {}),
   };
 }
 
@@ -268,12 +261,10 @@ export async function anchorWalkFor(
     lines?: readonly string[];
     snapshotHash?: string;
     snapshotHashHolder?: SnapshotChecksumHolder;
-    snapshotViewOut?: { view?: import("../snapshot-lineage.js").LoadedSnapshotView };
-    digestsOut?: { canonHashes?: Uint32Array; rawHashes?: Uint32Array };
   },
 ): Promise<AnchorWalk> {
   const hashStore = options?.store ?? (await loadHashStore());
-  return defaultHashIdentity.anchorsForWalk(normalized, {
+  return anchorsForWalk(normalized, {
     path: absolutePath,
     persist: options?.noPersist !== true,
     snapshotIO: snapshotIOFor(hashStore),
@@ -281,8 +272,6 @@ export async function anchorWalkFor(
     ...(options?.snapshotHashHolder !== undefined
       ? { snapshotHashHolder: options.snapshotHashHolder }
       : {}),
-    ...(options?.snapshotViewOut !== undefined ? { snapshotViewOut: options.snapshotViewOut } : {}),
-    ...(options?.digestsOut !== undefined ? { digestsOut: options.digestsOut } : {}),
     ...(options?.lines !== undefined ? { lines: options.lines } : {}),
   });
 }

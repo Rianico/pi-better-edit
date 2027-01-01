@@ -14,7 +14,7 @@ import { execFileSync } from "child_process";
 import { mkdir, symlink, writeFile } from "fs/promises";
 import { join } from "path";
 import register from "../../index";
-import { lineHashes } from "../../src/hashline/hash-identity.js";
+import { lineHashes } from "../../src/hashline/anchor-allocator.js";
 
 import { SEARCH_MAX_MATCHES, SEARCH_MAX_TOTAL_ROWS } from "../../src/constants";
 import { clearDiagnostics, readDiagnostics, useTestHome, withTempDir } from "../support/fixtures";

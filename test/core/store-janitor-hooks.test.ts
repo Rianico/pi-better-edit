@@ -22,8 +22,8 @@ import {
   type JanitorOutcome,
 } from "../../src/store-janitor";
 import { loadHashStore, shutdownHashStore } from "../../src/hash-store";
-import { CANON_VERSION } from "../../src/hashline/hash-identity.js";
-import { initHasher } from "../../src/hashline/hasher";
+import { CANON_VERSION } from "../../src/hashline/canon-epoch.js";
+import { initHasher } from "../../src/hashline/hasher.js";
 import { diagnosticsLogPath } from "../../src/diagnostics";
 import { JANITOR_WARNING_PREFIX } from "../../src/store-janitor-warning";
 import {

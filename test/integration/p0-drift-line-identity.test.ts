@@ -15,7 +15,29 @@ import {
   sessionKeyFor,
 } from "../../src/served-session/session.js";
 import { loadHashStore } from "../../src/hash-store.js";
-import { defaultHashIdentity } from "../../src/hashline/hash-identity.js";
+import { anchorsForWalk, hashesFor } from "../../src/hashline/anchor-allocator.js";
+import type { AnchorWalk, HashOptions } from "../../src/hashline/anchor-allocator.js";
+
+// Ref: docs/adr/0013-anchor-identity-derives-from-raw-bytes.md — the walk seam is a plain function now, so the concurrent-upsert interposition below is a module mock delegating to a test-installed hook instead of a spy on a singleton instance.
+const walkHook = vi.hoisted(() => ({
+  impl: null as
+    | ((
+        actual: typeof anchorsForWalk,
+        content: string,
+        options?: HashOptions,
+      ) => Promise<AnchorWalk>)
+    | null,
+}));
+vi.mock("../../src/hashline/anchor-allocator.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/hashline/anchor-allocator.js")>();
+  return {
+    ...actual,
+    anchorsForWalk: (content: string, options?: HashOptions) =>
+      walkHook.impl
+        ? walkHook.impl(actual.anchorsForWalk, content, options)
+        : actual.anchorsForWalk(content, options),
+  };
+});
 import { snapshotHashFor, upsertSnapshotFor } from "../../src/snapshot-store";
 
 const SMALL_CPP = `int f1(int x) {
@@ -1072,21 +1094,18 @@ describe("aligned identities carried into snapshot materialization (#408)", () =
       await readTool.execute("r0", { file: "concurrent.txt" }, undefined, undefined, ctx);
       await writeFile(path, drifted, "utf-8");
 
-      const originalWalk = defaultHashIdentity.anchorsForWalk.bind(defaultHashIdentity);
-      const spy = vi
-        .spyOn(defaultHashIdentity, "anchorsForWalk")
-        .mockImplementation(async (content, options) => {
-          const plan = await originalWalk(content, options);
-          await upsertSnapshotFor({
-            path: canonicalPath,
-            snapshotHash: snapshotHashFor(concurrent),
-            lineCount: 2,
-            hashes: ["AAAA", "BBBB"],
-            content: concurrent,
-            lineIds: [90, 91],
-          });
-          return plan;
+      walkHook.impl = async (originalWalk, content, options) => {
+        const plan = await originalWalk(content, options);
+        await upsertSnapshotFor({
+          path: canonicalPath,
+          snapshotHash: snapshotHashFor(concurrent),
+          lineCount: 2,
+          hashes: ["AAAA", "BBBB"],
+          content: concurrent,
+          lineIds: [90, 91],
         });
+        return plan;
+      };
       try {
         const readRes = await readTool.execute(
           "r1",
@@ -1097,7 +1116,7 @@ describe("aligned identities carried into snapshot materialization (#408)", () =
         );
         expect(anchorRows(getText(readRes))).toHaveLength(4);
       } finally {
-        spy.mockRestore();
+        walkHook.impl = null;
       }
 
       // Ref: docs/spec/content-addressed-line-identity-mvcc.md — counter advanced to 4 after r0; the aligned drift adds one fresh line and inherits 1-3.

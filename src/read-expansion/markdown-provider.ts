@@ -1,20 +1,19 @@
 /** Markdown section provider: fence-aware ATX headings through the read-expansion seam. */
 import type { GuardedTextFileStat } from "../file-content/guarded-text-read.js";
 import { readGuardedTextFile } from "../file-content/guarded-text-read.js";
-import type { OutlineChainLevel, OutlineSymbol } from "./ast-provider.js";
+import type {
+  OutlineCapableProvider,
+  OutlineChainLevel,
+  OutlineSymbol,
+} from "./provider-contract.js";
 import { HEADER_CHAIN_MAX_LEVELS } from "./header-name.js";
+import { isOffsetWindow } from "./provider-contract.js";
 import { findMarkdownSection, listMarkdownHeadings } from "./markdown-section.js";
-import type { SpanProvider } from "./provider-contract.js";
-
 export interface MarkdownSpanProviderOptions {
   /** Override file reading (tests can supply source directly). */
   readTextFile?: (path: string) => Promise<string | undefined>;
   /** Override the admission stat for the default read (tests); default is `fs.stat`. */
   statFile?: (path: string) => Promise<GuardedTextFileStat | undefined>;
-}
-
-export interface MarkdownSpanProvider extends SpanProvider {
-  outline(file: string): Promise<readonly OutlineSymbol[]>;
 }
 
 const MARKDOWN_EXTENSIONS = [".md", ".markdown"];
@@ -67,12 +66,12 @@ export function markdownOutlineSymbols(text: string): readonly OutlineSymbol[] {
 /** Build a Markdown section provider; any unreadable or non-Markdown file declines. */
 export function createMarkdownSpanProvider(
   options: MarkdownSpanProviderOptions = {},
-): MarkdownSpanProvider {
+): OutlineCapableProvider {
   const readText =
     options.readTextFile ?? ((path: string) => readGuardedTextFile(path, options.statFile));
   return {
     async enclosingChain(file, window) {
-      if (!("offset" in window) || !("limit" in window)) return { refusal: "provider_declined" };
+      if (!isOffsetWindow(window)) return { refusal: "provider_declined" };
       if (!isMarkdownPath(file)) return { refusal: "no_provider" };
       const text = await readText(file);
       if (text === undefined) return { refusal: "provider_declined" };

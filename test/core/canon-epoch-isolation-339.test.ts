@@ -20,13 +20,9 @@ import {
   snapshotHashFor,
   upsertSnapshot,
 } from "../../src/snapshot-store";
-import { initHasher, contentChecksum } from "../../src/hashline/hasher";
-import {
-  ANCHOR_GENERATION,
-  CANON_VERSION,
-  canonDigest,
-  lineHashes,
-} from "../../src/hashline/hash-identity.js";
+import { initHasher, contentChecksum } from "../../src/hashline/hasher.js";
+import { ANCHOR_GENERATION, CANON_VERSION, canonDigest } from "../../src/hashline/canon-epoch.js";
+import { lineHashes } from "../../src/hashline/anchor-allocator.js";
 import { splitLines } from "../../src/utils";
 import { getWritableTempRoot } from "../support/fixtures";
 import {

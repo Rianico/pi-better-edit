@@ -29,20 +29,28 @@ export interface OffsetWindow {
   limit: number;
 }
 
-/** An admitted anchor window. `read` resolves it through admission before widening. */
-interface AnchorWindow {
-  around_anchor: string;
-  radius: number;
-}
+/** The window shape the seam accepts: admitted offset windows only; `read` resolves anchor windows to offsets through admission before any provider is called. */
+export type SpanWindow = OffsetWindow;
 
-/** The window shape the seam accepts; `read` delegates anchor resolution to admission. */
-export type SpanWindow = OffsetWindow | AnchorWindow;
+/**
+ * Runtime admission check for an offset window. `SpanWindow` is narrowed to `OffsetWindow` at the
+ * type level (`read` resolves anchor windows through admission), but a provider can still be
+ * called directly with an anchor-shaped, keyless, or non-finite window; every provider must
+ * decline those fail-closed instead of computing spans from `undefined`/`NaN` arithmetic.
+ */
+export function isOffsetWindow(window: SpanWindow): window is OffsetWindow {
+  return (
+    typeof window?.offset === "number" &&
+    Number.isFinite(window.offset) &&
+    typeof window?.limit === "number" &&
+    Number.isFinite(window.limit)
+  );
+}
 
 /**
  * The boundary provider seam. A provider may answer synchronously now and asynchronously once a
  * grammar has to be fetched, so the read path always awaits it. `around_anchor` windows reach the
- * provider already resolved to an offset window by `read` admission; the union documents the shape
- * both sides share.
+ * provider already resolved to an offset window by `read` admission.
  */
 export interface SpanProvider {
   enclosingChain(file: string, window: SpanWindow): ChainAnswer | Promise<ChainAnswer>;
@@ -51,6 +59,42 @@ export interface SpanProvider {
   prefetch?: (cwd?: string) => void | Promise<void>;
 }
 
+/** The outline kind set: existing span kinds plus the TypeScript `re-export` row. */
+export type OutlineKind = SpanKind | "re-export";
+
+/** One enclosing symbol on an outline row's chain, outermost first, decorated. */
+export interface OutlineChainLevel {
+  readonly name: string;
+  readonly kind: OutlineKind;
+  readonly startLine: number;
+  readonly endLine: number;
+  readonly exported: boolean;
+}
+
+/**
+ * One outline row: its declaration line and decorated span, visibility, and enclosing chain. The
+ * declaration line is the scope node's own start row, never the decorated span start, so leading
+ * documentation and decorators never move the row and no text beyond the name is pulled. Tranche 2
+ * derives point anchors from these raw lines (docs/adr/0013-anchor-identity-derives-from-raw-bytes.md).
+ */
+export interface OutlineSymbol {
+  readonly name: string;
+  readonly kind: OutlineKind;
+  readonly line: number;
+  readonly startLine: number;
+  readonly endLine: number;
+  readonly exported: boolean;
+  readonly chain: readonly OutlineChainLevel[];
+  readonly nameCount?: number;
+}
+
+/**
+ * The outline seam, off the shared `SpanProvider` contract: only the grammar and Markdown
+ * providers can answer it, and the other providers must keep compiling unchanged.
+ */
+export interface OutlineCapableProvider extends SpanProvider {
+  outline(file: string): Promise<readonly OutlineSymbol[]>;
+}
 /** One 1-indexed inclusive line range. */
 export interface LineRange {
   startLine: number;

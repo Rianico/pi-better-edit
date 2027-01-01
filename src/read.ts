@@ -6,7 +6,7 @@ import { truncateToWidth, visibleWidth, type Component } from "@earendil-works/p
 import { Type, type Static } from "typebox";
 import { MAX_READ_WINDOWS, SERVED_MAX_LINES } from "./constants.js";
 import { HASH_LEN } from "./hashline/alphabet.js";
-import type { ServedRow } from "./served-session/serve-render.js";
+import type { ServedRow } from "./serve-render.js";
 import { loadHashStore, type HashStore } from "./hash-store.js";
 import { scopedTool } from "./store-lifecycle.js";
 import { sessionFromContext, sessionKeyFor } from "./served-session/index.js";
@@ -53,45 +53,17 @@ import {
   snapshotIOFor,
   upsertSnapshotsFor,
 } from "./snapshot-store";
-import { defaultHashIdentity } from "./hashline/hash-identity.js";
+import { hashesFor } from "./hashline/anchor-allocator.js";
 import { reportDiagnostic, reportWarning } from "./diagnostics.js";
 import { endingName, resolveEffectiveEolFromCounts, terminatorKindsUsed } from "./eol-config.js";
 import { formatReadWarning } from "./domain-errors.js";
 import type { LineEndingCounts } from "./edit-diff.js";
 import { visibleLineTotal, walkLines } from "./file-content/line-walker.js";
-import type { SpanProvider } from "./read-expansion/provider-contract.js";
-import type { OutlineFoldRange } from "./hashline/resolve.js";
-
-/**
- * Gaps between served single-line outline windows: the 1-based closed line intervals no outline
- * row covers. The edit seam refuses a multi-line replacement whose strict interior covers one of
- * these lines while it is still unserved (tranche 3 fold-gate), so an outline fold can never be
- * silently erased. Sorted ascending; empty when every served line is adjacent.
- */
-function outlineFoldRanges(servedLines: readonly number[]): OutlineFoldRange[] {
-  const folds: OutlineFoldRange[] = [];
-  for (let i = 1; i < servedLines.length; i++) {
-    const startLine = servedLines[i - 1]! + 1;
-    const endLine = servedLines[i]! - 1;
-    if (startLine <= endLine) folds.push({ startLine, endLine });
-  }
-  return folds;
-}
-
-function outlineFoldMarkerWindows(
-  windows: readonly { readonly offset: number; readonly limit: number }[] | undefined,
-): boolean {
-  return (
-    windows !== undefined &&
-    windows.length > 1 &&
-    windows.every(
-      (window, index) =>
-        window.limit === 1 && (index === 0 || window.offset > windows[index - 1]!.offset),
-    )
-  );
-}
-
-import type { OutlineSymbol } from "./read-expansion/ast-provider.js";
+import type {
+  OutlineCapableProvider,
+  OutlineSymbol,
+  SpanProvider,
+} from "./read-expansion/provider-contract.js";
 import {
   formatOutlineRowDescription,
   formatOutlineRowHeader,
@@ -100,14 +72,19 @@ import {
   selectionRangeNote,
   type SelectionRangeNote,
 } from "./read-expansion/selection-range-note.js";
-import { needsTextForAnchorWindows, noteWanted, planRead, type ReadPlan } from "./read-plan.js";
+import {
+  needsTextForAnchorWindows,
+  noteWanted,
+  outlineFoldMarkerWindows,
+  outlineFoldRanges,
+  planRead,
+  type ReadPlan,
+} from "./read-plan.js";
 import { recordProviderFailure } from "./read-expansion/audit.js";
 import {
   resolveSelectionRangeMode,
   resolveSelectionRangeModeWithSource,
 } from "./selection-range-config.js";
-/** Re-exported so callers that import the preview formatter through this module keep working. */
-export { fmtReadPreview } from "./file-content/preview.js";
 
 const R_DESC = loadP("../prompts/read.md");
 const R_SNIPPET = loadP("../prompts/read-snippet.md");
@@ -305,20 +282,6 @@ function unsupportedFile(target: AdmittedRequest, prepared: PrepareResult): Doma
   return new DomainError("E_UNSUPPORTED_FILE", { path: target.file, kind: "image" });
 }
 
-/** A file the read could not prepare at all (missing, unreadable, over budget, not text). */
-interface FailedTarget {
-  file: string;
-  /** The refusal text: a `DomainError`'s own message, or `file: message` for a foreign throw. */
-  message: string;
-}
-
-/** One entry of the result, in request order: a rendered file, or the failure that replaced it. */
-type FileResult = PreparedTarget | FailedTarget;
-
-function isPrepared(result: FileResult): result is PreparedTarget {
-  return "prepared" in result;
-}
-
 /** An image block the builtin read owns: this repo routes it, never decodes it. */
 interface DelegatedImageBlock {
   type: "image";
@@ -365,10 +328,6 @@ function withReadOutput<T extends { content: readonly RoutedContent[] }>(
   };
 }
 
-/** One target's outcome in request order: a rendered file (or its refusal), or routed image blocks. */
-type OrderedOutcome =
-  | { kind: "file"; entry: FileResult }
-  | { kind: "image"; blocks: RoutedContent[] };
 /**
  * The page header names the range this read actually rendered (#149, read-chrome): the shown
  * range, the file's total, and — when the byte budget cut the page — where it stopped. A page
@@ -414,35 +373,6 @@ function preparedSection(entry: PreparedTarget): string {
   return `${lead}\n${entry.plan.warnings.join("\n")}\n\n${entry.prepared.preview}${tail}`;
 }
 
-/** One file's section: its rows when it prepared, its refusal when it did not. */
-function sectionText(entry: FileResult): string {
-  return isPrepared(entry) ? preparedSection(entry) : entry.message;
-}
-
-/**
- * The call's `content` array when an image is present: consecutive text sections stay joined as
- * one text block, and the builtin's own note-plus-image blocks land in request order between them.
- */
-function routedContent(ordered: OrderedOutcome[]): RoutedContent[] {
-  const blocks: RoutedContent[] = [];
-  let pending: string[] = [];
-  const flush = (): void => {
-    if (pending.length > 0) {
-      blocks.push({ type: "text", text: pending.join("\n\n") });
-      pending = [];
-    }
-  };
-  for (const outcome of ordered) {
-    if (outcome.kind === "image") {
-      flush();
-      blocks.push(...outcome.blocks);
-      continue;
-    }
-    pending.push(sectionText(outcome.entry));
-  }
-  flush();
-  return blocks;
-}
 /** One file's rows for the served-state channels: nothing when the file rendered no page. */
 function servedRowsOf(entry: PreparedTarget): ServedRow[] {
   return entry.plan.omittedAll ? [] : entry.prepared.served;
@@ -462,7 +392,7 @@ async function fullHashesFor(
   const prepared = entry.prepared;
   if (prepared.fileHashes.length === prepared.lineTotals.split) return prepared.fileHashes;
   const hashStore = store ?? (await loadHashStore());
-  return defaultHashIdentity.hashesFor(await fullTextOfAsync(entry), {
+  return hashesFor(await fullTextOfAsync(entry), {
     path: prepared.absolutePath,
     persist: false,
     snapshotIO: snapshotIOFor(hashStore),
@@ -574,7 +504,10 @@ async function prepareReadPage(input: ReadPageInput): Promise<ReadPageOutcome> {
  * The span provider is optional: without one no expansion happens, and a provider that answers
  * `null` leaves the read exactly as it would be without it.
  */
-export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvider }): void {
+export function regRead(
+  pi: ExtensionAPI,
+  options?: { spanProvider?: SpanProvider & Partial<OutlineCapableProvider> },
+): void {
   const spanProvider = options?.spanProvider;
   pi.on?.("session_start", (_event, ctx) => {
     if (ctx.cwd === undefined || resolveSelectionRangeMode(ctx.cwd) === "off") return;
@@ -653,7 +586,6 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
             request.mode !== "verbatim" ||
             request.windows?.some((window) => window.kind === "anchor") === true;
           const store = needsStore ? await loadHashStore() : undefined;
-          const ordered: OrderedOutcome[] = [];
           let builtinImageRead: ReturnType<typeof createReadTool> | undefined;
           const readImageViaBuiltin = async (absolutePath: string) => {
             builtinImageRead ??= createReadTool(cwd);
@@ -663,11 +595,7 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
           abortIf(signal);
           const mode = request.mode;
           // Ref: docs/adr/0016-outline-mode-point-anchors.md
-          const outlineOf = (
-            spanProvider as
-              | { outline?: (file: string) => Promise<readonly OutlineSymbol[]> }
-              | undefined
-          )?.outline;
+          const outlineOf = spanProvider?.outline;
           const outlineSymbols =
             mode === "outline" ? ((await outlineOf?.(toCwd(request.file, cwd))) ?? []) : undefined;
           const cap = mode !== "verbatim" ? { maxLines } : {};
@@ -776,18 +704,13 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
               ? imageResult
               : withReadOutput(imageResult);
           }
-          ordered.push({ kind: "file", entry: page.entry });
-          const results: FileResult[] = ordered.flatMap((outcome) =>
-            outcome.kind === "file" ? [outcome.entry] : [],
-          );
-          const preparedFiles = results.filter(isPrepared);
-          for (const entry of preparedFiles) {
-            if (entry.mode === "verbatim" || entry.plan.omittedAll) continue;
-            const adopted = entry.prepared.statAdoption;
-            if (adopted !== undefined) {
-              // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md — snapshotId is assigned only after adoptStatSnapshotFor commits below, never on speculation.
-              continue;
-            }
+          const entry = page.entry;
+          if (
+            entry.mode !== "verbatim" &&
+            !entry.plan.omittedAll &&
+            entry.prepared.statAdoption === undefined
+          ) {
+            // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md — snapshotId is assigned only after adoptStatSnapshotFor commits below, never on speculation.
             try {
               entry.snapshotId = (
                 await fileSnap(
@@ -801,31 +724,18 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
             }
           }
 
-          const single = results.length === 1 ? preparedFiles[0] : undefined;
-          const firstTruncation = preparedFiles.find(
-            (entry) => entry.truncation !== undefined,
-          )?.truncation;
-          const anyTruncated = firstTruncation !== undefined;
-          const content: RoutedContent[] = ordered.every((outcome) => outcome.kind === "file")
-            ? [{ type: "text", text: results.map(sectionText).join("\n\n") }]
-            : routedContent(ordered);
+          const content: RoutedContent[] = [{ type: "text", text: preparedSection(entry) }];
           const metrics = {
-            truncated: anyTruncated,
-            ...(single?.nextOffset !== undefined ? { next_offset: single.nextOffset } : {}),
+            truncated: entry.truncation !== undefined,
+            ...(entry.nextOffset !== undefined ? { next_offset: entry.nextOffset } : {}),
           };
-
-          const servedEntries = preparedFiles.filter(
-            (entry) => entry.mode !== "verbatim" && !entry.plan.omittedAll,
-          );
-          if (servedEntries.length === 0) {
-            const emptyOutline = preparedFiles.find(
-              (entry) => entry.mode === "outline" && entry.plan.omittedAll,
-            );
-            if (emptyOutline !== undefined) {
+          const isServed = entry.mode !== "verbatim" && !entry.plan.omittedAll;
+          if (!isServed) {
+            if (entry.mode === "outline" && entry.plan.omittedAll) {
               try {
                 await sessionFromContext(
                   sessionCtx,
-                  emptyOutline.prepared.absolutePath,
+                  entry.prepared.absolutePath,
                 ).recordOutlineFolds([]);
               } catch (error) {
                 reportDiagnostic("read", "Failed to clear outline fold record:", error);
@@ -834,35 +744,28 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
             return withReadOutput({
               content,
               details:
-                single?.mode === "verbatim"
+                entry.mode === "verbatim"
                   ? {
-                      ...(single.truncation !== undefined ? { truncation: single.truncation } : {}),
-                      ...(single.nextOffset !== undefined ? { nextOffset: single.nextOffset } : {}),
+                      ...(entry.truncation !== undefined ? { truncation: entry.truncation } : {}),
+                      ...(entry.nextOffset !== undefined ? { nextOffset: entry.nextOffset } : {}),
                       metrics,
                     }
                   : {
-                      ...(firstTruncation !== undefined ? { truncation: firstTruncation } : {}),
+                      ...(entry.truncation !== undefined ? { truncation: entry.truncation } : {}),
                       metrics,
                     },
             });
           }
 
-          const sessionKey = sessionFromContext(
-            sessionCtx,
-            servedEntries[0]!.prepared.absolutePath,
-          ).sessionKey;
+          const sessionKey = sessionFromContext(sessionCtx, entry.prepared.absolutePath).sessionKey;
           // Ref: docs/spec/content-addressed-line-identity-mvcc.md
-          const materializedPaths = new Set<string>();
+          let materialized = false;
           try {
             // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md
-            const unmatched: PreparedTarget[] = [];
-            for (const entry of servedEntries) {
-              const adopted = entry.prepared.statAdoption;
-              const statKey = entry.prepared.statKey;
-              if (adopted === undefined || statKey === undefined) {
-                unmatched.push(entry);
-                continue;
-              }
+            const adopted = entry.prepared.statAdoption;
+            const statKey = entry.prepared.statKey;
+            let unmatched = adopted === undefined || statKey === undefined;
+            if (adopted !== undefined && statKey !== undefined) {
               const committed = await adoptStatSnapshotFor(
                 {
                   path: entry.prepared.absolutePath,
@@ -874,129 +777,115 @@ export function regRead(pi: ExtensionAPI, options?: { spanProvider?: SpanProvide
               entry.statAdoptionCommitted = committed;
               if (committed) {
                 entry.snapshotId = adopted.snapshotId;
-                materializedPaths.add(entry.prepared.absolutePath);
+                materialized = true;
               } else {
                 delete entry.snapshotHashCache;
                 entry.snapshotId = undefined;
-                unmatched.push(entry);
+                unmatched = true;
               }
             }
-            if (unmatched.length > 0) {
-              const enrollments = await Promise.all(
-                unmatched.map(async (entry) => {
-                  const prepared = entry.prepared;
-                  const hashes = await fullHashesFor(entry, store);
-                  return {
-                    descriptor: {
-                      path: prepared.absolutePath,
-                      snapshotHash: await preparedSnapshotHash(entry),
-                      lineCount: prepared.lineTotals.split,
-                      hashes,
-                      content: await fullTextOfAsync(entry),
-
-                      ...(prepared.lines !== undefined ? { lines: prepared.lines } : {}),
-                      ...(prepared.lineIds !== undefined && hashes === prepared.fileHashes
-                        ? { lineIds: prepared.lineIds }
-                        : {}),
-                    },
-                    options: {
-                      retireLeases: true,
-                      leases: { sessionKey, rows: servedRowsOf(entry) },
-                      ...(prepared.statKey !== undefined ? { statKey: prepared.statKey } : {}),
-                    },
-                  };
-                }),
-              );
-              await upsertSnapshotsFor(enrollments);
-              for (const enrolled of unmatched)
-                materializedPaths.add(enrolled.prepared.absolutePath);
+            if (unmatched) {
+              const prepared = entry.prepared;
+              const hashes = await fullHashesFor(entry, store);
+              await upsertSnapshotsFor([
+                {
+                  descriptor: {
+                    path: prepared.absolutePath,
+                    snapshotHash: await preparedSnapshotHash(entry),
+                    lineCount: prepared.lineTotals.split,
+                    hashes,
+                    content: await fullTextOfAsync(entry),
+                    ...(prepared.lines !== undefined ? { lines: prepared.lines } : {}),
+                    ...(prepared.lineIds !== undefined && hashes === prepared.fileHashes
+                      ? { lineIds: prepared.lineIds }
+                      : {}),
+                  },
+                  options: {
+                    retireLeases: true,
+                    leases: { sessionKey, rows: servedRowsOf(entry) },
+                    ...(prepared.statKey !== undefined ? { statKey: prepared.statKey } : {}),
+                  },
+                },
+              ]);
+              materialized = true;
             }
           } catch (error) {
-            for (const entry of servedEntries) {
-              if (entry.statAdoptionCommitted !== true) entry.snapshotId = undefined;
-            }
+            if (entry.statAdoptionCommitted !== true) entry.snapshotId = undefined;
             reportDiagnostic("read", "Failed to commit read-path snapshot materialization:", error);
           }
-          for (const entry of servedEntries) {
-            const session = sessionFromContext(sessionCtx, entry.prepared.absolutePath);
-            const isFullRead = entry.plan.windows === undefined && entry.truncation === undefined;
-            // Ref: https://github.com/Rianico/pi-better-edit/issues/455 — the content hash is computed for partial reads too (reused below, no double compute): `recordEpoch` needs it to RE-GRANT the served rows when its mirror read dropped a corrupt binding (deleting the materialization's leases); when the mirror is intact and the entry is mirror-only, no grant runs, so partial reads never trigger grants beyond repair-on-invalidated.
-            const contentHash = await preparedSnapshotHash(entry);
-            await session.recordEpoch({
-              rows: servedRowsOf(entry),
-              lineCount: entry.prepared.lineTotals.visible,
-              // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md
-              ...(isFullRead ? { fullReadHashes: entry.prepared.fileHashes } : {}),
-              contentHash,
-              // Ref: https://github.com/Rianico/pi-better-edit/issues/455 — materialization above already granted these leases; recordEpoch binds the mirror with contentHash and must not re-grant (except repair-on-invalidated).
-              ...(materializedPaths.has(entry.prepared.absolutePath) ? { mirrorOnly: true } : {}),
-              ...(isFullRead && entry.snapshotId !== undefined
-                ? { snapshotId: entry.snapshotId }
-                : {}),
-              isFullRead,
-              ...(entry.prepared.retiredHashes !== undefined
-                ? { blockedHashes: entry.prepared.retiredHashes }
-                : {}),
-            });
-            const snapshot = contentHash;
-            const servedRows = servedRowsOf(entry);
-            const slices =
-              entry.prepared.windowDecodedOnly === true &&
-              entry.prepared.windowLineTexts !== undefined
-                ? entry.prepared.windowLineTexts
-                : sliceServedLines(
-                    entry.prepared.normalized,
-                    servedRows.map((row) => row.position + 1),
-                  );
-            for (const row of servedRows) {
-              if (row.hash !== null) {
-                recordAnchorLine(
-                  sessionKey,
-                  entry.prepared.absolutePath,
-                  row.hash,
-                  row.position + 1,
-                  snapshot,
-                  slices.get(row.position + 1),
+          const session = sessionFromContext(sessionCtx, entry.prepared.absolutePath);
+          const isFullRead = entry.plan.windows === undefined && entry.truncation === undefined;
+          // Ref: https://github.com/Rianico/pi-better-edit/issues/455 — the content hash is computed for partial reads too (reused below, no double compute): `recordEpoch` needs it to RE-GRANT the served rows when its mirror read dropped a corrupt binding (deleting the materialization's leases); when the mirror is intact and the entry is mirror-only, no grant runs, so partial reads never trigger grants beyond repair-on-invalidated.
+          const contentHash = await preparedSnapshotHash(entry);
+          await session.recordEpoch({
+            rows: servedRowsOf(entry),
+            lineCount: entry.prepared.lineTotals.visible,
+            // Ref: docs/.archive_adrs/0043-unchanged-file-adopts-on-stat-identity.md
+            ...(isFullRead ? { fullReadHashes: entry.prepared.fileHashes } : {}),
+            contentHash,
+            // Ref: https://github.com/Rianico/pi-better-edit/issues/455 — materialization above already granted these leases; recordEpoch binds the mirror with contentHash and must not re-grant (except repair-on-invalidated).
+            ...(materialized ? { mirrorOnly: true } : {}),
+            ...(isFullRead && entry.snapshotId !== undefined
+              ? { snapshotId: entry.snapshotId }
+              : {}),
+            isFullRead,
+            ...(entry.prepared.retiredHashes !== undefined
+              ? { blockedHashes: entry.prepared.retiredHashes }
+              : {}),
+          });
+          const snapshot = contentHash;
+          const servedRows = servedRowsOf(entry);
+          const slices =
+            entry.prepared.windowDecodedOnly === true &&
+            entry.prepared.windowLineTexts !== undefined
+              ? entry.prepared.windowLineTexts
+              : sliceServedLines(
+                  entry.prepared.normalized,
+                  servedRows.map((row) => row.position + 1),
                 );
-              }
+          for (const row of servedRows) {
+            if (row.hash !== null) {
+              recordAnchorLine(
+                sessionKey,
+                entry.prepared.absolutePath,
+                row.hash,
+                row.position + 1,
+                snapshot,
+                slices.get(row.position + 1),
+              );
             }
-            if (isFullRead) await session.clearDrift();
-            if (entry.mode === "outline") {
-              const servedLines = servedRowsOf(entry)
-                .map((row) => row.position + 1)
-                .sort((a, b) => a - b);
-              await session.recordOutlineFolds(outlineFoldRanges(servedLines));
-            }
-            // Ref: docs/spec/search-and-read-evolution.md — #454 round-3: full content derives ONLY for a full-interest observer (a window-only page above the retention ceiling re-reads fail-closed via fullTextOfAsync); slices-only observers receive spanTexts from already-held served lines, so a stat-hit warm read never pays the full re-decode.
-            const servedSpans = servedRowsToSpans(entry.prepared.served);
-            const observerContent = hasFullContentObservers()
-              ? await fullTextOfAsync(entry)
-              : undefined;
-            const spanTexts =
-              observerContent === undefined && hasSlicesContentObservers()
-                ? spanTextsForLines(servedSpans, slices)
-                : undefined;
-            notifyServedSpans({
-              filePath: entry.prepared.absolutePath,
-              spans: servedSpans,
-              source: "read",
-              ...(observerContent !== undefined ? { content: observerContent } : {}),
-              ...(spanTexts !== undefined ? { spanTexts } : {}),
-            });
           }
+          if (isFullRead) await session.clearDrift();
+          if (entry.mode === "outline") {
+            const servedLines = servedRowsOf(entry)
+              .map((row) => row.position + 1)
+              .sort((a, b) => a - b);
+            await session.recordOutlineFolds(outlineFoldRanges(servedLines));
+          }
+          // Ref: docs/spec/search-and-read-evolution.md — #454 round-3: full content derives ONLY for a full-interest observer (a window-only page above the retention ceiling re-reads fail-closed via fullTextOfAsync); slices-only observers receive spanTexts from already-held served lines, so a stat-hit warm read never pays the full re-decode.
+          const servedSpans = servedRowsToSpans(entry.prepared.served);
+          const observerContent = hasFullContentObservers()
+            ? await fullTextOfAsync(entry)
+            : undefined;
+          const spanTexts =
+            observerContent === undefined && hasSlicesContentObservers()
+              ? spanTextsForLines(servedSpans, slices)
+              : undefined;
+          notifyServedSpans({
+            filePath: entry.prepared.absolutePath,
+            spans: servedSpans,
+            source: "read",
+            ...(observerContent !== undefined ? { content: observerContent } : {}),
+            ...(spanTexts !== undefined ? { spanTexts } : {}),
+          });
           return withReadOutput({
             content,
-            details: single
-              ? {
-                  ...(single.truncation !== undefined ? { truncation: single.truncation } : {}),
-                  ...(single.snapshotId !== undefined ? { snapshotId: single.snapshotId } : {}),
-                  ...(single.nextOffset !== undefined ? { nextOffset: single.nextOffset } : {}),
-                  metrics,
-                }
-              : {
-                  ...(firstTruncation !== undefined ? { truncation: firstTruncation } : {}),
-                  metrics,
-                },
+            details: {
+              ...(entry.truncation !== undefined ? { truncation: entry.truncation } : {}),
+              ...(entry.snapshotId !== undefined ? { snapshotId: entry.snapshotId } : {}),
+              ...(entry.nextOffset !== undefined ? { nextOffset: entry.nextOffset } : {}),
+              metrics,
+            },
           });
         } catch (error) {
           throw withPayloadSubject(error, "read");

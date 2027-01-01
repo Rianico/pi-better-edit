@@ -1,5 +1,5 @@
 import { reportDiagnostic } from "../diagnostics.js";
-import { initHasher as defaultInitHasher } from "../hashline/hash-identity.js";
+import { initHasher as defaultInitHasher } from "../hashline/hasher.js";
 import { pruneMissingAll as defaultPruneMissingAll } from "../snapshot-store";
 import type { SessionStartDeps, ToolContext } from "./types.js";
 

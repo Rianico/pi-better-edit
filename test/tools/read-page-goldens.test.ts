@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { SERVED_MAX_LINES } from "../../src/constants.js";
 import { toLF } from "../../src/edit-diff.js";
-import { fileHashesFor } from "../../src/hashline/hash-identity.js";
+import { fileHashesFor } from "../../src/hashline/anchor-allocator.js";
 import { setupReadTest, withTempFile } from "../support/fixtures";
 
 const NL = Array.from({ length: 40 }, (_, i) => `l${i}`).join("\n") + "\n";

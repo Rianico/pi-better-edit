@@ -12,7 +12,7 @@ import { resolveLeasedEdit } from "../hashline/lease-resolve.js";
 import type { HEdit } from "../hashline/resolve.js";
 import { toCwd } from "../paths.js";
 import type { NormalizedEditItem } from "../payload-contract.js";
-import type { FileSnapshotContext } from "../served-session/serve-render.js";
+import type { FileSnapshotContext } from "../serve-render.js";
 import { loadForeignServedView, type ForeignServedView } from "./edit-source.js";
 import type { ForeignCutRecord } from "./types.js";
 

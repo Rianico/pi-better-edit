@@ -21,7 +21,7 @@ import {
   __isStoreOpen,
 } from "../../src/hash-store";
 import { createStoreSession, releaseHashStore, type StoreSession } from "../../src/store-lifecycle";
-import { initHasher } from "../../src/hashline/hasher";
+import { initHasher } from "../../src/hashline/hasher.js";
 import { getWritableTempRoot } from "../support/fixtures";
 
 interface Deferred {

@@ -4,7 +4,7 @@ import {
   formatPageHeader,
   formatSectionHeader,
 } from "../../src/file-content/served-header.js";
-import type { OutlineSymbol } from "../../src/read-expansion/ast-provider.js";
+import type { OutlineSymbol } from "../../src/read-expansion/provider-contract.js";
 import {
   formatOutlineRowDescription,
   formatOutlineRowHeader,

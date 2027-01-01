@@ -6,7 +6,8 @@ import { MAX_READ_WINDOWS, MAX_READ_WINDOWS_MESSAGE, SERVED_MAX_LINES } from "..
 import { mergeRanges } from "../../src/file-content/line-walker";
 import { loadHashStore } from "../../src/hash-store";
 import { resolveTarget } from "../../src/fs-write";
-import { fmtReadPreview, readToolSchema, regRead } from "../../src/read";
+import { fmtReadPreview } from "../../src/file-content/preview";
+import { readToolSchema, regRead } from "../../src/read";
 import { loadLeases } from "../../src/served-session";
 import {
   extractHash,

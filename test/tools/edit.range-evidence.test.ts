@@ -20,7 +20,7 @@ import {
   recordAnchorLine,
   retireAnchorLine,
 } from "../../src/served-session/anchor-line-map";
-import { lineHashes } from "../../src/hashline/hash-identity";
+import { lineHashes } from "../../src/hashline/anchor-allocator.js";
 import {
   anchorRows,
   getText,

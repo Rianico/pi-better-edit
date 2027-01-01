@@ -16,7 +16,7 @@ import {
   createRefusalTally,
   SERVED_REFUSAL_MAX_ENTRIES,
 } from "../../src/served-session/refusal-tally.js";
-import { lineHashes } from "../../src/hashline/hash-identity.js";
+import { lineHashes } from "../../src/hashline/anchor-allocator.js";
 import { setupIntegrationTest, useTestHome, withTempFile } from "../support/fixtures";
 
 const REFUSED_LINE = "Ab3X│hello";

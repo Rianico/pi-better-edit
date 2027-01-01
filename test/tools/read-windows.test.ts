@@ -1,8 +1,8 @@
 import { readFile } from "node:fs/promises";
-import { lineHashes } from "../../src/hashline/hash-identity";
+import { lineHashes } from "../../src/hashline/anchor-allocator.js";
 import { describe, expect, it } from "vitest";
 import { MAX_READ_WINDOWS } from "../../src/constants";
-import { fmtReadPreview } from "../../src/read";
+import { fmtReadPreview } from "../../src/file-content/preview";
 import { sessionFromContext } from "../../src/served-session/index";
 import {
   extractHash,

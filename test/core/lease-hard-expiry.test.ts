@@ -28,8 +28,9 @@ import { snapshotHashFor, upsertSnapshot, VACUUM_RETIRED_PIN_MS } from "../../sr
 import { vacuumSnapshots } from "../../src/snapshot-store";
 import { anchorRows, getText, setupIntegrationTest, withTempFile } from "../support/fixtures";
 import { getWritableTempRoot } from "../support/fixtures";
-import { initHasher } from "../../src/hashline/hasher";
-import { ANCHOR_GENERATION, contentOnlyHashes } from "../../src/hashline/hash-identity.js";
+import { initHasher } from "../../src/hashline/hasher.js";
+import { ANCHOR_GENERATION } from "../../src/hashline/canon-epoch.js";
+import { contentOnlyHashes } from "../../src/hashline/anchor-allocator.js";
 import { fixtureLineageBytes } from "../support/lineage-fixture";
 
 beforeAll(async () => {

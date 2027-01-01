@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { readFile } from "fs/promises";
 import { join } from "path";
-import { lineHashes } from "../../src/hashline/hash-identity.js";
-import { contentOnlyHashes } from "../../src/hashline/hash-identity.js";
+import { lineHashes } from "../../src/hashline/anchor-allocator.js";
+import { contentOnlyHashes } from "../../src/hashline/anchor-allocator.js";
 import { applyEdit } from "../../src/hashline/apply";
-import { canonDigest } from "../../src/hashline/hash-identity";
+import { canonDigest } from "../../src/hashline/canon-epoch.js";
 import type { LeaseIdentityView, LeaseSpanSource, HEdit } from "../../src/hashline/resolve";
 import { HASH_RE } from "../../src/hashline/alphabet.js";
 import { withTempFile, setupIntegrationTest, useTestHome, extractHash } from "../support/fixtures";

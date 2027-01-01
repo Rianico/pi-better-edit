@@ -6,7 +6,7 @@
  */
 import { beforeAll, describe, expect, it } from "vitest";
 import { loadHashStore, type HashStore } from "../../src/hash-store.js";
-import { initHasher } from "../../src/hashline/hash-identity.js";
+import { initHasher } from "../../src/hashline/hasher.js";
 import { contentChecksum } from "../../src/hashline/hasher.js";
 import { leaseSpanSource } from "../../src/mutation-engine/edit-source.js";
 import {

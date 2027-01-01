@@ -7,17 +7,13 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { MAX_READ_WINDOWS, MAX_READ_WINDOWS_MESSAGE } from "../constants.js";
 import { DomainError } from "../domain-errors.js";
-import {
-  canonDigest,
-  contentOnlyHashes,
-  lineHashes,
-  HASH_SEP,
-  type AnchorWalk,
-} from "../hashline/hash-identity.js";
+import { canonDigest } from "../hashline/canon-epoch.js";
+import { contentOnlyHashes, lineHashes, type AnchorWalk } from "../hashline/anchor-allocator.js";
+import { HASH_SEP } from "../hashline/alphabet.js";
 import { fmtRegion } from "../hashline/apply.js";
 import { loadHashStore } from "../hash-store.js";
 import { snapshotIOFor } from "../snapshot-store";
-import type { ServedRow } from "../served-session/serve-render.js";
+import type { ServedRow } from "../serve-render.js";
 import { formatOutlineFoldMarker, formatSectionHeader } from "./served-header.js";
 import { mergeRanges, visibleLineTotal, walkLines, type LineRange } from "./line-walker.js";
 
@@ -539,7 +535,7 @@ function buildWindowedPreview(params: {
  *
  * - an array: anchors this caller already holds;
  * - a walk plan: the served read's assignment, which the same walk that selects the page runs — see
- *   `HashIdentity.anchorsForWalk`;
+ *   `anchorsForWalk`;
  * - a ranged source: anchors of an ALREADY-COMMITTED snapshot, resolved for exactly the ranges the
  *   page keeps — the stat-identity fast path never materializes the whole file's identity;
  * - `undefined`: none known yet, so served reaches for its own lazy call and verbatim never does.

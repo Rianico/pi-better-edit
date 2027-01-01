@@ -8,7 +8,8 @@ vi.mock("diff", async (importOriginal) => {
 
 import { genDiff } from "../../src/edit-diff.js";
 import { ALPHA } from "../../src/hashline/alphabet.js";
-import { contentOnlyHashes, initHasher } from "../../src/hashline/hash-identity.js";
+import { contentOnlyHashes } from "../../src/hashline/anchor-allocator.js";
+import { initHasher } from "../../src/hashline/hasher.js";
 
 afterEach(() => {
   vi.mocked(diffLines).mockClear();

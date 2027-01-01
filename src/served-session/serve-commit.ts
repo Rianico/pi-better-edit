@@ -8,7 +8,7 @@ import {
   type ServedSpanNotification,
 } from "../served-spans.js";
 import { reportDiagnostic } from "../diagnostics.js";
-import type { ServedRow } from "./serve-render.js";
+import type { ServedRow } from "../serve-render.js";
 import { recordAnchorLine, sliceServedLines } from "./anchor-line-map.js";
 import { createSessionHandle } from "./session.js";
 

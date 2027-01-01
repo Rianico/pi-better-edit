@@ -83,7 +83,7 @@ export function pairingScanBudget(prevCount: number, currCount: number): number 
 /**
  * Zero-allocation canon access over one side (#454): the engine reads digests through
  * `canonAt`/`rawAt` instead of materializing per-line descriptor objects, so a caller
- * holding parallel typed arrays (hash-identity's curr digests) pairs without allocating
+ * holding parallel typed arrays (the allocator's curr digests) pairs without allocating
  * one `{lineNumber, canonHash, rawHash}` object per line. Index-based: line `i + 1` is
  * slot `i`, the contiguous-ascending contract the header already states.
  */

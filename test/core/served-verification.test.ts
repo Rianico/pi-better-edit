@@ -1,12 +1,12 @@
 import { describe, it, expect, beforeAll } from "vitest";
-import { initHasher } from "../../src/hashline/hasher";
-import { contentOnlyHashes } from "../../src/hashline/hash-identity.js";
+import { initHasher } from "../../src/hashline/hasher.js";
+import { contentOnlyHashes } from "../../src/hashline/anchor-allocator.js";
 import {
   buildRangeServeRows,
   denseServeRows,
   fmtServedRows,
   servedPositionsOf,
-} from "../../src/served-session/serve-render";
+} from "../../src/serve-render";
 
 beforeAll(async () => {
   await initHasher();
