@@ -28,7 +28,7 @@
 
 * **served-session:** add a `LIMIT 1` mismatch pre-probe to lease retirement in range so an unchanged snapshot materializes no active lease identities and runs no retirement writes, with probe/prepare failure falling through to the full scan and all deferral semantics unchanged. (#492)
 
-* **snapshot-lineage:** emit the single contiguous run directly when `contiguousRunsOf` positions are already strictly ascending and contiguous, skipping the Set allocation and sort on the stat-adoption and served-lineage paths, with the exact dedupe-and-sort fallback (and its runs) unchanged for unsorted, duplicate, reverse, and empty inputs.
+* **snapshot-lineage:** emit the single contiguous run directly when `contiguousRunsOf` positions are already strictly ascending and contiguous, skipping the Set allocation and sort on the stat-adoption and served-lineage paths, with the exact dedupe-and-sort fallback (and its runs) unchanged for unsorted, duplicate, reverse, and empty inputs. (#493)
 
 ### Code Refactoring
 
