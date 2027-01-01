@@ -21,7 +21,7 @@
 * **hashline:** check `view.lineCount` instead of materializing a throwaway `view.anchors()` array in `lookupSnapshotHit`, so a snapshot hit decodes the anchor list exactly once (and a count mismatch materializes none), with hit/miss and fail-closed semantics unchanged. (#487)
 
 * **hashline:** copy snapshot-hit line IDs into the required result array with a direct loop instead of an iterator conversion, with digests, view threading, and aligned-path behaviour unchanged. (#488)
-* **pairing:** probe the forced boundary before building frequency maps (duplicate-canon sets only on a boundary match, full maps lazily when the engine reuses them), skip the entry sort when pairing insertion is already monotonic, skip the homogeneous carry when every previous line is paired, and mark paired anchors during the alignment pair loop on the contiguous all-paired path — pairings, anchors, retired hashes, and line identities byte-identical.
+* **pairing:** probe the forced boundary before building frequency maps (duplicate-canon sets only on a boundary match, full maps lazily when the engine reuses them), skip the entry sort when pairing insertion is already monotonic, skip the homogeneous carry when every previous line is paired, and mark paired anchors during the alignment pair loop on the contiguous all-paired path — pairings, anchors, retired hashes, and line identities byte-identical. (#489)
 
 
 ### Code Refactoring
