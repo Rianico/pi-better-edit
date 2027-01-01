@@ -26,6 +26,8 @@
 * **hashline:** pre-size the sparse used-anchor index in `LineTable.ensureUsedBits` from the anchors plus blocked-seed count, allocating the final power-of-two table once (capped at 262,144 slots) instead of rehash-growing from 16 slots, with promotion, reserved-index handling, and anchor allocation unchanged. (#490)
 * **read:** reuse the read path's already-decoded normalized text in the selection-note paragraph provider instead of re-reading plain-text files whole, with the direct file-read fallback and all refusal semantics unchanged. (#491)
 
+* **served-session:** add a `LIMIT 1` mismatch pre-probe to lease retirement in range so an unchanged snapshot materializes no active lease identities and runs no retirement writes, with probe/prepare failure falling through to the full scan and all deferral semantics unchanged.
+
 
 ### Code Refactoring
 

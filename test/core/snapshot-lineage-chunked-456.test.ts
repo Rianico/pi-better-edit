@@ -1756,6 +1756,336 @@ describe("round-3 remediation (#456)", () => {
   });
 });
 
+// Ref: https://github.com/Rianico/pi-better-edit/issues/483 — cheap lease-retirement pre-probe:
+// Ref: https://github.com/Rianico/pi-better-edit/issues/483 — the unchanged-snapshot path must execute the LIMIT 1 probe and materialize/retire nothing, while every mismatch/deferral/failure path keeps the pre-existing full-scan semantics.
+type LeaseSeedRow = {
+  session: string;
+  anchor: string;
+  lineId: number | null;
+  hash: string;
+  retiredAt: number | null;
+};
+function seedLeases(db: DatabaseSync, path: string, rows: LeaseSeedRow[]): void {
+  const insert = db.prepare(
+    "INSERT INTO served_leases (session_id, file_path, anchor, line_id, canon_hash, served_snapshot_hash, served_line_number, updated_at, retired_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  );
+  for (const row of rows) {
+    insert.run(row.session, path, row.anchor, row.lineId, "0", row.hash, 1, 1000, row.retiredAt);
+  }
+}
+function leaseRetiredAt(db: DatabaseSync, session: string, anchor: string): number | null {
+  return (
+    db
+      .prepare("SELECT retired_at FROM served_leases WHERE session_id = ? AND anchor = ?")
+      .get(session, anchor) as {
+      retired_at: number | null;
+    }
+  ).retired_at;
+}
+function spyLeaseRetireSql(opts?: { throwOnProbePrepare?: boolean; throwOnProbeGet?: boolean }): {
+  probeGets: number;
+  activeAllCalls: number;
+  activeRows: number;
+  retireRuns: number;
+  restore: () => void;
+} {
+  const counters = { probeGets: 0, activeAllCalls: 0, activeRows: 0, retireRuns: 0 };
+  const isProbe = (sql: string | undefined): boolean =>
+    sql?.includes("SELECT 1 FROM served_leases") === true &&
+    sql.includes("served_snapshot_hash !=");
+  const statementSql = new WeakMap<object, string>();
+  const dbProto = DatabaseSync.prototype as unknown as { prepare: (sql: string) => unknown };
+  const originalPrepare = dbProto.prepare;
+  dbProto.prepare = function patchedPrepare(this: unknown, sql: string) {
+    if (opts?.throwOnProbePrepare === true && isProbe(sql)) throw new Error("probe prepare boom");
+    const statement = originalPrepare.call(this, sql);
+    statementSql.set(statement as object, sql);
+    return statement;
+  };
+  const stmtProto = StatementSync.prototype as unknown as Record<
+    string,
+    (...args: never[]) => unknown
+  >;
+  const originalGet = stmtProto.get!;
+  stmtProto.get = function patchedGet(this: object, ...args: never[]) {
+    const sql = statementSql.get(this);
+    if (isProbe(sql)) {
+      counters.probeGets++;
+      if (opts?.throwOnProbeGet === true) throw new Error("probe get boom");
+    }
+    return originalGet.apply(this, args as never[]);
+  } as typeof originalGet;
+  const originalAll = stmtProto.all!;
+  stmtProto.all = function patchedAll(this: object, ...args: never[]) {
+    const rows = originalAll.apply(this, args as never[]) as unknown[];
+    const sql = statementSql.get(this);
+    if (sql?.includes("SELECT line_id, served_snapshot_hash FROM served_leases") === true) {
+      counters.activeAllCalls++;
+      counters.activeRows += rows.length;
+    }
+    return rows;
+  } as typeof originalAll;
+  const originalRun = stmtProto.run!;
+  stmtProto.run = function patchedRun(this: object, ...args: never[]) {
+    const sql = statementSql.get(this);
+    if (
+      sql?.startsWith("UPDATE served_leases SET retired_at") === true &&
+      sql.includes("served_snapshot_hash !=")
+    ) {
+      counters.retireRuns++;
+    }
+    return originalRun.apply(this, args as never[]);
+  } as typeof originalRun;
+  return {
+    ...counters,
+    get probeGets() {
+      return counters.probeGets;
+    },
+    get activeAllCalls() {
+      return counters.activeAllCalls;
+    },
+    get activeRows() {
+      return counters.activeRows;
+    },
+    get retireRuns() {
+      return counters.retireRuns;
+    },
+    restore: () => {
+      dbProto.prepare = originalPrepare;
+      stmtProto.get = originalGet;
+      stmtProto.all = originalAll;
+      stmtProto.run = originalRun;
+    },
+  };
+}
+describe("lease-retirement pre-probe (#483)", () => {
+  it("unchanged snapshot: LIMIT 1 probe runs, zero rows materialize, zero writes", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      const path = "/probe-unchanged.ts";
+      seedLeases(
+        db,
+        path,
+        Array.from({ length: 2000 }, (_, i) => ({
+          session: "s1",
+          anchor: encodeAnchor(i),
+          lineId: i + 1,
+          hash: "snap-A",
+          retiredAt: null,
+        })),
+      );
+      const spy = spyLeaseRetireSql();
+      const changesBefore = totalChanges(db);
+      try {
+        retireAbsentLeasesInRange(db, path, "snap-A", 2000, [new Uint8Array(0)]);
+      } finally {
+        spy.restore();
+      }
+      expect(spy.probeGets).toBe(1);
+      expect(spy.activeAllCalls).toBe(0);
+      expect(spy.activeRows).toBe(0);
+      expect(spy.retireRuns).toBe(0);
+      expect(totalChanges(db) - changesBefore).toBe(0);
+    });
+  });
+  it("retired rows (any hash) trigger nothing and materialize nothing", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      const path = "/probe-retired.ts";
+      seedLeases(db, path, [
+        ...Array.from({ length: 5 }, (_, i) => ({
+          session: "s1",
+          anchor: encodeAnchor(3000 + i),
+          lineId: 9000 + i,
+          hash: "other-hash",
+          retiredAt: 123,
+        })),
+      ]);
+      const spy = spyLeaseRetireSql();
+      const changesBefore = totalChanges(db);
+      try {
+        retireAbsentLeasesInRange(db, path, "snap-A", 2000, [new Uint8Array(0)]);
+      } finally {
+        spy.restore();
+      }
+      expect(spy.probeGets).toBe(1);
+      expect(spy.activeAllCalls).toBe(0);
+      expect(spy.activeRows).toBe(0);
+      expect(spy.retireRuns).toBe(0);
+      expect(totalChanges(db) - changesBefore).toBe(0);
+    });
+  });
+  it("mismatch: probe finds a row and the full path retires the proven-absent candidate", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      const path = "/probe-mismatch.ts";
+      const count = 2000;
+      const packed = fixtureLineageFromAnchors(hashesFor(count), {
+        lineIds: hashesFor(count).map((_, i) => i + 1),
+      });
+      seedLeases(db, path, [
+        ...Array.from({ length: count }, (_, i) => ({
+          session: "s1",
+          anchor: encodeAnchor(i),
+          lineId: i + 1,
+          hash: "snap-A",
+          retiredAt: null,
+        })),
+        {
+          session: "s1",
+          anchor: encodeAnchor(4000),
+          lineId: 999999,
+          hash: "other-hash",
+          retiredAt: null,
+        },
+      ]);
+      const spy = spyLeaseRetireSql();
+      try {
+        retireAbsentLeasesInRange(db, path, "snap-A", 2000, [packed], () => packed);
+      } finally {
+        spy.restore();
+      }
+      expect(spy.probeGets).toBe(1);
+      expect(spy.activeAllCalls).toBe(1);
+      expect(spy.activeRows).toBe(count + 1);
+      expect(spy.retireRuns).toBe(1);
+      expect(leaseRetiredAt(db, "s1", encodeAnchor(4000))).not.toBeNull();
+      expect(leaseRetiredAt(db, "s1", encodeAnchor(0))).toBeNull();
+    });
+  });
+  it("foreign-session mixed snapshot: all-session candidate retires, same-hash row untouched", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      const path = "/probe-foreign.ts";
+      const count = 2000;
+      const packed = fixtureLineageFromAnchors(hashesFor(count), {
+        lineIds: hashesFor(count).map((_, i) => i + 1),
+      });
+      seedLeases(db, path, [
+        {
+          session: "other-session",
+          anchor: encodeAnchor(4100),
+          lineId: 888888,
+          hash: "other-hash",
+          retiredAt: null,
+        },
+        {
+          session: "other-session",
+          anchor: encodeAnchor(4101),
+          lineId: 1,
+          hash: "snap-A",
+          retiredAt: null,
+        },
+      ]);
+      const spy = spyLeaseRetireSql();
+      try {
+        retireAbsentLeasesInRange(db, path, "snap-A", 2000, [packed], () => packed);
+      } finally {
+        spy.restore();
+      }
+      expect(spy.probeGets).toBe(1);
+      expect(spy.activeRows).toBe(2);
+      expect(leaseRetiredAt(db, "other-session", encodeAnchor(4100))).not.toBeNull();
+      expect(leaseRetiredAt(db, "other-session", encodeAnchor(4101))).toBeNull();
+    });
+  });
+  it("deferral unchanged: no resolver and null resolver both leave a live out-of-range candidate", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      const path = "/probe-defer.ts";
+      const count = 3000;
+      const packed = fixtureLineageFromAnchors(hashesFor(count), {
+        lineIds: hashesFor(count).map((_, i) => i + 1),
+      });
+      const { manifest } = chunkPackedLineageBytes(packed);
+      persistLineageChunks(db, packed);
+      seedLeases(db, path, [
+        {
+          session: "other-session",
+          anchor: encodeAnchor(2499),
+          lineId: 2500,
+          hash: "other-hash",
+          retiredAt: null,
+        },
+      ]);
+      const range = assembleChunkedLineageRangeBytes(db, manifest, count, 0, 1024);
+      expect(range).not.toBeNull();
+      const spy = spyLeaseRetireSql();
+      try {
+        retireAbsentLeasesInRange(db, path, "snap-A", 2000, [range!]);
+        expect(leaseRetiredAt(db, "other-session", encodeAnchor(2499))).toBeNull();
+        retireAbsentLeasesInRange(db, path, "snap-A", 2000, [range!], () => null);
+      } finally {
+        spy.restore();
+      }
+      expect(spy.probeGets).toBe(2);
+      expect(spy.activeRows).toBeGreaterThan(0);
+      expect(spy.retireRuns).toBe(0);
+      expect(leaseRetiredAt(db, "other-session", encodeAnchor(2499))).toBeNull();
+    });
+  });
+  it("probe prepare error fails closed to the full scan with the baseline result", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      const path = "/probe-prepare-fails.ts";
+      const packed = fixtureLineageFromAnchors(hashesFor(10), {
+        lineIds: hashesFor(10).map((_, i) => i + 1),
+      });
+      seedLeases(db, path, [
+        {
+          session: "s1",
+          anchor: encodeAnchor(4200),
+          lineId: 999999,
+          hash: "other-hash",
+          retiredAt: null,
+        },
+      ]);
+      const spy = spyLeaseRetireSql({ throwOnProbePrepare: true });
+      try {
+        retireAbsentLeasesInRange(db, path, "snap-A", 2000, [packed], () => packed);
+      } finally {
+        spy.restore();
+      }
+      expect(spy.activeAllCalls).toBe(1);
+      expect(leaseRetiredAt(db, "s1", encodeAnchor(4200))).not.toBeNull();
+    });
+  });
+  it("throwing probe execution fails closed to the full scan with the baseline result", async () => {
+    await withTempHome(async () => {
+      const store = await loadHashStore();
+      const db = store.db;
+      const path = "/probe-get-fails.ts";
+      const packed = fixtureLineageFromAnchors(hashesFor(10), {
+        lineIds: hashesFor(10).map((_, i) => i + 1),
+      });
+      seedLeases(db, path, [
+        {
+          session: "s1",
+          anchor: encodeAnchor(4300),
+          lineId: 999999,
+          hash: "other-hash",
+          retiredAt: null,
+        },
+      ]);
+      const spy = spyLeaseRetireSql({ throwOnProbeGet: true });
+      try {
+        retireAbsentLeasesInRange(db, path, "snap-A", 2000, [packed], () => packed);
+      } finally {
+        spy.restore();
+      }
+      expect(spy.probeGets).toBe(1);
+      expect(spy.activeAllCalls).toBe(1);
+      expect(leaseRetiredAt(db, "s1", encodeAnchor(4300))).not.toBeNull();
+    });
+  });
+});
+
 // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — round-3 tests probe chunk fetches through the same statement patch as the round-2 suite, parameterized by handle.
 // Ref: https://github.com/Rianico/pi-better-edit/issues/456 — round-3 probe counts by row shape (a `data` byte column), not prepared-statement identity: chunk statements are cached per connection, so identity-based counting misses fetches through statements prepared before the probe.
 function countChunkFetchesIn(_db: DatabaseSync): { fetched: number[]; restore: () => void } {
