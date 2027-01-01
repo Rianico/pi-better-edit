@@ -125,16 +125,35 @@ function canonCountsOf(
   return { prevCounts, currCounts };
 }
 
+function duplicateCanonsOf(access: LineCanonAccess): Set<LineDigest> {
+  const seen = new Set<LineDigest>();
+  const duplicates = new Set<LineDigest>();
+  for (let i = 0; i < access.length; i++) {
+    const key = access.canonAt(i);
+    if (seen.has(key)) duplicates.add(key);
+    else seen.add(key);
+  }
+  return duplicates;
+}
+
+function hasBoundaryMatch(prev: LineCanonAccess, curr: LineCanonAccess): boolean {
+  if (prev.length === 0 || curr.length === 0) return false;
+  return (
+    prev.canonAt(0) === curr.canonAt(0) ||
+    prev.canonAt(prev.length - 1) === curr.canonAt(curr.length - 1)
+  );
+}
+
 function forcedBoundaryRun(
   prev: LineCanonAccess,
   curr: LineCanonAccess,
-  counts: { prevCounts: Map<LineDigest, number>; currCounts: Map<LineDigest, number> },
+  prevDuplicates: ReadonlySet<LineDigest>,
+  currDuplicates: ReadonlySet<LineDigest>,
 ): { prefix: number; suffix: number } {
   const limit = Math.min(prev.length, curr.length);
   if (limit === 0) return { prefix: 0, suffix: 0 };
-  const { prevCounts, currCounts } = counts;
   const forced = (canonHash: LineDigest): boolean =>
-    prevCounts.get(canonHash) === 1 && currCounts.get(canonHash) === 1;
+    !prevDuplicates.has(canonHash) && !currDuplicates.has(canonHash);
 
   let prefix = 0;
   while (prefix < limit) {
@@ -152,7 +171,6 @@ function forcedBoundaryRun(
   }
   return { prefix, suffix };
 }
-
 /** First index whose value is `>= target` in an ascending array. */
 function lowerBound(values: number[], target: number): number {
   let lo = 0;
@@ -528,8 +546,12 @@ function pairSnapshotsAccess(
   options?: PairingOptions,
 ): Map<number, number> {
   const pairing = new Map<number, number>();
-  // Ref: docs/.archive_adrs/0044-pairing-skips-forced-unchanged-boundary.md — full-side frequencies built once; trimmed/subinterval passes recompute interval-local counts.
-  const fullCounts: CanonCounts = canonCountsOf(prev, curr);
+  // Ref: docs/.archive_adrs/0044-pairing-skips-forced-unchanged-boundary.md — full-side frequencies built lazily only when the whole-interval engine run reuses them; the trimmed boundary consumes duplicate sets instead.
+  let fullCounts: CanonCounts | undefined;
+  const getFullCounts = (): CanonCounts => {
+    fullCounts ??= canonCountsOf(prev, curr);
+    return fullCounts;
+  };
   let scanBudget = options?.scanBudget ?? pairingScanBudget(prev.length, curr.length);
 
   function alignRecursive(
@@ -590,9 +612,11 @@ function pairSnapshotsAccess(
   }
 
   const boundaries =
-    options?.trim === false ? { prefix: 0, suffix: 0 } : forcedBoundaryRun(prev, curr, fullCounts);
+    options?.trim === false || !hasBoundaryMatch(prev, curr)
+      ? { prefix: 0, suffix: 0 }
+      : forcedBoundaryRun(prev, curr, duplicateCanonsOf(prev), duplicateCanonsOf(curr));
   if (boundaries.prefix === 0 && boundaries.suffix === 0) {
-    alignRecursive(1, prev.length, 1, curr.length, fullCounts);
+    alignRecursive(1, prev.length, 1, curr.length, getFullCounts());
   } else {
     // Ref: docs/.archive_adrs/0044-pairing-skips-forced-unchanged-boundary.md
     const fullLength = prev.length + curr.length;
@@ -634,7 +658,7 @@ function carryHomogeneousRuns(
   prev: LineCanonAccess,
   curr: LineCanonAccess,
   pairing: Map<number, number>,
-  sortedEntries: readonly (readonly [number, number])[],
+  sortedEntries: Iterable<readonly [number, number]>,
 ): void {
   const bounds: AnchorPin[] = [{ prevLine: 0, currLine: 0 }];
   for (const [prevLine, currLine] of sortedEntries) bounds.push({ prevLine, currLine });
@@ -699,16 +723,13 @@ function carryHomogeneousRuns(
 }
 
 /**
- * Pair a prior lineage against fresh lines: the pin-bounded engine first, then the homogeneous-run
- * ordinal carry for the gaps it leaves UNPAIRED. Both anchor assignment and `line_id` inheritance call
- * here, so a homogeneous shrink or growth resolves the same way whether or not an intervening read
- * re-minted identities.
+ * Pair a prior lineage against fresh lines: pin-bounded engine first, then homogeneous-run
+ * ordinal carry for gaps it leaves UNPAIRED. Anchor assignment and `line_id` inheritance both
+ * call here, so a shrink/growth resolves alike with or without an intervening re-mint.
  *
- * Single-sort contract (#454): the engine runs unchecked, entries sort ONCE here, and that
- * one sorted pass feeds both the monotonicity assertion and the carry's gap bounds; the
- * carry re-validates the merged order as it walks bounds in ascending order — no second
- * or third sort. Identical pairings to the former assert→sort→assert sequence (pinned by
- * the differential parity test in test/hashline/patience-pairing-parity-454.test.ts).
+ * Zero-or-one-sort contract (#454, #480): one insertion-order pass proves strict increase
+ * (assertion; the pairing iterator feeds the carry — no entry array) or falls back to the
+ * single sorted assert+carry pass; the carry re-validates merged order while walking bounds.
  */
 export function pairLineage(
   prev: readonly LineageLine[],
@@ -750,8 +771,23 @@ function pairLineageAccess(
   options?: PairingOptions,
 ): Map<number, number> {
   const pairing = pairSnapshotsAccess(prev, curr, options);
-  const sortedEntries = [...pairing.entries()].sort((a, b) => a[0] - b[0]);
-  assertMonotonicEntries(sortedEntries);
-  carryHomogeneousRuns(prev, curr, pairing, sortedEntries);
+  let monotonic = true;
+  let lastPrev = 0;
+  let lastCurr = 0;
+  for (const [prevLine, currLine] of pairing.entries()) {
+    if (prevLine <= lastPrev || currLine <= lastCurr) {
+      monotonic = false;
+      break;
+    }
+    lastPrev = prevLine;
+    lastCurr = currLine;
+  }
+  if (!monotonic) {
+    const sortedEntries = [...pairing.entries()].sort((a, b) => a[0] - b[0]);
+    assertMonotonicEntries(sortedEntries);
+    if (pairing.size !== prev.length) carryHomogeneousRuns(prev, curr, pairing, sortedEntries);
+  } else if (pairing.size !== prev.length) {
+    carryHomogeneousRuns(prev, curr, pairing, pairing.entries());
+  }
   return pairing;
 }
