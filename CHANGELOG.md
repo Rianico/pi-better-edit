@@ -14,6 +14,8 @@
 
 * **hashline:** fuse the ASCII check into the pure-JS xxh32 lane reads so ASCII lines skip the separate prescan, with anchors and hashes unchanged and non-ASCII lines falling back to wasm. (#471)
 
+* **served-session:** replace the Map and doubly-pass allocation in `dedupServedAnchors` with a bounded typed open-addressing table keyed by the packed anchor word, falling back to the exact Map implementation for small, non-Latin1, non-4-char, or over-capacity inputs. (#485)
+
 ### Code Refactoring
 
 * **read:** unwrap the dead multi-file scaffolding in the single-file read pipeline (`OrderedOutcome`/`routedContent` and the 1-element result loops) into a linear admit→plan→load→render→record flow, move the outline fold helpers (`outlineFoldRanges`, `outlineFoldMarkerWindows`) into the read-plan seam, and import `fmtReadPreview` directly from `file-content/preview` in the bash/write lifecycle hooks and tests; observable behaviour (truncation, warnings, outline folds, recording, retired-shape history rendering) is unchanged. (#472)
