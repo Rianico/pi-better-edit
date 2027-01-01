@@ -18,6 +18,8 @@
 
 * **snapshot-lineage:** decode loaded-view anchors and line IDs with explicit loops and drop the redundant anchor-list revalidation in `getSnapshotView`, with packed-lineage validation and corrupt-row refusal unchanged. (#486)
 
+* **hashline:** check `view.lineCount` instead of materializing a throwaway `view.anchors()` array in `lookupSnapshotHit`, so a snapshot hit decodes the anchor list exactly once (and a count mismatch materializes none), with hit/miss and fail-closed semantics unchanged. (#487)
+
 ### Code Refactoring
 
 * **read:** unwrap the dead multi-file scaffolding in the single-file read pipeline (`OrderedOutcome`/`routedContent` and the 1-element result loops) into a linear admit→plan→load→render→record flow, move the outline fold helpers (`outlineFoldRanges`, `outlineFoldMarkerWindows`) into the read-plan seam, and import `fmtReadPreview` directly from `file-content/preview` in the bash/write lifecycle hooks and tests; observable behaviour (truncation, warnings, outline folds, recording, retired-shape history rendering) is unchanged. (#472)

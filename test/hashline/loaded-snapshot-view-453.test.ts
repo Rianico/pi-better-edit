@@ -58,6 +58,7 @@ import {
   makeLoadedSnapshotViewFromRow,
   snapshotLineageAnchorsMatch,
   parseChunkManifest,
+  type LoadedSnapshotView,
 } from "../../src/snapshot-lineage.js";
 import { loadHashStore, shutdownHashStore } from "../../src/hash-store.js";
 import {
@@ -68,7 +69,7 @@ import {
   snapshotHashFor,
   upsertSnapshot,
 } from "../../src/snapshot-store";
-import { snapshotIOFor } from "../../src/snapshot-store";
+import { snapshotIOFor, type HashSnapshotIO } from "../../src/snapshot-store";
 import { TurnFileState } from "../../src/mutation-engine/turn-state.js";
 import { readNormFile } from "../../src/file-content/loader.js";
 import { getWritableTempRoot } from "../support/fixtures.js";
@@ -676,6 +677,131 @@ describe("hashesFor checksum threading (#453)", () => {
         expect(checksumCalls.length).toBeGreaterThan(0);
       }
     });
+  });
+});
+
+describe("lookupSnapshotHit single anchors() call (#478)", () => {
+  function countingView(view: LoadedSnapshotView, counter: { calls: number }): LoadedSnapshotView {
+    return {
+      ...view,
+      anchors: () => {
+        counter.calls++;
+        return view.anchors();
+      },
+    };
+  }
+
+  function viewFor(anchors: string[], lines: string[], snapshotHash: string): LoadedSnapshotView {
+    const bytes = encodeSnapshotLineageColumns(
+      anchors,
+      Uint32Array.from(anchors, (_, index) => index + 1),
+      Uint32Array.from(lines, (line) => canonDigestU32(line)),
+      Uint32Array.from(lines, (line) => rawDigestU32(line)),
+    );
+    const view = loadedSnapshotViewFromBlob(bytes, anchors.length, { snapshotId: 1, snapshotHash });
+    if (view === null) throw new Error("fixture view must decode");
+    return view;
+  }
+
+  function fakeIO(
+    view: LoadedSnapshotView | undefined,
+    counter: { calls: number },
+  ): HashSnapshotIO {
+    return {
+      get: async () => undefined,
+      getView: async () => (view === undefined ? undefined : countingView(view, counter)),
+      upsert: async () => {},
+      latestLineage: async () => undefined,
+    };
+  }
+
+  it("hit returns the exact anchors, checksum-backed view and calls anchors() exactly once", async () => {
+    const lines = ["alpha", "beta"];
+    const content = "alpha\nbeta\n";
+    const anchors = [anchorAt(700), anchorAt(701)];
+    const view = viewFor(anchors, lines, snapshotHashFor(content));
+    const counter = { calls: 0 };
+    const result = await hashesForDetailed(content, {
+      path: "/single-anchors-hit.ts",
+      persist: false,
+      snapshotIO: fakeIO(view, counter),
+      lines,
+    });
+    expect(counter.calls).toBe(1);
+    expect(result.hashes).toEqual(anchors);
+    expect(result.view).toBeDefined();
+    expect(result.view!.snapshotHash).toBe(snapshotHashFor(content));
+    expect(result.lineIds).toEqual([1, 2]);
+    expect(result.view!.anchors()).toEqual(anchors);
+  });
+
+  it("lineCount mismatch is a miss and never materializes anchors", async () => {
+    const lines = ["alpha", "beta", "charlie"];
+    const content = "alpha\nbeta\ncharlie\n";
+    const view = viewFor([anchorAt(700), anchorAt(701)], lines.slice(0, 2), "4:2:abc");
+    const counter = { calls: 0 };
+    const result = await hashesForDetailed(content, {
+      path: "/single-anchors-mismatch.ts",
+      persist: false,
+      snapshotIO: fakeIO(view, counter),
+      lines,
+    });
+    expect(counter.calls).toBe(0);
+    expect(result.view).toBeUndefined();
+    expect(result.hashes).toHaveLength(3);
+  });
+
+  it("a legacy 0-line view against disagreeing content is a miss with no anchors() call", async () => {
+    const view = viewFor([], [], "4:0:abc");
+    const counter = { calls: 0 };
+    const result = await hashesForDetailed("alpha\nbeta\n", {
+      path: "/single-anchors-empty.ts",
+      persist: false,
+      snapshotIO: fakeIO(view, counter),
+      lines: ["alpha", "beta"],
+    });
+    expect(counter.calls).toBe(0);
+    expect(result.view).toBeUndefined();
+    expect(result.hashes).toHaveLength(2);
+  });
+
+  it("preserves duplicate-anchor and anchor-mismatch views byte-identically (length-only seam)", async () => {
+    const lines = ["alpha", "beta"];
+    const content = "alpha\nbeta\n";
+    for (const anchors of [
+      ["AAAA", "AAAA"],
+      [anchorAt(900), anchorAt(901)],
+    ]) {
+      const view = viewFor(anchors, lines, snapshotHashFor(content));
+      const counter = { calls: 0 };
+      const result = await hashesForDetailed(content, {
+        path: "/single-anchors-parity.ts",
+        persist: false,
+        snapshotIO: fakeIO(view, counter),
+        lines,
+      });
+      expect(counter.calls).toBe(1);
+      expect(result.hashes).toEqual(anchors);
+    }
+  });
+
+  it("a throwing getView fails closed to a fresh derivation", async () => {
+    const io: HashSnapshotIO = {
+      get: async () => undefined,
+      getView: async () => {
+        throw new Error("store exploded");
+      },
+      upsert: async () => {},
+      latestLineage: async () => undefined,
+    };
+    const result = await hashesForDetailed("alpha\nbeta\n", {
+      path: "/single-anchors-throw.ts",
+      persist: false,
+      snapshotIO: io,
+      lines: ["alpha", "beta"],
+    });
+    expect(result.view).toBeUndefined();
+    expect(result.hashes).toHaveLength(2);
   });
 });
 

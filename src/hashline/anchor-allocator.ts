@@ -850,7 +850,7 @@ async function lookupSnapshotHit(
   try {
     if (wantView && snapshotIO.getView !== undefined) {
       const view = await snapshotIO.getView(path, content, persist, precomputedHash, holder);
-      if (view !== undefined && view.anchors().length === lineCount) {
+      if (view !== undefined && view.lineCount === lineCount) {
         return {
           anchors: view.anchors(),
           view,
