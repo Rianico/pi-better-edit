@@ -18,7 +18,7 @@
 
 * **snapshot-lineage:** decode loaded-view anchors and line IDs with explicit loops and drop the redundant anchor-list revalidation in `getSnapshotView`, with packed-lineage validation and corrupt-row refusal unchanged. (#486)
 
-* **hashline:** check `view.lineCount` instead of materializing a throwaway `view.anchors()` array in `lookupSnapshotHit`, so a snapshot hit decodes the anchor list exactly once (and a count mismatch materializes none), with hit/miss and fail-closed semantics unchanged.
+* **hashline:** check `view.lineCount` instead of materializing a throwaway `view.anchors()` array in `lookupSnapshotHit`, so a snapshot hit decodes the anchor list exactly once (and a count mismatch materializes none), with hit/miss and fail-closed semantics unchanged. (#487)
 
 ### Code Refactoring
 
