@@ -1995,6 +1995,18 @@ export function snapshotLineageRowBySnapshotId(
 export function contiguousRunsOf(
   positions: readonly number[],
 ): Array<{ start: number; endExclusive: number }> {
+  if (positions.length === 0) return [];
+  // Ref: https://github.com/Rianico/pi-better-edit/issues/484 — both callers hand over already-sorted unique positions (a served window is ascending by construction), so spend a linear +1 scan before paying for Set+sort; any gap, duplicate, descent, or NaN fails the check and takes the exact fallback below.
+  let contiguous = true;
+  for (let i = 1; i < positions.length; i++) {
+    if (positions[i] !== positions[i - 1]! + 1) {
+      contiguous = false;
+      break;
+    }
+  }
+  if (contiguous) {
+    return [{ start: positions[0]!, endExclusive: positions[positions.length - 1]! + 1 }];
+  }
   const sorted = [...new Set(positions)].sort((a, b) => a - b);
   const runs: Array<{ start: number; endExclusive: number }> = [];
   for (const position of sorted) {
