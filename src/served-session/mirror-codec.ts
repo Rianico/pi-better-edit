@@ -83,8 +83,29 @@ export function decodeMirrorPayload(raw: string): (string | null)[] | undefined 
  * an anchor keeps only its LAST position, earlier occurrences read `null`. Applied to lineage
  * anchors on a dense load so the derived mirror is byte-identical to the array the legacy
  * writer would have stored.
+ *
+ * Fast path: a pre-sized open-addressing typed table keyed by the packed anchor word,
+ * assigning `out[i]` in place in a single pass. The exact Map implementation below is the
+ * fallback for small inputs, non-anchor-width or non-Latin1 anchors (which would collide when
+ * truncated/packed), and inputs whose required capacity would exceed the bound (so table
+ * memory stays ~2 MiB instead of growing to 16 MiB at 1M anchors).
  */
 export function dedupServedAnchors(anchors: readonly string[]): (string | null)[] {
+  return dedupServedAnchorsInner(anchors).values;
+}
+
+/** Test-only seam reporting which path a dedup took; the public function delegates here. */
+export function dedupServedAnchorsForTests(anchors: readonly string[]): {
+  values: (string | null)[];
+  path: "typed" | "map";
+} {
+  return dedupServedAnchorsInner(anchors);
+}
+
+const DEDUP_TYPED_MIN = 64;
+const DEDUP_TYPED_MAX_CAPACITY = 262144;
+
+function dedupViaMap(anchors: readonly string[]): (string | null)[] {
   const out: (string | null)[] = Array.from({ length: anchors.length }, () => null);
   const lastPositionByAnchor = new Map<string, number>();
   for (let i = 0; i < anchors.length; i++) {
@@ -95,4 +116,47 @@ export function dedupServedAnchors(anchors: readonly string[]): (string | null)[
     out[i] = anchor;
   }
   return out;
+}
+
+function dedupServedAnchorsInner(anchors: readonly string[]): {
+  values: (string | null)[];
+  path: "typed" | "map";
+} {
+  const n = anchors.length;
+  if (n < DEDUP_TYPED_MIN) return { values: dedupViaMap(anchors), path: "map" };
+  let capacity = DEDUP_TYPED_MIN;
+  while (capacity < n * 2) capacity <<= 1;
+  if (capacity > DEDUP_TYPED_MAX_CAPACITY) return { values: dedupViaMap(anchors), path: "map" };
+  const mask = capacity - 1;
+  const keys = new Uint32Array(capacity);
+  const positions = new Int32Array(capacity).fill(-1);
+  const out: (string | null)[] = [];
+  out.length = n;
+  for (let i = 0; i < n; i++) {
+    const anchor = anchors[i]!;
+    if (anchor.length !== 4) return { values: dedupViaMap(anchors), path: "map" };
+    const c0 = anchor.charCodeAt(0);
+    const c1 = anchor.charCodeAt(1);
+    const c2 = anchor.charCodeAt(2);
+    const c3 = anchor.charCodeAt(3);
+    if (c0 > 0xff || c1 > 0xff || c2 > 0xff || c3 > 0xff) {
+      return { values: dedupViaMap(anchors), path: "map" };
+    }
+    const word = (c0 | (c1 << 8) | (c2 << 16) | (c3 << 24)) >>> 0;
+    let slot = Math.imul(word, 0x9e3779b1) & mask;
+    while (positions[slot] !== -1) {
+      if (keys[slot] === word) {
+        out[positions[slot]!] = null;
+        positions[slot] = i;
+        break;
+      }
+      slot = (slot + 1) & mask;
+    }
+    if (positions[slot] === -1) {
+      keys[slot] = word;
+      positions[slot] = i;
+    }
+    out[i] = anchor;
+  }
+  return { values: out, path: "typed" };
 }

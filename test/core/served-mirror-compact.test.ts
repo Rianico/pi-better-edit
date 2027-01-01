@@ -10,6 +10,10 @@ import { DatabaseSync } from "node:sqlite";
 
 import { loadHashStore, shutdownHashStore } from "../../src/hash-store";
 import { getServed, upsertServed, recordServes } from "../../src/served-session/index.js";
+import {
+  dedupServedAnchors,
+  dedupServedAnchorsForTests,
+} from "../../src/served-session/mirror-codec.js";
 import { createSessionHandle } from "../../src/served-session/session.js";
 import { upsertSnapshot, snapshotHashFor } from "../../src/snapshot-store";
 import { initHasher } from "../../src/hashline/hasher.js";
@@ -1044,5 +1048,143 @@ describe("served mirror — compact forms (#455)", () => {
       expect(row?.mirror_mode).toBe("spans");
       expect(JSON.parse(row!.hashes!)).toEqual({ len: 20, at: { "0": "AAAA", "19": "CCCC" } });
     });
+  });
+});
+
+/** Independent Map-based oracle for dedupServedAnchors — written from the last-wins contract, not from the implementation's output. */
+function referenceDedup(anchors: readonly string[]): (string | null)[] {
+  const out: (string | null)[] = anchors.map(() => null);
+  const last = new Map<string, number>();
+  anchors.forEach((anchor, i) => {
+    const previous = last.get(anchor);
+    if (previous !== undefined) out[previous] = null;
+    last.set(anchor, i);
+    out[i] = anchor;
+  });
+  return out;
+}
+
+function mulberry32(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+describe("dedupServedAnchors (#476 typed dedup table)", () => {
+  const uniqueAnchors = (n: number): string[] => bigHashes(n);
+
+  it("matches the oracle on empty and tiny inputs", () => {
+    expect(dedupServedAnchors([])).toEqual(referenceDedup([]));
+    expect(dedupServedAnchors(["AAAA"])).toEqual(["AAAA"]);
+    expect(dedupServedAnchors(["AAAA", "BBBB"])).toEqual(["AAAA", "BBBB"]);
+  });
+
+  it("nulls earlier occurrences, keeping only the last (tiny/Map path)", () => {
+    const anchors = ["AAAA", "BBBB", "AAAA", "CCCC", "BBBB", "AAAA"];
+    expect(dedupServedAnchors(anchors)).toEqual([null, null, null, "CCCC", "BBBB", "AAAA"]);
+    expect(dedupServedAnchors(anchors)).toEqual(referenceDedup(anchors));
+    expect(dedupServedAnchorsForTests(anchors).path).toBe("map");
+  });
+
+  it("matches the oracle on unique anchors at/above the typed threshold", () => {
+    for (const n of [63, 64, 65, 200, 4096]) {
+      const anchors = uniqueAnchors(n);
+      expect(dedupServedAnchors(anchors)).toEqual(referenceDedup(anchors));
+      expect(dedupServedAnchors(anchors)).toEqual(anchors);
+    }
+  });
+
+  it("matches the oracle on duplicates at/above the typed threshold", () => {
+    const anchors = uniqueAnchors(300);
+    anchors[10] = anchors[250]!;
+    anchors[251] = anchors[250]!;
+    anchors[299] = anchors[0]!;
+    anchors[5] = anchors[0]!;
+    const result = dedupServedAnchors(anchors);
+    expect(result).toEqual(referenceDedup(anchors));
+    expect(result[250]).toBeNull();
+    expect(result[251]).toBe(anchors[251]);
+    expect(result[0]).toBeNull();
+    expect(result[299]).toBe(anchors[299]);
+    expect(dedupServedAnchorsForTests(anchors).path).toBe("typed");
+  });
+
+  it("treats the packed word 0 (NUL anchor) as a valid typed key via the -1 empty sentinel", () => {
+    const nul = "\0\0\0\0";
+    const anchors = [nul, ...uniqueAnchors(70), nul, ...uniqueAnchors(40).map((a) => `${a}X`)];
+    const typed = [nul, ...uniqueAnchors(70), nul];
+    expect(dedupServedAnchors(typed)).toEqual(referenceDedup(typed));
+    expect(dedupServedAnchors(typed)[0]).toBeNull();
+    expect(dedupServedAnchors(typed)[typed.length - 1]).toBe(nul);
+    expect(dedupServedAnchorsForTests(typed).path).toBe("typed");
+    expect(dedupServedAnchors(anchors)).toEqual(referenceDedup(anchors));
+  });
+
+  it("falls back to Map for non-Latin1 anchors that would collide when packed with &0xFF (red-control)", () => {
+    const high = "\u0100BCD";
+    const low = "\0BCD";
+    const anchors = [high, ...uniqueAnchors(80), low, high];
+    const result = dedupServedAnchors(anchors);
+    expect(result).toEqual(referenceDedup(anchors));
+    expect(result[0]).toBeNull();
+    expect(result[anchors.length - 2]).toBe(low);
+    expect(result[anchors.length - 1]).toBe(high);
+    expect(dedupServedAnchorsForTests(anchors).path).toBe("map");
+  });
+
+  it("falls back to Map for non-4-char anchors that would collide when sliced to 4 (red-control)", () => {
+    const long = "ABCDE";
+    const exact = "ABCD";
+    const short = "ABC";
+    const anchors = [long, exact, short, ...uniqueAnchors(80), long];
+    const result = dedupServedAnchors(anchors);
+    expect(result).toEqual(referenceDedup(anchors));
+    expect(result[0]).toBeNull();
+    expect(result[1]).toBe(exact);
+    expect(result[2]).toBe(short);
+    expect(dedupServedAnchorsForTests(anchors).path).toBe("map");
+  });
+
+  it("takes the typed path at the capacity bound and the Map path just above it (red-control)", () => {
+    const atBound = uniqueAnchors(131072);
+    expect(dedupServedAnchorsForTests(atBound).path).toBe("typed");
+    expect(dedupServedAnchors(atBound)).toEqual(referenceDedup(atBound));
+    const overBound = [...atBound, encodeAnchor(131072)];
+    expect(overBound.length).toBe(131073);
+    expect(dedupServedAnchorsForTests(overBound).path).toBe("map");
+    expect(dedupServedAnchors(overBound)).toEqual(referenceDedup(overBound));
+    const overDup = [...overBound];
+    overDup[overDup.length - 1] = overDup[3]!;
+    expect(dedupServedAnchors(overDup)).toEqual(referenceDedup(overDup));
+    expect(dedupServedAnchors(overDup)[3]).toBeNull();
+  });
+
+  it("does not mutate its input", () => {
+    const anchors = [...uniqueAnchors(100), "AAAA"];
+    const snapshot = [...anchors];
+    dedupServedAnchors(anchors);
+    expect(anchors).toEqual(snapshot);
+  });
+
+  it("matches the oracle on seeded randomized cases (duplicates and malformed anchors)", () => {
+    const malformed = ["", "ABC", "ABCDE", "\u0100BCD", "\0BCD", "éééé", "AAAA"];
+    for (const seed of [1, 7, 42, 1337, 90210]) {
+      const rand = mulberry32(seed);
+      for (const n of [0, 1, 63, 64, 65, 257, 2000]) {
+        const poolSize = 1 + Math.floor(rand() * 20);
+        const pool: string[] = [];
+        for (let i = 0; i < poolSize; i++) pool.push(encodeAnchor(Math.floor(rand() * 5000)));
+        if (rand() < 0.7) pool.push(...malformed);
+        const anchors: string[] = [];
+        for (let i = 0; i < n; i++) anchors.push(pool[Math.floor(rand() * pool.length)]!);
+        expect(dedupServedAnchors(anchors)).toEqual(referenceDedup(anchors));
+        expect(dedupServedAnchors(anchors).length).toBe(anchors.length);
+      }
+    }
   });
 });
