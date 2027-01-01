@@ -23,6 +23,8 @@
 * **hashline:** copy snapshot-hit line IDs into the required result array with a direct loop instead of an iterator conversion, with digests, view threading, and aligned-path behaviour unchanged. (#488)
 * **pairing:** probe the forced boundary before building frequency maps (duplicate-canon sets only on a boundary match, full maps lazily when the engine reuses them), skip the entry sort when pairing insertion is already monotonic, skip the homogeneous carry when every previous line is paired, and mark paired anchors during the alignment pair loop on the contiguous all-paired path — pairings, anchors, retired hashes, and line identities byte-identical. (#489)
 
+* **hashline:** pre-size the sparse used-anchor index in `LineTable.ensureUsedBits` from the anchors plus blocked-seed count, allocating the final power-of-two table once (capped at 262,144 slots) instead of rehash-growing from 16 slots, with promotion, reserved-index handling, and anchor allocation unchanged. (#490)
+
 
 ### Code Refactoring
 

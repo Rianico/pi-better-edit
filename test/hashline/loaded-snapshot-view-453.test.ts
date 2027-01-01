@@ -34,8 +34,10 @@ import {
   BITSET_MIN_EXPECTED_USED,
   HASH_SPACE,
   SPARSE_INDEX_EMPTY,
+  SPARSE_TABLE_MAX_SLOTS,
   SPARSE_USED_THRESHOLD,
   canonicalAnchorPath,
+  allocateAnchorBit,
   cloneAnchorUsedBits,
   markAnchorUsedBit,
   newAnchorUsedBits,
@@ -510,6 +512,126 @@ describe("sparse used-anchor accounting (#453 round-2)", () => {
     }
     expect(used.sparse).toBeUndefined();
     expect(used.bits.length).toBeGreaterThan(0);
+  });
+
+  it("pre-sized sparse sets match default-grown outcomes across reserved, duplicate, allocation, and clone cases", () => {
+    const runScenario = (used: ReturnType<typeof newAnchorUsedBits>): unknown[] => {
+      const out: unknown[] = [];
+      const reservedIdx = markAnchorUsedBit(used, "1234");
+      out.push(["reserved", reservedIdx, used.count]);
+      for (let index = 0; index < 2_000; index++)
+        markAnchorUsedBit(used, anchorAt(500_000 + index));
+      markAnchorUsedBit(used, anchorAt(500_000));
+      markAnchorUsedBit(used, "1234");
+      out.push(["count", used.count]);
+      const hint = { value: 0 };
+      for (const base of [500_000, 500_001, 501_999, reservedIdx, 654_321]) {
+        out.push(allocateAnchorBit(used, base, hint));
+      }
+      out.push(["count-after-alloc", used.count]);
+      const clone = cloneAnchorUsedBits(used);
+      out.push(["clone-count", clone.count, allocateAnchorBit(clone, 500_000, { value: 0 })]);
+      out.push(["count-after-clone-alloc", used.count]);
+      return out;
+    };
+    const grown = newAnchorUsedBits();
+    const presized = newSparseAnchorUsedBits(SPARSE_USED_THRESHOLD, 5_000) as unknown as UsedShape;
+    expect(presized.sparse!.table.length).toBe(16_384);
+    expect(presized.sparse!.promoteAt).toBe(SPARSE_USED_THRESHOLD);
+    expect(runScenario(presized)).toEqual(runScenario(grown));
+  });
+
+  it("pre-size allocates the final power-of-two table once, capped at 262144 slots, with no-arg defaults at 16 slots", () => {
+    const shape = (used: ReturnType<typeof newSparseAnchorUsedBits>): UsedShape =>
+      used as unknown as UsedShape;
+    expect(shape(newSparseAnchorUsedBits()).sparse!.table.length).toBe(16);
+    expect(shape(newSparseAnchorUsedBits()).sparse!.promoteAt).toBe(SPARSE_USED_THRESHOLD);
+    expect(shape(newSparseAnchorUsedBits(8)).sparse!.table.length).toBe(16);
+    expect(shape(newSparseAnchorUsedBits(8)).sparse!.promoteAt).toBe(8);
+    expect(shape(newAnchorUsedBits()).sparse!.table.length).toBe(16);
+    expect(shape(newSparseAnchorUsedBits(undefined, 0)).sparse!.table.length).toBe(16);
+    expect(shape(newSparseAnchorUsedBits(undefined, 8)).sparse!.table.length).toBe(16);
+    expect(shape(newSparseAnchorUsedBits(undefined, 30_000)).sparse!.table.length).toBe(65_536);
+    expect(shape(newSparseAnchorUsedBits(undefined, 100_000)).sparse!.table.length).toBe(262_144);
+    expect(shape(newSparseAnchorUsedBits(undefined, 131_072)).sparse!.table.length).toBe(262_144);
+    expect(shape(newSparseAnchorUsedBits(undefined, 131_073)).sparse!.table.length).toBe(262_144);
+    expect(shape(newSparseAnchorUsedBits(undefined, 300_000)).sparse!.table.length).toBe(262_144);
+    expect(shape(newSparseAnchorUsedBits(undefined, 300_000)).sparse).toBeDefined();
+    expect(SPARSE_TABLE_MAX_SLOTS).toBe(262_144);
+  });
+
+  it("over-cap pre-sized sparse still promotes at promoteAt during marking with the same outcomes as default-grown", () => {
+    const runScenario = (used: ReturnType<typeof newSparseAnchorUsedBits>): unknown[] => {
+      const out: unknown[] = [];
+      for (let index = 0; index < 200; index++) {
+        markAnchorUsedBit(used, anchorAt(700_000 + index));
+        if (index % 17 === 0) markAnchorUsedBit(used, anchorAt(700_000));
+      }
+      const shape = used as unknown as UsedShape;
+      out.push(["promoted", shape.sparse === undefined, shape.bits.length > 0, used.count]);
+      const hint = { value: 0 };
+      for (const base of [700_000, 700_050, 900_000]) out.push(allocateAnchorBit(used, base, hint));
+      out.push(["count", used.count]);
+      return out;
+    };
+    const capped = newSparseAnchorUsedBits(64, 300_000) as unknown as UsedShape;
+    expect(capped.sparse!.table.length).toBe(262_144);
+    expect(capped.bits).toHaveLength(0);
+    expect(runScenario(capped)).toEqual(runScenario(newSparseAnchorUsedBits(64)));
+  });
+
+  it("LineTable ensureUsedBits pre-sizes from anchors plus blockedSeed and caps the sparse table at 262144 slots", () => {
+    const anchors = Array.from({ length: 140_000 }, (_, index) =>
+      anchorAt(500_000 + (index % 100)),
+    );
+    const lines = Array.from({ length: 140_000 }, (_, index) => `line ${index}`);
+    const blockedSeed = Array.from({ length: 10_000 }, (_, index) => anchorAt(600_000 + index));
+    const table = LineTable.fromLines({
+      content: `${lines.join("\n")}\n`,
+      lines,
+      anchors,
+      blockedHashes: blockedSeed,
+    });
+    const resultLines = [...lines];
+    resultLines[0] = "changed";
+    const result = table.splice({
+      content: `${resultLines.join("\n")}\n`,
+      spans: [{ startLine: 1, endLine: 1, lines: ["changed"] }],
+      pathSeed: xxh32(canonicalAnchorPath("/abs/test/presize-cap-481.ts")),
+      lines: resultLines,
+    });
+    const sourceUsed = (table as unknown as { usedBits: UsedShape }).usedBits;
+    expect(sourceUsed.sparse).toBeDefined();
+    expect(sourceUsed.sparse!.table.length).toBeLessThanOrEqual(262_144);
+    expect(sourceUsed.sparse!.table.length).toBe(262_144);
+    expect(result.anchors).toHaveLength(140_000);
+    expect(result.lines[0]).toBe("changed");
+    expect(result.anchors[1]).toBe(anchors[1]);
+  });
+
+  it("LineTable above promoteAt still promotes during ensureUsedBits marking and splices correctly", () => {
+    const anchors = Array.from({ length: 140_000 }, (_, index) => anchorAt(500_000 + index));
+    const lines = Array.from({ length: 140_000 }, (_, index) => `line ${index}`);
+    const table = LineTable.fromLines({
+      content: `${lines.join("\n")}\n`,
+      lines,
+      anchors,
+    });
+    const resultLines = [...lines];
+    resultLines[69_999] = "changed";
+    const result = table.splice({
+      content: `${resultLines.join("\n")}\n`,
+      spans: [{ startLine: 70_000, endLine: 70_000, lines: ["changed"] }],
+      pathSeed: xxh32(canonicalAnchorPath("/abs/test/presize-promote-481.ts")),
+      lines: resultLines,
+    });
+    const used = (result as unknown as { usedBits: UsedShape }).usedBits;
+    expect(used.sparse).toBeUndefined();
+    expect(used.bits.length).toBeGreaterThan(0);
+    expect(result.anchors).toHaveLength(140_000);
+    expect(result.lines[69_999]).toBe("changed");
+    expect(result.anchors[0]).toBe(anchors[0]);
+    expect(result.anchors[139_999]).toBe(anchors[139_999]);
   });
 
   it("30k single-line splice retains sparse accounting and never clones a dense bitset", () => {
