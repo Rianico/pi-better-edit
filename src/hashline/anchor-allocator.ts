@@ -1044,12 +1044,19 @@ export async function hashesForDetailed(
         reportDiagnostic("hashline", "Failed to re-adopt hash snapshot:", error);
       }
     }
+    let hitLineIds: (number | null)[] | undefined;
+    if (hitView !== undefined) {
+      const ids = hitView.lineIds();
+      const lineIds: (number | null)[] = new Array(ids.length);
+      for (let i = 0; i < ids.length; i++) lineIds[i] = ids[i]!;
+      hitLineIds = lineIds;
+    }
     return {
       hashes: cached,
       retiredHashes: [],
       ...(viewDigests?.canonHashes !== undefined ? { canonHashes: viewDigests.canonHashes } : {}),
       ...(viewDigests?.rawHashes !== undefined ? { rawHashes: viewDigests.rawHashes } : {}),
-      ...(hitView !== undefined ? { lineIds: Array.from(hitView.lineIds()) } : {}),
+      ...(hitLineIds !== undefined ? { lineIds: hitLineIds } : {}),
       ...(hitView !== undefined ? { view: hitView } : {}),
     };
   }

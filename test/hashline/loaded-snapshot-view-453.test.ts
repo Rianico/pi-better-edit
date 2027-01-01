@@ -803,6 +803,124 @@ describe("lookupSnapshotHit single anchors() call (#478)", () => {
     expect(result.view).toBeUndefined();
     expect(result.hashes).toHaveLength(2);
   });
+
+  it("snapshot-hit lineIds is a plain (number|null)[] copy matching lineIds()/lineIdAt(i) at every line, read exactly once (#479)", async () => {
+    const lines = ["alpha", "beta", "charlie", "delta"];
+    const content = "alpha\nbeta\ncharlie\ndelta\n";
+    const anchors = [1000, 1001, 1002, 1003].map(anchorAt);
+    const ids = [101, 202, 303, 404];
+    const bytes = encodeSnapshotLineageColumns(
+      anchors,
+      Uint32Array.from(ids),
+      Uint32Array.from(lines, (line) => canonDigestU32(line)),
+      Uint32Array.from(lines, (line) => rawDigestU32(line)),
+    );
+    const fixture = loadedSnapshotViewFromBlob(bytes, anchors.length, {
+      snapshotId: 7,
+      snapshotHash: snapshotHashFor(content),
+    });
+    if (fixture === null) throw new Error("fixture view must decode");
+    let lineIdsCalls = 0;
+    const counting: LoadedSnapshotView = {
+      ...fixture,
+      lineIds: () => {
+        lineIdsCalls++;
+        return fixture.lineIds();
+      },
+    };
+    const counter = { calls: 0 };
+    const result = await hashesForDetailed(content, {
+      path: "/direct-lineids-hit.ts",
+      persist: false,
+      snapshotIO: fakeIO(counting, counter),
+      lines,
+    });
+    expect(lineIdsCalls).toBe(1);
+    expect(Array.isArray(result.lineIds)).toBe(true);
+    expect(result.lineIds).not.toBeInstanceOf(Uint32Array);
+    expect(result.lineIds).toEqual(ids);
+    const expected = fixture.lineIds();
+    for (let i = 0; i < lines.length; i++) {
+      expect(result.lineIds![i]).toBe(expected[i]);
+      expect(result.lineIds![i]).toBe(fixture.lineIdAt(i));
+    }
+    result.lineIds![0] = 999;
+    expect(fixture.lineIdAt(0)).toBe(101);
+  });
+
+  it("snapshot-hit threads digests, view fields, checksum and hashes unchanged (#479)", async () => {
+    const lines = ["alpha", "beta"];
+    const content = "alpha\nbeta\n";
+    const anchors = [anchorAt(1100), anchorAt(1101)];
+    const view = viewFor(anchors, lines, snapshotHashFor(content));
+    const counter = { calls: 0 };
+    const result = await hashesForDetailed(content, {
+      path: "/direct-lineids-digests.ts",
+      persist: false,
+      snapshotIO: fakeIO(view, counter),
+      lines,
+    });
+    expect(result.hashes).toEqual(anchors);
+    expect(result.view).toBeDefined();
+    expect(result.view!.snapshotId).toBe(1);
+    expect(result.view!.snapshotHash).toBe(snapshotHashFor(content));
+    expect(result.view!.lineCount).toBe(2);
+    expect(result.view!.anchors()).toEqual(anchors);
+    expect(result.canonHashes).toEqual(Uint32Array.from(lines, (line) => canonDigestU32(line)));
+    expect(result.rawHashes).toEqual(Uint32Array.from(lines, (line) => rawDigestU32(line)));
+    expect(result.canonHashes).toEqual(result.view!.digests().canonHashes);
+    expect(result.rawHashes).toEqual(result.view!.digests().rawHashes);
+    expect(result.lineIds).toEqual([1, 2]);
+  });
+
+  it("aligned lineage-gap path keeps null at the inserted line and inherited ids in order (#479)", async () => {
+    await withTempHome(async (store) => {
+      const path = "/direct-lineids-gap.ts";
+      const io = snapshotIOFor(store);
+      await hashesFor("alpha\nbeta\n", {
+        path,
+        persist: true,
+        snapshotIO: io,
+        lines: ["alpha", "beta"],
+      });
+      const hit = await hashesForDetailed("alpha\nbeta\n", {
+        path,
+        persist: true,
+        snapshotIO: io,
+        lines: ["alpha", "beta"],
+      });
+      expect(hit.lineIds).toHaveLength(2);
+      const drifted = await hashesForDetailed("alpha\nbravo\nbeta\n", {
+        path,
+        persist: false,
+        snapshotIO: io,
+        lines: ["alpha", "bravo", "beta"],
+      });
+      expect(drifted.view).toBeUndefined();
+      expect(drifted.lineIds).toEqual([hit.lineIds![0], null, hit.lineIds![1]]);
+      expect(drifted.hashes).toHaveLength(3);
+    });
+  });
+
+  it("throwing getView fails closed with no lineIds or view on the fresh derivation (#479)", async () => {
+    const io: HashSnapshotIO = {
+      get: async () => undefined,
+      getView: async () => {
+        throw new Error("store exploded");
+      },
+      upsert: async () => {},
+      latestLineage: async () => undefined,
+    };
+    const result = await hashesForDetailed("alpha\nbeta\n", {
+      path: "/direct-lineids-throw.ts",
+      persist: false,
+      snapshotIO: io,
+      lines: ["alpha", "beta"],
+    });
+    expect(result.view).toBeUndefined();
+    expect(result.lineIds).toBeUndefined();
+    expect(result.hashes).toHaveLength(2);
+  });
 });
 
 describe("clean-hit upsert skip provenance (#453 round-1 M3)", () => {
