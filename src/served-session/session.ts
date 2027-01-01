@@ -476,6 +476,22 @@ function buildStmts(db: DatabaseSync): ServedStmts {
     "SELECT line_id, served_snapshot_hash FROM served_leases " +
       "WHERE file_path = ? AND retired_at IS NULL AND line_id IS NOT NULL",
   );
+  // Ref: https://github.com/Rianico/pi-better-edit/issues/483 — the pre-probe mirrors the activeLeaseIdentitiesStmt candidate predicate (file_path, retired_at IS NULL, line_id IS NOT NULL) plus the JS candidate filter served_snapshot_hash != snapshotHash, capped at LIMIT 1 so an unchanged snapshot materializes no lease rows.
+  let leaseMismatchProbeStmt: ReturnType<DatabaseSync["prepare"]> | undefined;
+  let leaseMismatchProbeUnavailable = false;
+  const leaseMismatchProbe = (): ReturnType<DatabaseSync["prepare"]> | undefined => {
+    if (leaseMismatchProbeUnavailable) return undefined;
+    if (leaseMismatchProbeStmt !== undefined) return leaseMismatchProbeStmt;
+    try {
+      leaseMismatchProbeStmt = db.prepare(
+        "SELECT 1 FROM served_leases WHERE file_path = ? AND retired_at IS NULL AND line_id IS NOT NULL AND served_snapshot_hash != ? LIMIT 1",
+      );
+      return leaseMismatchProbeStmt;
+    } catch {
+      leaseMismatchProbeUnavailable = true;
+      return undefined;
+    }
+  };
   const retireOtherSnapshotLeaseLineStmt = db.prepare(
     "UPDATE served_leases SET retired_at = ? " +
       "WHERE file_path = ? AND retired_at IS NULL AND line_id IS NOT NULL AND line_id = ? AND served_snapshot_hash != ?",
@@ -753,6 +769,17 @@ function buildStmts(db: DatabaseSync): ServedStmts {
       rangeBytesList,
       resolveFullLineageBytes,
     ) => {
+      // Ref: https://github.com/Rianico/pi-better-edit/issues/483 — fail-closed pre-probe: no mismatch row means no candidate exists, so materializing every active lease identity would be pure waste; any probe failure falls through to the full scan below.
+      const mismatchProbe = leaseMismatchProbe();
+      if (mismatchProbe !== undefined) {
+        let mismatchFound = true;
+        try {
+          mismatchFound = mismatchProbe.get(path, snapshotHash) !== undefined;
+        } catch {
+          leaseMismatchProbeUnavailable = true;
+        }
+        if (!mismatchFound) return;
+      }
       const active = activeLeaseIdentitiesStmt.all(path) as {
         line_id: number;
         served_snapshot_hash: string;
