@@ -485,21 +485,30 @@ function makeLoadedSnapshotView(
         : view.getUint32(offset + 8, true);
     },
     anchors: () => {
-      anchorsCache ??= Array.from({ length: lineCount }, (_, index) =>
-        String.fromCharCode(
-          bytes[index * SNAPSHOT_LINEAGE_BYTES_PER_LINE + ANCHOR_OFFSET]! & ANCHOR_MASK,
-          bytes[index * SNAPSHOT_LINEAGE_BYTES_PER_LINE + ANCHOR_OFFSET + 1]!,
-          bytes[index * SNAPSHOT_LINEAGE_BYTES_PER_LINE + ANCHOR_OFFSET + 2]!,
-          bytes[index * SNAPSHOT_LINEAGE_BYTES_PER_LINE + ANCHOR_OFFSET + 3]!,
-        ),
-      );
-      return [...anchorsCache];
+      if (anchorsCache === undefined) {
+        const decoded = new Array<string>(lineCount);
+        for (let index = 0; index < lineCount; index++) {
+          const offset = index * SNAPSHOT_LINEAGE_BYTES_PER_LINE + ANCHOR_OFFSET;
+          decoded[index] = String.fromCharCode(
+            bytes[offset]! & ANCHOR_MASK,
+            bytes[offset + 1]!,
+            bytes[offset + 2]!,
+            bytes[offset + 3]!,
+          );
+        }
+        anchorsCache = decoded;
+      }
+      return anchorsCache.slice();
     },
     lineIds: () => {
-      idsCache ??= Uint32Array.from({ length: lineCount }, (_, index) =>
-        view.getUint32(index * SNAPSHOT_LINEAGE_BYTES_PER_LINE, true),
-      );
-      return Uint32Array.from(idsCache);
+      if (idsCache === undefined) {
+        const decoded = new Uint32Array(lineCount);
+        for (let index = 0; index < lineCount; index++) {
+          decoded[index] = view.getUint32(index * SNAPSHOT_LINEAGE_BYTES_PER_LINE, true);
+        }
+        idsCache = decoded;
+      }
+      return idsCache.slice();
     },
     digests: () => {
       if (digestsCache === undefined) {

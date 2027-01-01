@@ -658,7 +658,7 @@ export function getSnapshot(
 
 /**
  * The byte-backed view twin of `getSnapshot` (#453): same lookup, corrupt-row policy, and
- * valid-hash-list gate, but callers thread the one decoded view instead of re-decoding ids,
+ * packed-lineage validation (`makeLoadedSnapshotViewFromRow` refuses malformed anchor bytes), but callers thread the one decoded view instead of re-decoding ids,
  * digests, and anchors at every seam. `undefined` exactly where `getSnapshot` would miss.
  */
 export function getSnapshotView(
@@ -695,8 +695,6 @@ export function getSnapshotView(
     lineage: resolveSnapshotLineageBytes(store.db, row.lineage_mode, row.lineage, row.line_count),
   });
   if (view === null) return refuse();
-  const viewAnchors = view.anchors();
-  if (!isValidHashList(viewAnchors)) return refuse();
   return view;
 }
 

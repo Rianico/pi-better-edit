@@ -154,6 +154,116 @@ describe("LoadedSnapshotView (#453)", () => {
     bad[12] = 0x01;
     expect(loadedSnapshotViewFromBlob(bad, 1, { snapshotId: 1, snapshotHash: "h" })).toBeNull();
   });
+
+  it("returns a fresh copy from anchors()/lineIds()/digests() on every call (#477)", () => {
+    const anchors = [anchorAt(500), anchorAt(501)];
+    const canon = Uint32Array.from([canonDigestU32("alpha"), canonDigestU32("beta")]);
+    const raw = Uint32Array.from([rawDigestU32("alpha"), rawDigestU32("beta")]);
+    const bytes = encodeSnapshotLineageColumns(anchors, Uint32Array.from([11, 12]), canon, raw);
+    const view = loadedSnapshotViewFromBlob(bytes, 2, { snapshotId: 9, snapshotHash: "4:2:abc" })!;
+    const anchors1 = view.anchors();
+    const anchors2 = view.anchors();
+    expect(anchors1).not.toBe(anchors2);
+    expect(anchors1).toEqual(anchors2);
+    anchors1[0] = "ZZZZ";
+    expect(view.anchors()).toEqual(anchors);
+    const ids1 = view.lineIds();
+    const ids2 = view.lineIds();
+    expect(ids1).not.toBe(ids2);
+    expect(Array.from(ids1)).toEqual([11, 12]);
+    ids1[0] = 999;
+    expect(Array.from(view.lineIds())).toEqual([11, 12]);
+    const digests1 = view.digests();
+    digests1.canonHashes[0] = 999;
+    digests1.rawHashes![0] = 999;
+    expect(Array.from(view.digests().canonHashes)).toEqual(Array.from(canon));
+    expect(Array.from(view.digests().rawHashes!)).toEqual(Array.from(raw));
+  });
+
+  it("decodes anchors/lineIds/digests byte-identical to an independent raw-bytes oracle (#477)", () => {
+    const anchorsIn = [anchorAt(500), anchorAt(501), anchorAt(502)];
+    const idsIn = Uint32Array.from([11, 12, 13]);
+    const canonIn = Uint32Array.from([
+      canonDigestU32("alpha"),
+      canonDigestU32("beta"),
+      canonDigestU32("gamma"),
+    ]);
+    const rawIn = Uint32Array.from([
+      rawDigestU32("alpha"),
+      rawDigestU32("beta"),
+      rawDigestU32("gamma"),
+    ]);
+    // Ref: docs/spec/content-addressed-line-identity-mvcc.md — oracle decoded straight from packed bytes (16 B/line; anchor at +12, first byte masked 0x7f), independent of the view decode.
+    const oracle = (packed: Uint8Array) => {
+      const dv = new DataView(packed.buffer, packed.byteOffset, packed.byteLength);
+      return {
+        anchors: [0, 1, 2].map((index) =>
+          String.fromCharCode(
+            packed[index * 16 + 12]! & 0x7f,
+            packed[index * 16 + 13]!,
+            packed[index * 16 + 14]!,
+            packed[index * 16 + 15]!,
+          ),
+        ),
+        ids: [0, 1, 2].map((index) => dv.getUint32(index * 16, true)),
+        canon: [0, 1, 2].map((index) => dv.getUint32(index * 16 + 4, true)),
+        raw: [0, 1, 2].map((index) => dv.getUint32(index * 16 + 8, true)),
+      };
+    };
+    const packed = encodeSnapshotLineageColumns(anchorsIn, idsIn, canonIn, rawIn);
+    const view = loadedSnapshotViewFromBlob(packed, 3, {
+      snapshotId: 9,
+      snapshotHash: "4:3:abc",
+    })!;
+    const expected = oracle(packed);
+    expect(Array.from(view.bytes)).toEqual(Array.from(packed));
+    expect(view.anchors()).toEqual(expected.anchors);
+    expect(Array.from(view.lineIds())).toEqual(expected.ids);
+    expect(Array.from(view.digests().canonHashes)).toEqual(expected.canon);
+    expect(Array.from(view.digests().rawHashes!)).toEqual(expected.raw);
+    expect(view.anchorAt(2)).toBe(expected.anchors[2]);
+    expect(view.lineIdAt(1)).toBe(expected.ids[1]);
+    expect(view.canonHashAt(0)).toBe(expected.canon[0]);
+    expect(view.rawHashAt(2)).toBe(expected.raw[2]);
+    // Ref: docs/spec/content-addressed-line-identity-mvcc.md — legacy no-raw rows carry the 0x80 bit on the first anchor byte and report rawHashes undefined.
+    const legacyPacked = encodeSnapshotLineageColumns(anchorsIn, idsIn, canonIn, null);
+    const legacyView = loadedSnapshotViewFromBlob(legacyPacked, 3, {
+      snapshotId: 10,
+      snapshotHash: "4:3:abc",
+    })!;
+    const legacyExpected = oracle(legacyPacked);
+    expect(legacyView.anchors()).toEqual(legacyExpected.anchors);
+    expect(Array.from(legacyView.lineIds())).toEqual(legacyExpected.ids);
+    expect(Array.from(legacyView.digests().canonHashes)).toEqual(legacyExpected.canon);
+    expect(legacyView.digests().rawHashes).toBeUndefined();
+    expect(legacyView.rawHashAt(0)).toBeNull();
+  });
+
+  it("refuses a blob with any malformed anchor byte or wrong length (#477)", () => {
+    const valid = encodeSnapshotLineageColumns(
+      [anchorAt(500), anchorAt(501)],
+      Uint32Array.from([11, 12]),
+      Uint32Array.from([7, 8]),
+      Uint32Array.from([9, 10]),
+    );
+    for (const offset of [12, 13, 14, 15, 28, 29, 30, 31]) {
+      const bad = Uint8Array.from(valid);
+      bad[offset] = 0x01;
+      expect(loadedSnapshotViewFromBlob(bad, 2, { snapshotId: 1, snapshotHash: "h" })).toBeNull();
+    }
+    expect(
+      loadedSnapshotViewFromBlob(Uint8Array.from(valid.subarray(0, 31)), 2, {
+        snapshotId: 1,
+        snapshotHash: "h",
+      }),
+    ).toBeNull();
+    expect(
+      loadedSnapshotViewFromBlob(Uint8Array.from([...valid, 0]), 2, {
+        snapshotId: 1,
+        snapshotHash: "h",
+      }),
+    ).toBeNull();
+  });
 });
 
 describe("LineTable splice carries digests (lineage bytes removed, #453 round-1)", () => {
@@ -1139,6 +1249,23 @@ describe("clean-hit upsert skip provenance (#453 round-1 M3)", () => {
       expect(lineIdsByLine(store, trustPath, contentB, ["alpha", "beta"], hashA, viewA)).toEqual([
         55, 56,
       ]);
+    });
+  });
+
+  it("getSnapshotView refuses a malformed anchor-byte blob, deleting the row only under the delete policy (#477)", async () => {
+    await withTempHome(async (store) => {
+      const rowCount = () =>
+        (
+          store.db.prepare("SELECT COUNT(*) AS n FROM file_snapshots WHERE path = ?").get(path) as {
+            n: number;
+          }
+        ).n;
+      upsertSnapshot(store, descriptor);
+      corruptBlob(store);
+      expect(getSnapshotView(store, path, content, "keep")).toBeUndefined();
+      expect(rowCount()).toBe(1);
+      expect(getSnapshotView(store, path, content, "delete")).toBeUndefined();
+      expect(rowCount()).toBe(0);
     });
   });
 });
