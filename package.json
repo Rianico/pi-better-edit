@@ -41,7 +41,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage --coverage.thresholds.lines=85 --coverage.thresholds.statements=85 --coverage.thresholds.functions=85 --coverage.thresholds.branches=80",
-    "lint": "oxlint . && knip --max-issues 0",
+    "lint": "oxlint . --deny-warnings && knip --max-issues 0",
     "lint:knip": "knip --max-issues 0",
     "format": "oxfmt --check .",
     "format:fix": "oxfmt .",

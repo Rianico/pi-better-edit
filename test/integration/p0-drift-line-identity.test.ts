@@ -15,7 +15,7 @@ import {
   sessionKeyFor,
 } from "../../src/served-session/session.js";
 import { loadHashStore } from "../../src/hash-store.js";
-import { anchorsForWalk, hashesFor } from "../../src/hashline/anchor-allocator.js";
+import { anchorsForWalk } from "../../src/hashline/anchor-allocator.js";
 import type { AnchorWalk, HashOptions } from "../../src/hashline/anchor-allocator.js";
 
 // Ref: docs/adr/0013-anchor-identity-derives-from-raw-bytes.md — the walk seam is a plain function now, so the concurrent-upsert interposition below is a module mock delegating to a test-installed hook instead of a spy on a singleton instance.

@@ -1894,15 +1894,17 @@ describe("lease-retirement pre-probe (#483)", () => {
       const store = await loadHashStore();
       const db = store.db;
       const path = "/probe-retired.ts";
-      seedLeases(db, path, [
-        ...Array.from({ length: 5 }, (_, i) => ({
+      seedLeases(
+        db,
+        path,
+        Array.from({ length: 5 }, (_, i) => ({
           session: "s1",
           anchor: encodeAnchor(3000 + i),
           lineId: 9000 + i,
           hash: "other-hash",
           retiredAt: 123,
         })),
-      ]);
+      );
       const spy = spyLeaseRetireSql();
       const changesBefore = totalChanges(db);
       try {

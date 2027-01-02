@@ -28,7 +28,7 @@ import { visibleLineTotal, walkLines } from "../../src/file-content/line-walker.
 import { fmtReadPreview, StatIdentityMismatchError } from "../../src/file-content/preview.js";
 import { HASH_LEN, HASH_SEP } from "../../src/hashline/alphabet.js";
 import { canon, canonDigest } from "../../src/hashline/canon-epoch.js";
-import { hashesFor, anchorsForWalk } from "../../src/hashline/anchor-allocator.js";
+import { anchorsForWalk } from "../../src/hashline/anchor-allocator.js";
 import { initHasher } from "../../src/hashline/hasher.js";
 import { clearNoopLoop, runNoopPolicy, type NoopPolicyInput } from "../../src/noop-guard.js";
 import { busyBudgetMs, resolveBusyBudget, withBusyRetry } from "../../src/store-kernel/busy.js";
