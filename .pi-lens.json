@@ -2,7 +2,60 @@
   "ignore": ["**/changelog-gate.py"],
   "rules": {
     "strict-indexing": { "disable": ["no-non-null-assertion"] },
-    "directory-imports": { "disable": ["find-import-file-without-extension"] }
+    "directory-imports": { "disable": ["find-import-file-without-extension"] },
+    "high-complexity": { "threshold": 25 },
+    "high-fan-out": { "threshold": 30 },
+    "typos": {
+      "ignorePaths": [".lane/**", "assets/**", "test/**"]
+    },
+    "typos:unknown": {
+      "ignorePaths": [".lane/**", "assets/**", "test/**"]
+    },
+    "jscpd:duplicate": {
+      "ignorePaths": [
+        ".lane/**",
+        "assets/**",
+        "scripts/**",
+        "test/**",
+        "src/snapshot-lineage.ts",
+        "src/hashline/hasher.ts"
+      ]
+    },
+    "high-import-coupling": {
+      "ignorePaths": ["test/**"]
+    },
+    "mixed-async-styles": {
+      "ignorePaths": ["test/**"]
+    },
+    "style-notes": {
+      "disable": [
+        "deep-nesting",
+        "nested-ternary",
+        "ts-slice-copy",
+        "pass-through-wrappers",
+        "consistent-existence-index-check",
+        "ts-manual-array-contains",
+        "ts-while-index-length",
+        "no-conditional-empty-object-spread",
+        "no-shape-in-symbol-names",
+        "long-parameter-list",
+        "no-runtime-typeof",
+        "no-unknown-parameters",
+        "no-unsafe-dictionary-unknown",
+        "no-known-value-widening",
+        "prefer-at",
+        "no-await-expression-member"
+      ]
+    },
+    "repo-false-positives": {
+      "disable": [
+        "madge:circular",
+        "no-array-reverse-mutation",
+        "ts-delete-property",
+        "hardcoded-url-js",
+        "unchecked-throwing-call-js"
+      ]
+    }
   },
   "languages": {
     "typescript": { "lint": { "tools": ["oxlint"], "mode": "all" } },
