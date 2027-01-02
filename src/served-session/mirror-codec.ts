@@ -145,7 +145,8 @@ function dedupServedAnchorsInner(anchors: readonly string[], observe: boolean): 
   const mask = capacity - 1;
   const keys = new Int32Array(capacity);
   const values = new Int32Array(capacity);
-  const out: (string | null)[] = new Array(n);
+  const out: (string | null)[] = [];
+  out.length = n;
   for (let i = 0; i < n; i++) {
     const anchor = anchors[i]!;
     if (anchor.length !== 4) {

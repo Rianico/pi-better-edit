@@ -486,7 +486,8 @@ function makeLoadedSnapshotView(
     },
     anchors: () => {
       if (anchorsCache === undefined) {
-        const decoded = new Array<string>(lineCount);
+        const decoded: string[] = [];
+        decoded.length = lineCount;
         for (let index = 0; index < lineCount; index++) {
           const offset = index * SNAPSHOT_LINEAGE_BYTES_PER_LINE + ANCHOR_OFFSET;
           decoded[index] = String.fromCharCode(
