@@ -1070,7 +1070,8 @@ export async function hashesForDetailed(
     let hitLineIds: (number | null)[] | undefined;
     if (hitView !== undefined) {
       const ids = hitView.lineIds();
-      const lineIds: (number | null)[] = new Array(ids.length);
+      const lineIds: (number | null)[] = [];
+      lineIds.length = ids.length;
       for (let i = 0; i < ids.length; i++) lineIds[i] = ids[i]!;
       hitLineIds = lineIds;
     }
