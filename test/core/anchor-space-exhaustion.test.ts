@@ -18,7 +18,6 @@ import {
   allocateAnchorBit,
 } from "../../src/hashline/anchor-allocator.js";
 import { HASH_LEN } from "../../src/hashline/alphabet.js";
-import { hashesForSync } from "../../src/hashline/anchor-allocator.js";
 import { initHasher } from "../../src/hashline/hasher.js";
 import { DomainError } from "../../src/domain-errors.js";
 
@@ -106,7 +105,7 @@ describe("hash-space boundary (#389)", () => {
 
     let thrown: unknown;
     try {
-      allocateAnchorBit(used, 0, { value: 0 }).anchor;
+      void allocateAnchorBit(used, 0, { value: 0 }).anchor;
     } catch (error) {
       thrown = error;
     }

@@ -3,5 +3,11 @@
   "rules": {
     "strict-indexing": { "disable": ["no-non-null-assertion"] },
     "directory-imports": { "disable": ["find-import-file-without-extension"] }
+  },
+  "languages": {
+    "typescript": { "lint": { "tools": ["oxlint"], "mode": "all" } },
+    "typescriptreact": { "lint": { "tools": ["oxlint"], "mode": "all" } },
+    "javascript": { "lint": { "tools": ["oxlint"], "mode": "all" } },
+    "javascriptreact": { "lint": { "tools": ["oxlint"], "mode": "all" } }
   }
 }

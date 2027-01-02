@@ -2,7 +2,6 @@ import { readFileSync } from "node:fs";
 import { mkdtemp, rm, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { beforeAll, afterEach, describe, expect, it, vi } from "vitest";
-import type { DatabaseSync } from "node:sqlite";
 
 import { initHasher } from "../../src/hashline/hasher.js";
 import { loadHashStore, shutdownHashStore } from "../../src/hash-store.js";
